@@ -118,9 +118,6 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
                     atomicStore(&lock[depth_index], 0u);
                     break;
                 }
-                if (positioned_pixel.z <= depth_buffer[depth_index] && depth_map_buffer[depth_index] > 0u) {
-                    break;
-                }
             }
         }
     }

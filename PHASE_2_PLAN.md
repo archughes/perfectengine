@@ -33,13 +33,20 @@ Establish a trustworthy GPU execution path before performance tuning or new rend
 - Replaced the accidental 8×8 dispatch for a linear pixel array with 64×1 workgroups.
 - Added bounds checks using `arrayLength(&pixels)` in all three compute shaders.
 - Dispatches now round up by workgroup size.
-- Pixel batch capacity is constrained by workgroup count and storage binding size.
-- Added CPU-side unit tests for dispatch rounding and batch-capacity limits.
+- Pixel batch capacity is constrained by workgroup count, storage binding size, and max buffer size.
+- Framebuffer dimensions and per-buffer storage size are checked against adapter limits at construction and resize.
+- Frame depth, ID, image, and lock buffers receive explicit clear commands before dispatch.
+- Lock contention no longer reads depth state outside the atomic lock.
+- Fixed a CPU renderer reference-path defect: its transformation array was prefilled to framebuffer size before appending samples, causing pixel indices to read unrelated zero entries.
+- Fixed the lighting pass's out-of-bounds visibility flag, which was initialized true and could mark off-screen samples as shadowed.
+- Added CPU-side unit tests for dispatch rounding, shader guard ordering, batch limits, and framebuffer limits.
 - Updated benchmark status to `gpu_dispatch_corrected_unverified`.
 
 ## Known remaining risks
 - This is not yet proof of GPU correctness. Buffer initialization, depth semantics, atomic behavior, batching, image packing, and readback still need explicit tests.
 - No GPU execution or Rust compilation has been performed by the remote agent.
+- The CPU renderer still needs broader mathematical/reference tests before it can be treated as a pixel-perfect oracle. Projection, depth conventions, color channel order, and splat coverage remain to be validated.
+- Explicit per-frame clears prioritize determinism over performance. Later profiling can evaluate resource reuse without weakening initialization guarantees.
 - Existing rendering algorithms are intentionally unchanged.
 - Do not merge Phase 2 until local compile, shader validation, GPU fixture comparisons, and benchmark smoke tests pass.
 

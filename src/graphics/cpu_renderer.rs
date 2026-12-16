@@ -35,7 +35,8 @@ impl Renderer<'_> for CpuRenderer<'_> {
     fn render(&mut self, view_state: &ViewState, light: &Light) {
         let size = (self.canvas_width * self.canvas_height) as usize;
         let mut pixel_map: Vec<i32> = vec![-1; size];
-        let mut pixel_transformations: Vec<(f32, f32, f32)> = vec![(0.0, 0.0, 0.0); size];
+        let mut pixel_transformations: Vec<(f32, f32, f32)> =
+            Vec::with_capacity(self.pixels.len());
         let mut depth_buffer = vec![-f32::INFINITY; size];
 
         for (i, pixel) in self.pixels.iter().enumerate() {
