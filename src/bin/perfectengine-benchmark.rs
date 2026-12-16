@@ -15,30 +15,32 @@ fn json_string(value: &str) -> String {
         .replace('\n', "\\n")
         .replace('\r', "\\r")
         .replace('\t', "\\t");
-    format!("\\\"{}\\\"", escaped)
+    format!("\"{}\"", escaped)
 }
 
 fn diagnostics_json(diagnostics: Option<types::renderer::RendererDiagnostics>) -> String {
-    let Some(d) = diagnostics else { return "null".to_string(); };
+    let Some(d) = diagnostics else {
+        return "null".to_string();
+    };
     format!(
         concat!(
-            "{{",
-            "\\"adapter_name\\":{},",
-            "\\"backend\\":{},",
-            "\\"device_type\\":{},",
-            "\\"driver\\":{},",
-            "\\"driver_info\\":{},",
-            "\\"vendor_id\\":{},",
-            "\\"device_id\\":{},",
-            "\\"max_texture_dimension_2d\\":{},",
-            "\\"max_storage_buffer_binding_size\\":{},",
-            "\\"max_buffer_size\\":{},",
-            "\\"max_compute_workgroups_per_dimension\\":{},",
-            "\\"max_compute_workgroup_size_x\\":{},",
-            "\\"max_compute_invocations_per_workgroup\\":{},",
-            "\\"enabled_features\\":{},",
-            "\\"adapter_supports_timestamp_queries\\":{}",
-            "}}"
+            "{",
+            "\"adapter_name\":{},",
+            "\"backend\":{},",
+            "\"device_type\":{},",
+            "\"driver\":{},",
+            "\"driver_info\":{},",
+            "\"vendor_id\":{},",
+            "\"device_id\":{},",
+            "\"max_texture_dimension_2d\":{},",
+            "\"max_storage_buffer_binding_size\":{},",
+            "\"max_buffer_size\":{},",
+            "\"max_compute_workgroups_per_dimension\":{},",
+            "\"max_compute_workgroup_size_x\":{},",
+            "\"max_compute_invocations_per_workgroup\":{},",
+            "\"enabled_features\":{},",
+            "\"adapter_supports_timestamp_queries\":{}",
+            "}"
         ),
         json_string(&d.adapter_name),
         json_string(&d.backend),
@@ -98,7 +100,8 @@ async fn main(){
  let mut sorted:Vec<f64>=rows.iter().map(|r|r.1).collect();sorted.sort_by(|a,b|a.partial_cmp(b).unwrap());
  let mean=sorted.iter().sum::<f64>()/sorted.len() as f64;let median=sorted[sorted.len()/2];let p95=sorted[(sorted.len()-1)*95/100];let max=*sorted.last().unwrap();
  let status=if renderer_name=="gpu"{"gpu_dispatch_corrected_unverified"}else{"cpu_legacy_renderer"};
- let json=format!("{{\n  \"schema_version\":1,\n  \"status\":\"{}\",\n  \"renderer\":\"{}\",\n  \"scene\":\"{}\",\n  \"samples\":{},\n  \"width\":{},\n  \"height\":{},\n  \"warmup_frames\":{},\n  \"measured_frames\":{},\n  \"initialization_ms\":{:.6},\n  \"frame_total_ms\":{{\"mean\":{:.6},\"median\":{:.6},\"p95\":{:.6},\"max\":{:.6}}},\n  \"gpu_compute_ms\":null,\n  \"gpu_compute_unavailable_reason\":\"timestamp_queries_not_implemented_in_initial_worker\",\n  \"frame_csv\":\"{}\"\n}}\n",status,renderer_name,scene,count,width,height,warm,measured,init_ms,mean,median,p95,max,gpu_adapter_json,csv_path.display());
+ let gpu_adapter_json = diagnostics_json(renderer.diagnostics());
+ let json=format!("{{\n  \"schema_version\":1,\n  \"status\":\"{}\",\n  \"renderer\":\"{}\",\n  \"scene\":\"{}\",\n  \"samples\":{},\n  \"width\":{},\n  \"height\":{},\n  \"warmup_frames\":{},\n  \"measured_frames\":{},\n  \"initialization_ms\":{:.6},\n  \"frame_total_ms\":{{\"mean\":{:.6},\"median\":{:.6},\"p95\":{:.6},\"max\":{:.6}}},\n  \"gpu_adapter\":{},\n  \"gpu_compute_ms\":null,\n  \"gpu_compute_unavailable_reason\":\"timestamp_queries_not_implemented_in_initial_worker\",\n  \"frame_csv\":\"{}\"\n}}\n",status,renderer_name,scene,count,width,height,warm,measured,init_ms,mean,median,p95,max,gpu_adapter_json,csv_path.display());
  fs::write(&output,json).expect("JSON write failed");
 }
 
