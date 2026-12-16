@@ -341,7 +341,6 @@ impl Renderer<'_> for GpuRenderer<'_> {
             let pixel_batch = &self.pixels[start..end];
             let pixel_buffer = &self.pixel_batch_buffer;
             let pixel_binding_size = pixel_batch.len() * std::mem::size_of::<Pixel>();
-            let pixel_resource = pixel_buffer_binding(pixel_buffer, pixel_binding_size);
             self.queue.write_buffer(pixel_buffer, 0, bytemuck::cast_slice(pixel_batch));
 
             // Run lighting alone so its execution can be distinguished from projection.
@@ -356,7 +355,7 @@ impl Renderer<'_> for GpuRenderer<'_> {
                 layout: &lighting_layout,
                 entries: &[
                     wgpu::BindGroupEntry { binding: 0, resource: uniform_buffer.as_entire_binding() },
-                    wgpu::BindGroupEntry { binding: 1, resource: pixel_resource.clone() },
+                    wgpu::BindGroupEntry { binding: 1, resource: pixel_buffer_binding(pixel_buffer, pixel_binding_size) },
                     wgpu::BindGroupEntry { binding: 2, resource: raytracing_depth_buffer.as_entire_binding() },
                 ],
                 label: Some("Lighting Bind Group"),
