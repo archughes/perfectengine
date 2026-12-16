@@ -3,6 +3,30 @@ use sdl2::{pixels::PixelFormatEnum, render::TextureCreator, video::WindowContext
 use wgpu::{util::DeviceExt, Buffer};
 use crate::types::{light::Light, pixel::Pixel, renderer::{Renderer, RendererDiagnostics}, uniforms::Uniforms, view_state::ViewState};
 
+struct FrameBuffers {
+    raytracing_depth_buffer: Buffer,
+    raytracing_depth_map_buffer: Buffer,
+    projection_depth_buffer: Buffer,
+    projection_depth_map_buffer: Buffer,
+    img_buffer: Buffer,
+    staging_buffer: Buffer,
+    lock_buffer: Buffer,
+}
+
+impl FrameBuffers {
+    fn new(device: &wgpu::Device, pixel_count: usize) -> Self {
+        Self {
+            raytracing_depth_buffer: create_depth_buffer(device, pixel_count),
+            raytracing_depth_map_buffer: create_depth_map_buffer(device, pixel_count),
+            projection_depth_buffer: create_depth_buffer(device, pixel_count),
+            projection_depth_map_buffer: create_depth_map_buffer(device, pixel_count),
+            img_buffer: create_image_buffer(device, pixel_count),
+            staging_buffer: create_staging_buffer(device, pixel_count),
+            lock_buffer: create_lock_buffer(device, pixel_count),
+        }
+    }
+}
+
 pub struct GpuRenderer<'a> {
     device: wgpu::Device,
     queue: wgpu::Queue,
@@ -16,7 +40,8 @@ pub struct GpuRenderer<'a> {
     canvas_width: f32,
     canvas_height: f32,
     batch_size: usize,
-    depth_map_buffer: Option<Buffer>,
+    pixel_batch_buffer: Buffer,
+    frame_buffers: FrameBuffers,
     diagnostics: RendererDiagnostics,
     last_frame_rgba: Vec<u8>,
 }
@@ -95,6 +120,10 @@ impl GpuRenderer<'_> {
             limits.max_buffer_size,
         );
         assert!(batch_size > 0, "Adapter cannot hold one Pixel in a storage buffer");
+        let frame_buffers =
+            FrameBuffers::new(&device, canvas_width as usize * canvas_height as usize);
+        let pixel_batch_buffer =
+            create_pixel_buffer(&device, batch_size * std::mem::size_of::<Pixel>());
 
         let shader_module = create_shader_module("Raytracing Compute Shader", &device, include_str!("raytracing_shader.wgsl"));
         let raytracing_compute_pipeline = device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
@@ -139,7 +168,8 @@ impl GpuRenderer<'_> {
             canvas_width: canvas_width as f32,
             canvas_height: canvas_height as f32,
             batch_size,
-            depth_map_buffer: None,
+            pixel_batch_buffer,
+            frame_buffers,
             diagnostics,
             last_frame_rgba: Vec::new(),
         }
@@ -149,13 +179,13 @@ impl GpuRenderer<'_> {
 impl Renderer<'_> for GpuRenderer<'_> {
     fn render(&mut self, view_state: &ViewState, light: &Light) {
         let buffer_size = (self.canvas_width * self.canvas_height) as usize;
-        let raytracing_depth_buffer = create_depth_buffer(&self.device, buffer_size);
-        let raytracing_depth_map_buffer = create_depth_map_buffer(&self.device, buffer_size);
-        let projection_depth_buffer = create_depth_buffer(&self.device, buffer_size);
-        let projection_depth_map_buffer = create_depth_map_buffer(&self.device, buffer_size);
-        let img_buffer = create_image_buffer(&self.device, buffer_size);
-        let staging_buffer = create_staging_buffer(&self.device, buffer_size);
-        let lock_buffer = create_lock_buffer(&self.device, buffer_size);
+        let raytracing_depth_buffer = &self.frame_buffers.raytracing_depth_buffer;
+        let raytracing_depth_map_buffer = &self.frame_buffers.raytracing_depth_map_buffer;
+        let projection_depth_buffer = &self.frame_buffers.projection_depth_buffer;
+        let projection_depth_map_buffer = &self.frame_buffers.projection_depth_map_buffer;
+        let img_buffer = &self.frame_buffers.img_buffer;
+        let staging_buffer = &self.frame_buffers.staging_buffer;
+        let lock_buffer = &self.frame_buffers.lock_buffer;
 
         let uniforms = Uniforms {
             angle_x: view_state.angle_x,
@@ -188,6 +218,7 @@ impl Renderer<'_> for GpuRenderer<'_> {
 
         // Clear all framebuffer state on every render. Explicit clearing keeps the
         // result deterministic and remains correct if these allocations are pooled later.
+        let clear_validation = self.device.push_error_scope(wgpu::ErrorFilter::Validation);
         let mut clear_encoder = self.device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
             label: Some("Clear Frame Buffers"),
         });
@@ -198,17 +229,21 @@ impl Renderer<'_> for GpuRenderer<'_> {
         clear_encoder.clear_buffer(&img_buffer, 0, None);
         clear_encoder.clear_buffer(&lock_buffer, 0, None);
         self.queue.submit(Some(clear_encoder.finish()));
+        if let Some(error) = task::block_on(clear_validation.pop()) {
+            panic!("WGPU validation failed while clearing frame buffers: {error}");
+        }
 
         let num_batches = self.pixels.len().div_ceil(self.batch_size);
         for batch_index in 0..num_batches {
             let start = batch_index * self.batch_size;
             let end = std::cmp::min(start + self.batch_size, self.pixels.len());
             let pixel_batch = &self.pixels[start..end];
-            let pixel_buffer =
-                create_pixel_buffer(&self.device, pixel_batch.len() * std::mem::size_of::<Pixel>());
+            let pixel_buffer = &self.pixel_batch_buffer;
+            let pixel_binding_size = pixel_batch.len() * std::mem::size_of::<Pixel>();
 
-            self.queue.write_buffer(&pixel_buffer, 0, bytemuck::cast_slice(&pixel_batch));
+            self.queue.write_buffer(pixel_buffer, 0, bytemuck::cast_slice(pixel_batch));
 
+            let validation_scope = self.device.push_error_scope(wgpu::ErrorFilter::Validation);
             let mut encoder = self.device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
                 label: Some("Raytracing Encoder"),
             });
@@ -218,7 +253,7 @@ impl Renderer<'_> for GpuRenderer<'_> {
                 layout: &bind_group_layout,
                 entries: &[
                     wgpu::BindGroupEntry { binding: 0, resource: uniform_buffer.as_entire_binding(), },
-                    wgpu::BindGroupEntry { binding: 1, resource: pixel_buffer.as_entire_binding(), },
+                    wgpu::BindGroupEntry { binding: 1, resource: pixel_buffer_binding(pixel_buffer, pixel_binding_size), },
                     wgpu::BindGroupEntry { binding: 2, resource: raytracing_depth_buffer.as_entire_binding(), },
                     wgpu::BindGroupEntry { binding: 3, resource: raytracing_depth_map_buffer.as_entire_binding(), },
                     wgpu::BindGroupEntry { binding: 4, resource: lock_buffer.as_entire_binding(), },
@@ -237,17 +272,21 @@ impl Renderer<'_> for GpuRenderer<'_> {
             }
 
             self.queue.submit(Some(encoder.finish()));
+            if let Some(error) = task::block_on(validation_scope.pop()) {
+                panic!("WGPU validation failed in raytracing batch {batch_index}: {error}");
+            }
         }
 
         for batch_index in 0..num_batches {
             let start = batch_index * self.batch_size;
             let end = std::cmp::min(start + self.batch_size, self.pixels.len());
             let pixel_batch = &self.pixels[start..end];
-            let pixel_buffer =
-                create_pixel_buffer(&self.device, pixel_batch.len() * std::mem::size_of::<Pixel>());
+            let pixel_buffer = &self.pixel_batch_buffer;
+            let pixel_binding_size = pixel_batch.len() * std::mem::size_of::<Pixel>();
 
-            self.queue.write_buffer(&pixel_buffer, 0, bytemuck::cast_slice(&pixel_batch));
-            
+            self.queue.write_buffer(pixel_buffer, 0, bytemuck::cast_slice(pixel_batch));
+
+            let validation_scope = self.device.push_error_scope(wgpu::ErrorFilter::Validation);
             let mut encoder = self.device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
                 label: Some("Main Encoder"),
             });
@@ -257,7 +296,7 @@ impl Renderer<'_> for GpuRenderer<'_> {
                 layout: &bind_group_layout,
                 entries: &[
                     wgpu::BindGroupEntry { binding: 0, resource: uniform_buffer.as_entire_binding(), },
-                    wgpu::BindGroupEntry { binding: 1, resource: pixel_buffer.as_entire_binding(), },
+                    wgpu::BindGroupEntry { binding: 1, resource: pixel_buffer_binding(pixel_buffer, pixel_binding_size), },
                     wgpu::BindGroupEntry { binding: 2, resource: raytracing_depth_buffer.as_entire_binding(), },
                 ],
                 label: None,
@@ -278,7 +317,7 @@ impl Renderer<'_> for GpuRenderer<'_> {
                 layout: &bind_group_layout,
                 entries: &[
                     wgpu::BindGroupEntry { binding: 0, resource: uniform_buffer.as_entire_binding(), },
-                    wgpu::BindGroupEntry { binding: 1, resource: pixel_buffer.as_entire_binding(), },
+                    wgpu::BindGroupEntry { binding: 1, resource: pixel_buffer_binding(pixel_buffer, pixel_binding_size), },
                     wgpu::BindGroupEntry { binding: 2, resource: img_buffer.as_entire_binding(), },
                     wgpu::BindGroupEntry { binding: 3, resource: projection_depth_buffer.as_entire_binding(), },
                     wgpu::BindGroupEntry { binding: 4, resource: projection_depth_map_buffer.as_entire_binding(), },
@@ -298,16 +337,21 @@ impl Renderer<'_> for GpuRenderer<'_> {
             }
 
             self.queue.submit(Some(encoder.finish()));
+            if let Some(error) = task::block_on(validation_scope.pop()) {
+                panic!("WGPU validation failed in lighting/projection batch {batch_index}: {error}");
+            }
         }
 
-        self.depth_map_buffer = Some(projection_depth_map_buffer);
-
+        let image_validation = self.device.push_error_scope(wgpu::ErrorFilter::Validation);
         let mut encoder = self.device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
             label: Some("Image Encoder"),
         });
 
         encoder.copy_buffer_to_buffer(&img_buffer, 0, &staging_buffer, 0, (std::mem::size_of::<u32>() * buffer_size) as u64);
         self.queue.submit(Some(encoder.finish()));
+        if let Some(error) = task::block_on(image_validation.pop()) {
+            panic!("WGPU validation failed during image readback encoding: {error}");
+        }
 
         let buffer_slice = staging_buffer.slice(..);
         let (sender, receiver) = flume::bounded(1);
@@ -362,6 +406,7 @@ impl Renderer<'_> for GpuRenderer<'_> {
             );
             return;
         }
+        self.frame_buffers = FrameBuffers::new(&self.device, width as usize * height as usize);
         self.canvas_width = width as f32;
         self.canvas_height = height as f32;
         self.texture = self.texture_creator
@@ -371,6 +416,7 @@ impl Renderer<'_> for GpuRenderer<'_> {
 }
 
 const COMPUTE_WORKGROUP_SIZE: usize = 64;
+const MAX_BATCH_WORKGROUPS: u32 = 1024;
 
 fn compute_workgroup_supported(max_size_x: u32, max_invocations: u32) -> bool {
     max_size_x >= COMPUTE_WORKGROUP_SIZE as u32
@@ -386,8 +432,9 @@ fn max_pixel_batch_size(
     max_storage_buffer_binding_size: u32,
     max_buffer_size: u64,
 ) -> usize {
-    let workgroup_capacity =
-        max_workgroups_per_dimension as usize * COMPUTE_WORKGROUP_SIZE;
+    let workgroup_capacity = max_workgroups_per_dimension
+        .min(MAX_BATCH_WORKGROUPS) as usize
+        * COMPUTE_WORKGROUP_SIZE;
     let max_binding_bytes = (max_storage_buffer_binding_size as u64).min(max_buffer_size);
     let storage_capacity =
         (max_binding_bytes / std::mem::size_of::<Pixel>() as u64) as usize;
@@ -452,6 +499,14 @@ mod dispatch_tests {
     }
 
     #[test]
+    fn large_scenes_are_split_into_bounded_dispatch_batches() {
+        let batch_size = max_pixel_batch_size(u32::MAX, u32::MAX, u64::MAX);
+        assert_eq!(batch_size, MAX_BATCH_WORKGROUPS as usize * COMPUTE_WORKGROUP_SIZE);
+        assert_eq!(workgroups_for(batch_size), MAX_BATCH_WORKGROUPS);
+        assert!(383_941usize.div_ceil(batch_size) > 1);
+    }
+
+    #[test]
     fn workgroup_size_is_checked_against_adapter_limits() {
         assert!(compute_workgroup_supported(64, 64));
         assert!(compute_workgroup_supported(256, 256));
@@ -499,6 +554,14 @@ fn create_uniform_buffer(device: &wgpu::Device, uniforms: Uniforms) -> wgpu::Buf
         label: Some("Uniform Buffer"),
         contents: bytemuck::cast_slice(&[uniforms]),
         usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+    })
+}
+
+fn pixel_buffer_binding(buffer: &wgpu::Buffer, size: usize) -> wgpu::BindingResource<'_> {
+    wgpu::BindingResource::Buffer(wgpu::BufferBinding {
+        buffer,
+        offset: 0,
+        size: Some(std::num::NonZeroU64::new(size as u64).expect("pixel binding must be non-empty")),
     })
 }
 
