@@ -1,7 +1,7 @@
 use async_std::task;
 use sdl2::{pixels::PixelFormatEnum, render::TextureCreator, video::WindowContext};
 use wgpu::{util::DeviceExt, Buffer};
-use crate::types::{light::Light, pixel::Pixel, renderer::Renderer, uniforms::Uniforms, view_state::ViewState};
+use crate::types::{light::Light, pixel::Pixel, renderer::{Renderer, RendererDiagnostics}, uniforms::Uniforms, view_state::ViewState};
 
 pub struct GpuRenderer<'a> {
     device: wgpu::Device,
@@ -17,6 +17,7 @@ pub struct GpuRenderer<'a> {
     canvas_height: f32,
     batch_size: usize,
     depth_map_buffer: Option<Buffer>,
+    diagnostics: RendererDiagnostics,
 }
 
 impl GpuRenderer<'_> {
@@ -42,8 +43,28 @@ impl GpuRenderer<'_> {
             .await
             .unwrap();
 
+        let adapter_info = adapter.get_info();
+        let adapter_supports_timestamp_queries =
+            adapter.features().contains(wgpu::Features::TIMESTAMP_QUERY);
         let (device, queue) = request_device(&adapter).await;
         let limits = device.limits();
+        let diagnostics = RendererDiagnostics {
+            adapter_name: adapter_info.name,
+            backend: format!("{:?}", adapter_info.backend),
+            device_type: format!("{:?}", adapter_info.device_type),
+            driver: adapter_info.driver,
+            driver_info: adapter_info.driver_info,
+            vendor_id: adapter_info.vendor,
+            device_id: adapter_info.device,
+            max_texture_dimension_2d: limits.max_texture_dimension_2d,
+            max_storage_buffer_binding_size: limits.max_storage_buffer_binding_size,
+            max_buffer_size: limits.max_buffer_size,
+            max_compute_workgroups_per_dimension: limits.max_compute_workgroups_per_dimension,
+            max_compute_workgroup_size_x: limits.max_compute_workgroup_size_x,
+            max_compute_invocations_per_workgroup: limits.max_compute_invocations_per_workgroup,
+            enabled_features: format!("{:?}", device.features()),
+            adapter_supports_timestamp_queries,
+        };
         assert!(
             framebuffer_fits_limits(
                 canvas_width,
@@ -106,7 +127,8 @@ impl GpuRenderer<'_> {
             canvas_width: canvas_width as f32,
             canvas_height: canvas_height as f32,
             batch_size,
-            depth_map_buffer: None
+            depth_map_buffer: None,
+            diagnostics,
         }
     }
 }
@@ -302,6 +324,10 @@ impl Renderer<'_> for GpuRenderer<'_> {
         self.pixels.extend(new_pixels);
     }
     
+    fn diagnostics(&self) -> Option<RendererDiagnostics> {
+        Some(self.diagnostics.clone())
+    }
+
     fn resize(&mut self, width: u32, height: u32) {
         let limits = self.device.limits();
         if !framebuffer_fits_limits(

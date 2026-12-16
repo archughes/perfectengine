@@ -24,7 +24,8 @@ Establish a trustworthy GPU execution path before performance tuning or new rend
    - Compare GPU output against a deliberately simple CPU reference with tolerances.
    - Include sample counts around workgroup and batch boundaries.
 5. **Adapter/device diagnostics**
-   - Record adapter identity, backend, limits, enabled features, and whether timestamp queries are supported.
+   - Record adapter identity, backend, driver, limits, enabled features, and whether timestamp queries are supported.
+   - Keep adapter support separate from device-enabled timestamp features.
 6. **Benchmark qualification**
    - Run GPU smoke tests and a modest matrix on real hardware.
    - Keep timing comparisons disabled or marked unqualified until image correctness passes.
@@ -40,6 +41,7 @@ Establish a trustworthy GPU execution path before performance tuning or new rend
 - Fixed a CPU renderer reference-path defect: its transformation array was prefilled to framebuffer size before appending samples, causing pixel indices to read unrelated zero entries.
 - Fixed the lighting pass's out-of-bounds visibility flag, which was initialized true and could mark off-screen samples as shadowed.
 - Added CPU-side unit tests for dispatch rounding, shader guard ordering, batch limits, and framebuffer limits.
+- Added a default diagnostics hook to the renderer trait; GPU benchmark JSON now records adapter identity, backend, driver, relevant device limits, enabled features, and timestamp-query adapter support.
 - Updated benchmark status to `gpu_dispatch_corrected_unverified`.
 
 ## Known remaining risks
