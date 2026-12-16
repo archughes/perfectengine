@@ -153,7 +153,7 @@ async fn main(){
          None => "null".to_string(),
      }
  } else { "null".to_string() };
- let json=format!("{{\n  \"schema_version\":1,\n  \"status\":\"{}\",\n  \"renderer\":{},\n  \"scene\":{},\n  \"samples\":{},\n  \"width\":{},\n  \"height\":{},\n  \"warmup_frames\":{},\n  \"measured_frames\":{},\n  \"initialization_ms\":{:.6},\n  \"frame_total_ms\":{{\"mean\":{:.6},\"median\":{:.6},\"p95\":{:.6},\"max\":{:.6}}},\n  \"gpu_adapter\":{},\n  \"gpu_compute_ms\":null,\n  \"gpu_compute_unavailable_reason\":\"timestamp_queries_not_implemented_in_initial_worker\",\n  \"frame_csv\":{}\n}}\n",status,json_string(&renderer_name),json_string(&scene),count,width,height,warm,measured,init_ms,mean,median,p95,max,gpu_adapter_json,frame_comparison_json,json_string(&csv_path.display().to_string()));
+ let json=format!("{{\n  \"schema_version\":1,\n  \"status\":\"{}\",\n  \"renderer\":{},\n  \"scene\":{},\n  \"samples\":{},\n  \"width\":{},\n  \"height\":{},\n  \"warmup_frames\":{},\n  \"measured_frames\":{},\n  \"initialization_ms\":{:.6},\n  \"frame_total_ms\":{{\"mean\":{:.6},\"median\":{:.6},\"p95\":{:.6},\"max\":{:.6}}},\n  \"gpu_adapter\":{},\n  \"cpu_gpu_comparison\":{},\n  \"gpu_compute_ms\":null,\n  \"gpu_compute_unavailable_reason\":\"timestamp_queries_not_implemented_in_initial_worker\",\n  \"frame_csv\":{}\n}}\n",status,json_string(&renderer_name),json_string(&scene),count,width,height,warm,measured,init_ms,mean,median,p95,max,gpu_adapter_json,frame_comparison_json,json_string(&csv_path.display().to_string()));
  fs::write(&output,json).expect("JSON write failed");
 }
 
