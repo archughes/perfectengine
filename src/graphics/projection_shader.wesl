@@ -37,11 +37,8 @@ struct Uniforms {
 };
 
 @group(0) @binding(0) var<uniform> uniforms: Uniforms;
-@group(0) @binding(1) var<storage, read_write> pixels: array<Pixel>;
-@group(0) @binding(2) var<storage, read_write> img: array<u32>;
-@group(0) @binding(3) var<storage, read_write> depth_buffer: array<f32>;
-@group(0) @binding(4) var<storage, read_write> depth_map_buffer: array<u32>;
-@group(0) @binding(5) var<storage, read_write> lock: array<atomic<u32>>;
+@group(0) @binding(1) var<storage, read> pixels: array<Pixel>;
+@group(0) @binding(2) var<storage, read_write> depth_buffer: array<atomic<u32>>;
 
 fn rotate(v: vec3<f32>, angle: vec3<f32>) -> vec3<f32> {
     let cos_x = cos(angle.x);
@@ -65,24 +62,19 @@ fn rotate(v: vec3<f32>, angle: vec3<f32>) -> vec3<f32> {
     return vec3<f32>(final_x, final_y, rotated_y.z);
 }
 
-fn apply_lighting(
-    position: vec3<f32>,
-    light: vec3<f32>,
-    color: vec4<f32>
-) -> vec3<f32> {
-    if (color[3] == -1.0) {
-        return vec3<f32>(color[0], color[1], color[2]) * 0.3;
-    }
-    let distance = distance(light, vec3<f32>(position.x, position.y, position.z));
-    let intensity = uniforms.intensity / distance;
-    return clamp(vec3<f32>(color[0], color[1], color[2]) * intensity, vec3<f32>(0.0), vec3<f32>(1.0));
-}
-
 fn project(v: vec3<f32>, scale_factor: f32) -> vec2<i32> {
     return vec2<i32>(
         i32(v.x * scale_factor + uniforms.canvas_width / 2.0),
         i32(-v.y * scale_factor + uniforms.canvas_height / 2.0)
     );
+}
+
+fn ordered_float_bits(value: f32) -> u32 {
+    let bits = bitcast<u32>(value);
+    if ((bits & 0x80000000u) != 0u) {
+        return ~bits;
+    }
+    return bits ^ 0x80000000u;
 }
 
 @compute @workgroup_size(64, 1, 1)
@@ -93,13 +85,13 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
     }
     let pixel = pixels[index];
 
-    var trasnformed_pixel = rotate(
+    var transformed_pixel = rotate(
         vec3<f32>(pixel.x, pixel.y, pixel.z),
         vec3<f32>(uniforms.angle_x, uniforms.angle_y, uniforms.angle_z));
-    trasnformed_pixel += vec3<f32>(uniforms.ref_x, uniforms.ref_y, uniforms.ref_z);
+    transformed_pixel += vec3<f32>(uniforms.ref_x, uniforms.ref_y, uniforms.ref_z);
 
     var positioned_pixel = rotate(
-        vec3<f32>(trasnformed_pixel.x, trasnformed_pixel.y, trasnformed_pixel.z - uniforms.camera_z),
+        vec3<f32>(transformed_pixel.x, transformed_pixel.y, transformed_pixel.z - uniforms.camera_z),
         vec3<f32>(-uniforms.c_angle_x, -uniforms.c_angle_y, -uniforms.c_angle_z));
     positioned_pixel += vec3<f32>(uniforms.camera_x, uniforms.camera_y, uniforms.camera_z);
 
@@ -109,12 +101,7 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
 
     let scale_factor = uniforms.scale / (uniforms.camera_z - positioned_pixel.z);
     let projected = project(positioned_pixel, scale_factor);
-
-    let lit_color = apply_lighting(
-        trasnformed_pixel,
-        vec3<f32>(uniforms.light_x, uniforms.light_y, uniforms.light_z),
-        vec4<f32>(pixel.r, pixel.g, pixel.b, pixel.a));
-    let color = vec4<f32>(lit_color, 1.0);
+    let depth_key = ordered_float_bits(positioned_pixel.z);
 
     let canvas_width = i32(uniforms.canvas_width);
     let canvas_height = i32(uniforms.canvas_height);
@@ -129,21 +116,7 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
             }
 
             let depth_index = py_offset * canvas_width + px_offset;
-            while (true) {
-                if (atomicCompareExchangeWeak(&lock[depth_index], 0u, 1u).exchanged) {
-                    if (positioned_pixel.z > depth_buffer[depth_index] || depth_map_buffer[depth_index] == 0u) {
-                        depth_buffer[depth_index] = positioned_pixel.z;
-                        depth_map_buffer[depth_index] = pixel.id;
-                        
-                        img[depth_index] = u32(color[0] * 255.0) << 24 |
-                                           u32(color[1] * 255.0) << 16 |
-                                           u32(color[2] * 255.0) << 8  |
-                                           u32(color[3] * 255.0);
-                    }
-                    atomicStore(&lock[depth_index], 0u);
-                    break;
-                }
-            }
+            atomicMax(&depth_buffer[depth_index], depth_key);
         }
     }
 }

@@ -38,7 +38,7 @@ struct Uniforms {
 
 @group(0) @binding(0) var<uniform> uniforms: Uniforms;
 @group(0) @binding(1) var<storage, read_write> pixels: array<Pixel>;
-@group(0) @binding(2) var<storage, read_write> depth_buffer: array<f32>;
+@group(0) @binding(2) var<storage, read_write> depth_buffer: array<atomic<u32>>;
 
 fn rotate(v: vec3<f32>, angle: vec3<f32>) -> vec3<f32> {
     let cos_x = cos(angle.x);
@@ -67,6 +67,14 @@ fn project(v: vec3<f32>, scale_factor: f32) -> vec2<i32> {
         i32(v.x * scale_factor + uniforms.canvas_width / 2.0),
         i32(-v.y * scale_factor + uniforms.canvas_height / 2.0)
     );
+}
+
+fn ordered_bits_to_float(ordered: u32) -> f32 {
+    var bits = ordered ^ 0x80000000u;
+    if ((ordered & 0x80000000u) == 0u) {
+        bits = ~ordered;
+    }
+    return bitcast<f32>(bits);
 }
 
 @compute @workgroup_size(64, 1, 1)
@@ -110,7 +118,10 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
             in_bounds = true;
 
             let depth_index = py_offset * canvas_width + px_offset;
-            if (abs(depth_buffer[depth_index] - positioned_pixel.z) < 4.0) {
+            let depth_key = atomicLoad(&depth_buffer[depth_index]);
+            if (depth_key != 0u
+                && abs(ordered_bits_to_float(depth_key) - positioned_pixel.z) < 4.0)
+            {
                 return;
             }
         }
