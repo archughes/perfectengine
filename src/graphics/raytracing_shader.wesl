@@ -38,9 +38,7 @@ struct Uniforms {
 
 @group(0) @binding(0) var<uniform> uniforms: Uniforms;
 @group(0) @binding(1) var<storage, read_write> pixels: array<Pixel>;
-@group(0) @binding(2) var<storage, read_write> depth_buffer: array<f32>;
-@group(0) @binding(3) var<storage, read_write> depth_map_buffer: array<u32>;
-@group(0) @binding(4) var<storage, read_write> lock: array<atomic<u32>>;
+@group(0) @binding(2) var<storage, read_write> depth_buffer: array<atomic<u32>>;
 
 fn rotate(v: vec3<f32>, angle: vec3<f32>) -> vec3<f32> {
     let cos_x = cos(angle.x);
@@ -69,6 +67,14 @@ fn project(v: vec3<f32>, scale_factor: f32) -> vec2<i32> {
         i32(v.x * scale_factor + uniforms.canvas_width / 2.0),
         i32(-v.y * scale_factor + uniforms.canvas_height / 2.0)
     );
+}
+
+fn ordered_float_bits(value: f32) -> u32 {
+    let bits = bitcast<u32>(value);
+    if ((bits & 0x80000000u) != 0u) {
+        return ~bits;
+    }
+    return bits ^ 0x80000000u;
 }
 
 @compute @workgroup_size(64, 1, 1)
@@ -109,16 +115,10 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
             }
 
             let depth_index = py_offset * canvas_width + px_offset;
-            while (true) {
-                if (atomicCompareExchangeWeak(&lock[depth_index], 0u, 1u).exchanged) {
-                    if (positioned_pixel.z > depth_buffer[depth_index] || depth_map_buffer[depth_index] == 0u) {
-                        depth_buffer[depth_index] = positioned_pixel.z;
-                        depth_map_buffer[depth_index] = pixel.id;
-                    }
-                    atomicStore(&lock[depth_index], 0u);
-                    break;
-                }
-            }
+            // IEEE-754 values are mapped to monotonically ordered unsigned integers.
+            // Zero remains the clear-buffer sentinel; atomicMax chooses the nearest
+            // sample according to the renderer's existing greater-is-nearer rule.
+            atomicMax(&depth_buffer[depth_index], ordered_float_bits(positioned_pixel.z));
         }
     }
 }
