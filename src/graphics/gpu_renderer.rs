@@ -469,7 +469,7 @@ fn framebuffer_fits_limits(
 mod dispatch_tests {
     use super::{
         compute_workgroup_supported, framebuffer_fits_limits, max_pixel_batch_size,
-        workgroups_for, COMPUTE_WORKGROUP_SIZE,
+        workgroups_for, COMPUTE_WORKGROUP_SIZE, MAX_BATCH_WORKGROUPS,
     };
 
     #[test]
