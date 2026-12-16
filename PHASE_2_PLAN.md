@@ -1,0 +1,47 @@
+# Phase 2 — GPU correctness
+
+## Goal
+Establish a trustworthy GPU execution path before performance tuning or new rendering representations. Preserve Phase 1 benchmark tooling and keep GPU results explicitly unqualified until validated on real hardware.
+
+## Branch
+`phase/02-gpu-correctness`, based on `phase/01-performance-harness`.
+
+## Work sequence
+
+1. **Dispatch/index correctness**
+   - Use a one-dimensional workgroup layout for the one-dimensional pixel array.
+   - Make dispatch count equal `ceil(batch_len / workgroup_size)`.
+   - Guard every shader invocation against the runtime storage-array length.
+   - Compute batch capacity from both the device workgroup limit and maximum storage-buffer binding size.
+2. **Deterministic GPU initialization**
+   - Audit depth, depth-map, lock, and image buffer initialization.
+   - Ensure every frame begins from defined values; add explicit clear passes where required.
+3. **Batch and synchronization correctness**
+   - Verify local pixel indices across batches and global framebuffer indices.
+   - Audit queue submission ordering, storage hazards, atomics, and readback completion.
+4. **GPU correctness fixtures**
+   - Add tiny deterministic scenes with expected coverage, color, and depth outcomes.
+   - Compare GPU output against a deliberately simple CPU reference with tolerances.
+   - Include sample counts around workgroup and batch boundaries.
+5. **Adapter/device diagnostics**
+   - Record adapter identity, backend, limits, enabled features, and whether timestamp queries are supported.
+6. **Benchmark qualification**
+   - Run GPU smoke tests and a modest matrix on real hardware.
+   - Keep timing comparisons disabled or marked unqualified until image correctness passes.
+
+## Initial implementation in this branch
+- Replaced the accidental 8×8 dispatch for a linear pixel array with 64×1 workgroups.
+- Added bounds checks using `arrayLength(&pixels)` in all three compute shaders.
+- Dispatches now round up by workgroup size.
+- Pixel batch capacity is constrained by workgroup count and storage binding size.
+- Added CPU-side unit tests for dispatch rounding and batch-capacity limits.
+- Updated benchmark status to `gpu_dispatch_corrected_unverified`.
+
+## Known remaining risks
+- This is not yet proof of GPU correctness. Buffer initialization, depth semantics, atomic behavior, batching, image packing, and readback still need explicit tests.
+- No GPU execution or Rust compilation has been performed by the remote agent.
+- Existing rendering algorithms are intentionally unchanged.
+- Do not merge Phase 2 until local compile, shader validation, GPU fixture comparisons, and benchmark smoke tests pass.
+
+## Exit gate
+A reproducible test suite passes on at least one Vulkan adapter; tiny fixtures match the CPU reference within defined tolerances; batch-boundary tests pass; benchmark artifacts include adapter metadata; and no validation errors or out-of-bounds accesses are reported.

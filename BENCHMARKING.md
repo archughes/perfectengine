@@ -6,4 +6,4 @@ Run one configuration with `cargo run --release --bin perfectengine-benchmark --
 
 Run a matrix with `python scripts/run_benchmarks.py --binary target/release/perfectengine-benchmark --renderers cpu --output-dir results/run-001`.
 
-Supported synthetic scenes: `synthetic-sphere`, `synthetic-cube`, `high-overlap`, and `large-splat`. GPU output is labelled `legacy_unqualified_gpu_dispatch`; shader dispatch correctness belongs to Phase 2. This first worker reports wall-clock render time only. GPU stage timestamps, adapter metadata, and detailed stage instrumentation remain outstanding and are never inferred from frame time.
+Supported synthetic scenes: `synthetic-sphere`, `synthetic-cube`, `high-overlap`, and `large-splat`. GPU output is labelled `gpu_dispatch_corrected_unverified` on the Phase 2 branch; this fixes the known invocation/indexing mismatch but still requires local GPU validation. This first worker reports wall-clock render time only. GPU stage timestamps, adapter metadata, and detailed stage instrumentation remain outstanding and are never inferred from frame time.

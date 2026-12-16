@@ -43,7 +43,11 @@ impl GpuRenderer<'_> {
             .unwrap();
 
         let (device, queue) = request_device(&adapter).await;
-        let batch_size = device.limits().max_compute_workgroups_per_dimension as usize;
+        let limits = device.limits();
+        let batch_size = max_pixel_batch_size(
+            limits.max_compute_workgroups_per_dimension,
+            limits.max_storage_buffer_binding_size,
+        );
 
         let shader_module = create_shader_module("Raytracing Compute Shader", &device, include_str!("raytracing_shader.wgsl"));
         let raytracing_compute_pipeline = device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
@@ -167,7 +171,7 @@ impl Renderer<'_> for GpuRenderer<'_> {
                 });
                 cpass.set_pipeline(&self.raytracing_compute_pipeline);
                 cpass.set_bind_group(0, &bind_group, &[]);
-                cpass.dispatch_workgroups((end - start) as u32, 1, 1);
+                cpass.dispatch_workgroups(workgroups_for(end - start), 1, 1);
             }
 
             self.queue.submit(Some(encoder.finish()));
@@ -204,7 +208,7 @@ impl Renderer<'_> for GpuRenderer<'_> {
                 });
                 cpass.set_pipeline(&self.lighting_compute_pipeline);
                 cpass.set_bind_group(0, &bind_group, &[]);
-                cpass.dispatch_workgroups((end - start) as u32, 1, 1);
+                cpass.dispatch_workgroups(workgroups_for(end - start), 1, 1);
             }
 
             let bind_group_layout = self.projection_compute_pipeline.get_bind_group_layout(0);
@@ -228,7 +232,7 @@ impl Renderer<'_> for GpuRenderer<'_> {
                 });
                 cpass.set_pipeline(&self.projection_compute_pipeline);
                 cpass.set_bind_group(0, &bind_group, &[]);
-                cpass.dispatch_workgroups((end - start) as u32, 1, 1);
+                cpass.dispatch_workgroups(workgroups_for(end - start), 1, 1);
             }
 
             self.queue.submit(Some(encoder.finish()));
@@ -277,6 +281,39 @@ impl Renderer<'_> for GpuRenderer<'_> {
         self.texture = self.texture_creator
         .create_texture_streaming(PixelFormatEnum::RGBA8888, width, height)
         .unwrap();
+    }
+}
+
+const COMPUTE_WORKGROUP_SIZE: usize = 64;
+
+fn workgroups_for(invocations: usize) -> u32 {
+    invocations.div_ceil(COMPUTE_WORKGROUP_SIZE) as u32
+}
+
+fn max_pixel_batch_size(max_workgroups_per_dimension: u32, max_storage_buffer_binding_size: u32) -> usize {
+    let workgroup_capacity = max_workgroups_per_dimension as usize * COMPUTE_WORKGROUP_SIZE;
+    let storage_capacity = max_storage_buffer_binding_size as usize / std::mem::size_of::<Pixel>();
+    workgroup_capacity.min(storage_capacity)
+}
+
+#[cfg(test)]
+mod dispatch_tests {
+    use super::{max_pixel_batch_size, workgroups_for, COMPUTE_WORKGROUP_SIZE};
+
+    #[test]
+    fn dispatch_rounds_up_without_losing_tail_invocations() {
+        assert_eq!(workgroups_for(0), 0);
+        assert_eq!(workgroups_for(1), 1);
+        assert_eq!(workgroups_for(COMPUTE_WORKGROUP_SIZE), 1);
+        assert_eq!(workgroups_for(COMPUTE_WORKGROUP_SIZE + 1), 2);
+        assert_eq!(workgroups_for(129), 3);
+    }
+
+    #[test]
+    fn batch_capacity_respects_both_device_limits() {
+        let pixel_bytes = std::mem::size_of::<super::Pixel>();
+        assert_eq!(max_pixel_batch_size(10, (pixel_bytes * 1000) as u32), 640);
+        assert_eq!(max_pixel_batch_size(100, (pixel_bytes * 100) as u32), 100);
     }
 }
 

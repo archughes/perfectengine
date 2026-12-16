@@ -47,7 +47,7 @@ async fn main(){
  fs::write(&csv_path,csv).expect("CSV write failed");
  let mut sorted:Vec<f64>=rows.iter().map(|r|r.1).collect();sorted.sort_by(|a,b|a.partial_cmp(b).unwrap());
  let mean=sorted.iter().sum::<f64>()/sorted.len() as f64;let median=sorted[sorted.len()/2];let p95=sorted[(sorted.len()-1)*95/100];let max=*sorted.last().unwrap();
- let status=if renderer_name=="gpu"{"legacy_unqualified_gpu_dispatch"}else{"cpu_legacy_renderer"};
+ let status=if renderer_name=="gpu"{"gpu_dispatch_corrected_unverified"}else{"cpu_legacy_renderer"};
  let json=format!("{{\n  \"schema_version\":1,\n  \"status\":\"{}\",\n  \"renderer\":\"{}\",\n  \"scene\":\"{}\",\n  \"samples\":{},\n  \"width\":{},\n  \"height\":{},\n  \"warmup_frames\":{},\n  \"measured_frames\":{},\n  \"initialization_ms\":{:.6},\n  \"frame_total_ms\":{{\"mean\":{:.6},\"median\":{:.6},\"p95\":{:.6},\"max\":{:.6}}},\n  \"gpu_compute_ms\":null,\n  \"gpu_compute_unavailable_reason\":\"timestamp_queries_not_implemented_in_initial_worker\",\n  \"frame_csv\":\"{}\"\n}}\n",status,renderer_name,scene,count,width,height,warm,measured,init_ms,mean,median,p95,max,csv_path.display());
  fs::write(&output,json).expect("JSON write failed");
 }
