@@ -113,7 +113,7 @@ async fn main(){
  let a:Vec<String>=env::args().collect();
  let renderer_name=arg(&a,"--renderer","cpu");let scene=arg(&a,"--scene","synthetic-sphere");
  let count=num(&a,"--samples",100_000) as usize;let width=num(&a,"--width",800);let height=num(&a,"--height",600);
- let warm=num(&a,"--warmup-frames",10);let measured=num(&a,"--measure-frames",30);let output=PathBuf::from(arg(&a,"--output","benchmark-worker.json"));
+ let warm=num(&a,"--warmup-frames",10);let measured=num(&a,"--measure-frames",30);let output=PathBuf::from(arg(&a,"--output","results/local/benchmark-worker.json"));
  assert!(renderer_name=="cpu" || renderer_name=="gpu","renderer must be cpu or gpu");
  assert!(["synthetic-sphere","synthetic-cube","high-overlap","large-splat"].contains(&scene.as_str()),"unsupported benchmark scene");
  assert!(count>0&&width>0&&height>0&&measured>0,"samples, dimensions and measured frames must be positive");
