@@ -275,40 +275,20 @@ impl Renderer<'_> for GpuRenderer<'_> {
                 &format!("WGPU validation failed creating raytracing bind group for batch {batch_index}"),
             );
 
-            let mut cpass = {
-                self.device.push_error_scope(wgpu::ErrorFilter::Validation);
-                let pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
+            self.device.push_error_scope(wgpu::ErrorFilter::Validation);
+            {
+                let mut cpass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
                     label: Some("Raytracing Compute Pass"),
                     timestamp_writes: None,
                 });
-                check_validation_scope(
-                    &self.device,
-                    &format!("WGPU validation failed beginning raytracing pass for batch {batch_index}"),
-                );
-                pass
-            };
-
-            self.device.push_error_scope(wgpu::ErrorFilter::Validation);
-            cpass.set_pipeline(&self.raytracing_compute_pipeline);
+                cpass.set_pipeline(&self.raytracing_compute_pipeline);
+                cpass.set_bind_group(0, &bind_group, &[]);
+                cpass.dispatch_workgroups(workgroups_for(end - start), 1, 1);
+            }
             check_validation_scope(
                 &self.device,
-                &format!("WGPU validation failed setting raytracing pipeline for batch {batch_index}"),
+                &format!("WGPU validation failed recording raytracing pass for batch {batch_index}"),
             );
-
-            self.device.push_error_scope(wgpu::ErrorFilter::Validation);
-            cpass.set_bind_group(0, &bind_group, &[]);
-            check_validation_scope(
-                &self.device,
-                &format!("WGPU validation failed binding raytracing resources for batch {batch_index}"),
-            );
-
-            self.device.push_error_scope(wgpu::ErrorFilter::Validation);
-            cpass.dispatch_workgroups(workgroups_for(end - start), 1, 1);
-            check_validation_scope(
-                &self.device,
-                &format!("WGPU validation failed dispatching raytracing batch {batch_index}"),
-            );
-            drop(cpass);
 
             self.device.push_error_scope(wgpu::ErrorFilter::Validation);
             let command_buffer = encoder.finish();
