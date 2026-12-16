@@ -51,3 +51,40 @@ async fn main(){
  let json=format!("{{\n  \"schema_version\":1,\n  \"status\":\"{}\",\n  \"renderer\":\"{}\",\n  \"scene\":\"{}\",\n  \"samples\":{},\n  \"width\":{},\n  \"height\":{},\n  \"warmup_frames\":{},\n  \"measured_frames\":{},\n  \"initialization_ms\":{:.6},\n  \"frame_total_ms\":{{\"mean\":{:.6},\"median\":{:.6},\"p95\":{:.6},\"max\":{:.6}}},\n  \"gpu_compute_ms\":null,\n  \"gpu_compute_unavailable_reason\":\"timestamp_queries_not_implemented_in_initial_worker\",\n  \"frame_csv\":\"{}\"\n}}\n",status,renderer_name,scene,count,width,height,warm,measured,init_ms,mean,median,p95,max,csv_path.display());
  fs::write(&output,json).expect("JSON write failed");
 }
+
+#[cfg(test)]
+mod tests {
+    use super::generate;
+
+    #[test]
+    fn generators_return_exact_requested_counts() {
+        for count in [10_000usize, 100_000, 1_000_000] {
+            for scene in ["synthetic-sphere", "synthetic-cube", "high-overlap", "large-splat"] {
+                assert_eq!(generate(scene, count).len(), count, "{scene} at {count}");
+            }
+        }
+    }
+
+    #[test]
+    fn scene_generation_is_deterministic() {
+        for scene in ["synthetic-sphere", "synthetic-cube", "high-overlap", "large-splat"] {
+            let a = generate(scene, 1024);
+            let b = generate(scene, 1024);
+            for (left, right) in a.iter().zip(b.iter()) {
+                assert_eq!(left.x.to_bits(), right.x.to_bits());
+                assert_eq!(left.y.to_bits(), right.y.to_bits());
+                assert_eq!(left.z.to_bits(), right.z.to_bits());
+                assert_eq!(left.r.to_bits(), right.r.to_bits());
+                assert_eq!(left.size_factor.to_bits(), right.size_factor.to_bits());
+            }
+        }
+    }
+
+    #[test]
+    fn large_splat_scene_has_larger_support_than_standard_scene() {
+        let standard = generate("synthetic-sphere", 128);
+        let large = generate("large-splat", 128);
+        assert!(standard.iter().all(|p| p.size_factor == 2.0));
+        assert!(large.iter().all(|p| (8.0..=16.0).contains(&p.size_factor)));
+    }
+}
