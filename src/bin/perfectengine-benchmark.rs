@@ -1,0 +1,53 @@
+#[path = "../types/mod.rs"] mod types;
+#[path = "../graphics/mod.rs"] mod graphics;
+#[path = "../helpers/mod.rs"] mod helpers;
+use std::{env, fs, path::PathBuf, time::Instant};
+use graphics::{cpu_renderer::CpuRenderer, gpu_renderer::GpuRenderer};
+use types::{light::Light, pixel::Pixel, renderer::Renderer, view_state::ViewState};
+
+fn arg(a:&[String], n:&str, d:&str)->String { a.iter().position(|v|v==n).and_then(|i|a.get(i+1)).cloned().unwrap_or_else(||d.into()) }
+fn num(a:&[String],n:&str,d:u32)->u32 { arg(a,n,&d.to_string()).parse().unwrap_or(d) }
+
+fn generate(scene:&str,count:usize)->Vec<Pixel>{
+ let golden=std::f32::consts::PI*(3.0-5.0_f32.sqrt());
+ (0..count).map(|i|{
+  let t=(i as f32+0.5)/count.max(1) as f32;
+  let (x,y,z)=match scene {
+   "synthetic-cube"=>{
+    let face=i%6; let u=(((i/6)*37%count.max(1)) as f32/count.max(1) as f32-0.5)*300.0;
+    let v=(((i/6)*71%count.max(1)) as f32/count.max(1) as f32-0.5)*300.0;
+    match face {0=>(150.0,u,v),1=>(-150.0,u,v),2=>(u,150.0,v),3=>(u,-150.0,v),4=>(u,v,150.0),_=>(u,v,-150.0)}
+   },
+   "high-overlap"=>{let g=(i%64) as f32;let a=g*golden;((g%8.0-3.5)*1.5,((g/8.0).floor()-3.5)*1.5,((i/64)%31) as f32-15.0+a.sin()*0.25)}
+   _=>{let yy=1.0-2.0*t;let r=(1.0-yy*yy).max(0.0).sqrt();let a=i as f32*golden;(r*a.cos()*150.0,yy*150.0,r*a.sin()*150.0)}
+  };
+  let c=((i.wrapping_mul(2654435761)>>24)&255) as f32/255.0;
+  Pixel{id:1,x,y,z,r:0.25+0.75*c,g:0.7,b:0.95,a:1.0,size_factor:if scene=="large-splat"{8.0+(i%9) as f32}else{2.0}}
+ }).collect()
+}
+#[async_std::main]
+async fn main(){
+ let a:Vec<String>=env::args().collect();
+ let renderer_name=arg(&a,"--renderer","cpu");let scene=arg(&a,"--scene","synthetic-sphere");
+ let count=num(&a,"--samples",100_000) as usize;let width=num(&a,"--width",800);let height=num(&a,"--height",600);
+ let warm=num(&a,"--warmup-frames",10);let measured=num(&a,"--measure-frames",30);let output=PathBuf::from(arg(&a,"--output","benchmark-worker.json"));
+ assert!(count>0&&width>0&&height>0&&measured>0,"samples, dimensions and measured frames must be positive");
+ let started=Instant::now();let sdl=sdl2::init().expect("SDL init failed");let video=sdl.video().expect("SDL video init failed");
+ let window=video.window("PerfectEngine benchmark",width,height).hidden().vulkan().build().expect("window creation failed");
+ let canvas=window.into_canvas().build().expect("canvas creation failed");let creator=canvas.texture_creator();
+ let mut renderer:Box<dyn Renderer<'_>>=if renderer_name=="gpu"{Box::new(GpuRenderer::new(canvas,&creator).await)}else{Box::new(CpuRenderer::new(canvas,&creator))};
+ let init_ms=started.elapsed().as_secs_f64()*1000.0;renderer.load_pixels(generate(&scene,count));
+ let view=ViewState{angle_x:0.0,angle_y:0.0,angle_z:0.0,c_angle_x:0.0,c_angle_y:0.0,c_angle_z:0.0,l_angle_x:0.0,l_angle_y:0.0,l_angle_z:0.0,camera_x:0.0,camera_y:0.0,camera_z:700.0,ref_x:0.0,ref_y:0.0,ref_z:0.0,z_offset:50.0,scale:1000.0};
+ let light=Light{x:0.0,y:0.0,z:700.0,intensity:500.0};
+ for _ in 0..warm{renderer.render(&view,&light);}
+ let mut rows=Vec::with_capacity(measured as usize);
+ for frame in 0..measured{let t=Instant::now();renderer.render(&view,&light);rows.push((frame,t.elapsed().as_secs_f64()*1000.0));}
+ let csv_path=output.with_extension("frames.csv");
+ let csv=std::iter::once("frame,frame_total_ms,samples,renderer,scene,width,height".to_string()).chain(rows.iter().map(|(i,ms)|format!("{},{:.6},{},{},{},{},{}",i,ms,count,renderer_name,scene,width,height))).collect::<Vec<_>>().join("\n")+"\n";
+ fs::write(&csv_path,csv).expect("CSV write failed");
+ let mut sorted:Vec<f64>=rows.iter().map(|r|r.1).collect();sorted.sort_by(|a,b|a.partial_cmp(b).unwrap());
+ let mean=sorted.iter().sum::<f64>()/sorted.len() as f64;let median=sorted[sorted.len()/2];let p95=sorted[(sorted.len()-1)*95/100];let max=*sorted.last().unwrap();
+ let status=if renderer_name=="gpu"{"legacy_unqualified_gpu_dispatch"}else{"cpu_legacy_renderer"};
+ let json=format!("{{\n  \"schema_version\":1,\n  \"status\":\"{}\",\n  \"renderer\":\"{}\",\n  \"scene\":\"{}\",\n  \"samples\":{},\n  \"width\":{},\n  \"height\":{},\n  \"warmup_frames\":{},\n  \"measured_frames\":{},\n  \"initialization_ms\":{:.6},\n  \"frame_total_ms\":{{\"mean\":{:.6},\"median\":{:.6},\"p95\":{:.6},\"max\":{:.6}}},\n  \"gpu_compute_ms\":null,\n  \"gpu_compute_unavailable_reason\":\"timestamp_queries_not_implemented_in_initial_worker\",\n  \"frame_csv\":\"{}\"\n}}\n",status,renderer_name,scene,count,width,height,warm,measured,init_ms,mean,median,p95,max,csv_path.display());
+ fs::write(&output,json).expect("JSON write failed");
+}

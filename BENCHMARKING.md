@@ -1,0 +1,9 @@
+# Performance benchmark harness
+
+Build with `cargo build --release --bin perfectengine-benchmark`.
+
+Run one configuration with `cargo run --release --bin perfectengine-benchmark -- --renderer cpu --scene synthetic-sphere --samples 100000 --width 1280 --height 720 --warmup-frames 30 --measure-frames 120 --output results/one.json`.
+
+Run a matrix with `python scripts/run_benchmarks.py --binary target/release/perfectengine-benchmark --renderers cpu --output-dir results/run-001`.
+
+Supported synthetic scenes: `synthetic-sphere`, `synthetic-cube`, `high-overlap`, and `large-splat`. GPU output is labelled `legacy_unqualified_gpu_dispatch`; shader dispatch correctness belongs to Phase 2. This first worker reports wall-clock render time only. GPU stage timestamps, adapter metadata, and detailed stage instrumentation remain outstanding and are never inferred from frame time.
