@@ -147,7 +147,7 @@ async fn main(){
      );
      match renderer.readback_rgba().and_then(|gpu| compare_frames(&cpu, gpu)) {
          Some((mae, max_delta, different_bytes)) => format!(
-             "{{\\"mean_absolute_byte_error\\":{:.6},\\"max_byte_error\\":{},\\"different_bytes\\":{},\\"total_bytes\\":{}}}",
+             "{{\"mean_absolute_byte_error\":{:.6},\"max_byte_error\":{},\"different_bytes\":{},\"total_bytes\":{}}}",
              mae, max_delta, different_bytes, cpu.len()
          ),
          None => "null".to_string(),
@@ -214,6 +214,18 @@ mod tests {
     fn p95_uses_nearest_rank() {
         assert_eq!(percentile_nearest_rank(&[1.0, 2.0, 3.0, 4.0, 5.0], 95), 5.0);
         assert_eq!(percentile_nearest_rank(&(1..=30).map(f64::from).collect::<Vec<_>>(), 95), 29.0);
+    }
+
+    #[test]
+    fn comparison_json_uses_unescaped_object_keys() {
+        let json = format!(
+            "{{\\\"mean_absolute_byte_error\\\":{:.6},\\\"max_byte_error\\\":{},\\\"different_bytes\\\":{},\\\"total_bytes\\\":{}}}",
+            2.0, 5, 2, 12
+        );
+        assert_eq!(
+            json,
+            r#"{"mean_absolute_byte_error":2.000000,"max_byte_error":5,"different_bytes":2,"total_bytes":12}"#
+        );
     }
 
     #[test]
