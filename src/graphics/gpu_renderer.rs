@@ -6,24 +6,18 @@ use crate::types::{light::Light, pixel::Pixel, renderer::{Renderer, RendererDiag
 
 struct FrameBuffers {
     raytracing_depth_buffer: Buffer,
-    raytracing_depth_map_buffer: Buffer,
     projection_depth_buffer: Buffer,
-    projection_depth_map_buffer: Buffer,
     img_buffer: Buffer,
     staging_buffer: Buffer,
-    lock_buffer: Buffer,
 }
 
 impl FrameBuffers {
     fn new(device: &wgpu::Device, pixel_count: usize) -> Self {
         Self {
             raytracing_depth_buffer: create_depth_buffer(device, pixel_count),
-            raytracing_depth_map_buffer: create_depth_map_buffer(device, pixel_count),
             projection_depth_buffer: create_depth_buffer(device, pixel_count),
-            projection_depth_map_buffer: create_depth_map_buffer(device, pixel_count),
             img_buffer: create_image_buffer(device, pixel_count),
             staging_buffer: create_staging_buffer(device, pixel_count),
-            lock_buffer: create_lock_buffer(device, pixel_count),
         }
     }
 }
@@ -37,6 +31,7 @@ pub struct GpuRenderer<'a> {
     raytracing_compute_pipeline: wgpu::ComputePipeline,
     lighting_compute_pipeline: wgpu::ComputePipeline,
     projection_compute_pipeline: wgpu::ComputePipeline,
+    projection_resolve_compute_pipeline: wgpu::ComputePipeline,
     pixels: Vec<Pixel>,
     canvas_width: f32,
     canvas_height: f32,
@@ -155,6 +150,21 @@ impl GpuRenderer<'_> {
             compilation_options: Default::default(),
             cache: None,
         });
+        
+        let shader_module = create_shader_module(
+            "Projection Resolve Compute Shader",
+            &device,
+            include_wesl!("projection_resolve_shader"),
+        );
+        let projection_resolve_compute_pipeline =
+            device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+                label: Some("Projection Resolve Compute Pipeline"),
+                layout: None,
+                module: &shader_module,
+                entry_point: Some("main"),
+                compilation_options: Default::default(),
+                cache: None,
+            });
 
         GpuRenderer {
             device,
@@ -165,6 +175,7 @@ impl GpuRenderer<'_> {
             raytracing_compute_pipeline,
             lighting_compute_pipeline,
             projection_compute_pipeline,
+            projection_resolve_compute_pipeline,
             pixels: Vec::new(),
             canvas_width: canvas_width as f32,
             canvas_height: canvas_height as f32,
@@ -181,12 +192,9 @@ impl Renderer<'_> for GpuRenderer<'_> {
     fn render(&mut self, view_state: &ViewState, light: &Light) {
         let buffer_size = (self.canvas_width * self.canvas_height) as usize;
         let raytracing_depth_buffer = &self.frame_buffers.raytracing_depth_buffer;
-        let raytracing_depth_map_buffer = &self.frame_buffers.raytracing_depth_map_buffer;
         let projection_depth_buffer = &self.frame_buffers.projection_depth_buffer;
-        let projection_depth_map_buffer = &self.frame_buffers.projection_depth_map_buffer;
         let img_buffer = &self.frame_buffers.img_buffer;
         let staging_buffer = &self.frame_buffers.staging_buffer;
-        let lock_buffer = &self.frame_buffers.lock_buffer;
 
         let uniforms = Uniforms {
             angle_x: view_state.angle_x,
@@ -224,11 +232,8 @@ impl Renderer<'_> for GpuRenderer<'_> {
             label: Some("Clear Frame Buffers"),
         });
         clear_encoder.clear_buffer(&raytracing_depth_buffer, 0, None);
-        clear_encoder.clear_buffer(&raytracing_depth_map_buffer, 0, None);
         clear_encoder.clear_buffer(&projection_depth_buffer, 0, None);
-        clear_encoder.clear_buffer(&projection_depth_map_buffer, 0, None);
         clear_encoder.clear_buffer(&img_buffer, 0, None);
-        clear_encoder.clear_buffer(&lock_buffer, 0, None);
         self.queue.submit(Some(clear_encoder.finish()));
         if let Some(error) = task::block_on(self.device.pop_error_scope()) {
             panic!("WGPU validation failed while clearing frame buffers: {error}");
@@ -266,8 +271,6 @@ impl Renderer<'_> for GpuRenderer<'_> {
                     wgpu::BindGroupEntry { binding: 0, resource: uniform_buffer.as_entire_binding(), },
                     wgpu::BindGroupEntry { binding: 1, resource: pixel_buffer_binding(pixel_buffer, pixel_binding_size), },
                     wgpu::BindGroupEntry { binding: 2, resource: raytracing_depth_buffer.as_entire_binding(), },
-                    wgpu::BindGroupEntry { binding: 3, resource: raytracing_depth_map_buffer.as_entire_binding(), },
-                    wgpu::BindGroupEntry { binding: 4, resource: lock_buffer.as_entire_binding(), },
                 ],
                 label: Some("Raytracing Bind Group"),
             });
@@ -300,68 +303,109 @@ impl Renderer<'_> for GpuRenderer<'_> {
             self.queue.submit(Some(command_buffer));
         }
 
+        // Gather the nearest projected depth for every output pixel before shading.
+        // atomicMax avoids cross-workgroup spinlocks on older GPUs.
         for batch_index in 0..num_batches {
             let start = batch_index * self.batch_size;
             let end = std::cmp::min(start + self.batch_size, self.pixels.len());
             let pixel_batch = &self.pixels[start..end];
             let pixel_buffer = &self.pixel_batch_buffer;
             let pixel_binding_size = pixel_batch.len() * std::mem::size_of::<Pixel>();
-
             self.queue.write_buffer(pixel_buffer, 0, bytemuck::cast_slice(pixel_batch));
 
             self.device.push_error_scope(wgpu::ErrorFilter::Validation);
             let mut encoder = self.device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
-                label: Some("Main Encoder"),
+                label: Some("Projection Depth Encoder"),
             });
-
-            let bind_group_layout = self.lighting_compute_pipeline.get_bind_group_layout(0);
+            let layout = self.projection_compute_pipeline.get_bind_group_layout(0);
             let bind_group = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
-                layout: &bind_group_layout,
+                layout: &layout,
                 entries: &[
-                    wgpu::BindGroupEntry { binding: 0, resource: uniform_buffer.as_entire_binding(), },
-                    wgpu::BindGroupEntry { binding: 1, resource: pixel_buffer_binding(pixel_buffer, pixel_binding_size), },
-                    wgpu::BindGroupEntry { binding: 2, resource: raytracing_depth_buffer.as_entire_binding(), },
+                    wgpu::BindGroupEntry { binding: 0, resource: uniform_buffer.as_entire_binding() },
+                    wgpu::BindGroupEntry { binding: 1, resource: pixel_buffer_binding(pixel_buffer, pixel_binding_size) },
+                    wgpu::BindGroupEntry { binding: 2, resource: projection_depth_buffer.as_entire_binding() },
                 ],
-                label: None,
+                label: Some("Projection Depth Bind Group"),
             });
-
             {
-                let mut cpass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
+                let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
+                    label: Some("Projection Depth Pass"),
+                    timestamp_writes: None,
+                });
+                pass.set_pipeline(&self.projection_compute_pipeline);
+                pass.set_bind_group(0, &bind_group, &[]);
+                pass.dispatch_workgroups(workgroups_for(end - start), 1, 1);
+            }
+            self.queue.submit(Some(encoder.finish()));
+            if let Some(error) = task::block_on(self.device.pop_error_scope()) {
+                panic!("WGPU validation failed in projection depth batch {batch_index}: {error}");
+            }
+        }
+
+        // Recompute each batch's shadow marker, then color samples at the winning depth.
+        for batch_index in 0..num_batches {
+            let start = batch_index * self.batch_size;
+            let end = std::cmp::min(start + self.batch_size, self.pixels.len());
+            let pixel_batch = &self.pixels[start..end];
+            let pixel_buffer = &self.pixel_batch_buffer;
+            let pixel_binding_size = pixel_batch.len() * std::mem::size_of::<Pixel>();
+            self.queue.write_buffer(pixel_buffer, 0, bytemuck::cast_slice(pixel_batch));
+
+            self.device.push_error_scope(wgpu::ErrorFilter::Validation);
+            let mut lighting_encoder = self.device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                label: Some("Lighting Encoder"),
+            });
+            let lighting_layout = self.lighting_compute_pipeline.get_bind_group_layout(0);
+            let lighting_bind_group = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
+                layout: &lighting_layout,
+                entries: &[
+                    wgpu::BindGroupEntry { binding: 0, resource: uniform_buffer.as_entire_binding() },
+                    wgpu::BindGroupEntry { binding: 1, resource: pixel_buffer_binding(pixel_buffer, pixel_binding_size) },
+                    wgpu::BindGroupEntry { binding: 2, resource: raytracing_depth_buffer.as_entire_binding() },
+                ],
+                label: Some("Lighting Bind Group"),
+            });
+            {
+                let mut pass = lighting_encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
                     label: Some("Lighting Compute Pass"),
                     timestamp_writes: None,
                 });
-                cpass.set_pipeline(&self.lighting_compute_pipeline);
-                cpass.set_bind_group(0, &bind_group, &[]);
-                cpass.dispatch_workgroups(workgroups_for(end - start), 1, 1);
+                pass.set_pipeline(&self.lighting_compute_pipeline);
+                pass.set_bind_group(0, &lighting_bind_group, &[]);
+                pass.dispatch_workgroups(workgroups_for(end - start), 1, 1);
+            }
+            self.queue.submit(Some(lighting_encoder.finish()));
+            if let Some(error) = task::block_on(self.device.pop_error_scope()) {
+                panic!("WGPU validation failed in lighting batch {batch_index}: {error}");
             }
 
-            let bind_group_layout = self.projection_compute_pipeline.get_bind_group_layout(0);
-            let bind_group = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
-                layout: &bind_group_layout,
-                entries: &[
-                    wgpu::BindGroupEntry { binding: 0, resource: uniform_buffer.as_entire_binding(), },
-                    wgpu::BindGroupEntry { binding: 1, resource: pixel_buffer_binding(pixel_buffer, pixel_binding_size), },
-                    wgpu::BindGroupEntry { binding: 2, resource: img_buffer.as_entire_binding(), },
-                    wgpu::BindGroupEntry { binding: 3, resource: projection_depth_buffer.as_entire_binding(), },
-                    wgpu::BindGroupEntry { binding: 4, resource: projection_depth_map_buffer.as_entire_binding(), },
-                    wgpu::BindGroupEntry { binding: 5, resource: lock_buffer.as_entire_binding(), },
-                ],
-                label: None,
+            self.device.push_error_scope(wgpu::ErrorFilter::Validation);
+            let mut resolve_encoder = self.device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                label: Some("Projection Resolve Encoder"),
             });
-
+            let resolve_layout = self.projection_resolve_compute_pipeline.get_bind_group_layout(0);
+            let resolve_bind_group = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
+                layout: &resolve_layout,
+                entries: &[
+                    wgpu::BindGroupEntry { binding: 0, resource: uniform_buffer.as_entire_binding() },
+                    wgpu::BindGroupEntry { binding: 1, resource: pixel_buffer_binding(pixel_buffer, pixel_binding_size) },
+                    wgpu::BindGroupEntry { binding: 2, resource: img_buffer.as_entire_binding() },
+                    wgpu::BindGroupEntry { binding: 3, resource: projection_depth_buffer.as_entire_binding() },
+                ],
+                label: Some("Projection Resolve Bind Group"),
+            });
             {
-                let mut cpass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
-                    label: Some("Projection Compute Pass"),
+                let mut pass = resolve_encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
+                    label: Some("Projection Resolve Pass"),
                     timestamp_writes: None,
                 });
-                cpass.set_pipeline(&self.projection_compute_pipeline);
-                cpass.set_bind_group(0, &bind_group, &[]);
-                cpass.dispatch_workgroups(workgroups_for(end - start), 1, 1);
+                pass.set_pipeline(&self.projection_resolve_compute_pipeline);
+                pass.set_bind_group(0, &resolve_bind_group, &[]);
+                pass.dispatch_workgroups(workgroups_for(end - start), 1, 1);
             }
-
-            self.queue.submit(Some(encoder.finish()));
+            self.queue.submit(Some(resolve_encoder.finish()));
             if let Some(error) = task::block_on(self.device.pop_error_scope()) {
-                panic!("WGPU validation failed in lighting/projection batch {batch_index}: {error}");
+                panic!("WGPU validation failed in projection resolve batch {batch_index}: {error}");
             }
         }
 
@@ -548,9 +592,10 @@ mod dispatch_tests {
     #[test]
     fn each_shader_uses_guarded_one_dimensional_pixel_dispatch() {
         for shader in [
-            include_str!("raytracing_shader.wgsl"),
-            include_str!("lighting_shader.wgsl"),
-            include_str!("projection_shader.wgsl"),
+            include_str!("raytracing_shader.wesl"),
+            include_str!("lighting_shader.wesl"),
+            include_str!("projection_shader.wesl"),
+            include_str!("projection_resolve_shader.wesl"),
         ] {
             assert!(shader.contains("@workgroup_size(64, 1, 1)"));
             let guard = shader.find("if (index >= arrayLength(&pixels))").unwrap();
@@ -558,17 +603,51 @@ mod dispatch_tests {
             assert!(guard < access, "pixel access must follow its bounds guard");
         }
 
-        for shader in [
-            include_str!("raytracing_shader.wgsl"),
-            include_str!("projection_shader.wgsl"),
-        ] {
-            let lock = shader.find("if (atomicCompareExchangeWeak(&lock[depth_index]").unwrap();
-            let depth_read = shader.find("positioned_pixel.z > depth_buffer[depth_index]").unwrap();
-            let unlock = shader.find("atomicStore(&lock[depth_index], 0u)").unwrap();
-            assert!(lock < depth_read && depth_read < unlock);
-            assert!(!shader.contains("if (positioned_pixel.z <= depth_buffer[depth_index]"));
+        let raytracing = include_str!("raytracing_shader.wesl");
+        assert!(raytracing.contains("atomicMax(&depth_buffer[depth_index]"));
+        assert!(!raytracing.contains("while (true)"));
+        assert!(!raytracing.contains("atomicCompareExchangeWeak"));
 
+        let projection = include_str!("projection_shader.wesl");
+        assert!(projection.contains("atomicMax(&depth_buffer[depth_index]"));
+        assert!(!projection.contains("while (true)"));
+        assert!(!projection.contains("atomicCompareExchangeWeak"));
+
+        let lighting = include_str!("lighting_shader.wesl");
+        assert!(lighting.contains("array<atomic<u32>>"));
+        assert!(lighting.contains("atomicLoad(&depth_buffer[depth_index])"));
+        assert!(lighting.contains("ordered_bits_to_float(depth_key)"));
+
+        let resolve = include_str!("projection_resolve_shader.wesl");
+        assert!(resolve.contains("atomicLoad(&depth_buffer[depth_index])"));
+        assert!(resolve.contains("atomicStore(&img[depth_index]"));
+        assert!(!resolve.contains("while (true)"));
+    }
+
+    fn ordered_float_key(value: f32) -> u32 {
+        let bits = value.to_bits();
+        if (bits & 0x8000_0000) != 0 {
+            !bits
+        } else {
+            bits ^ 0x8000_0000
         }
+    }
+
+    #[test]
+    fn ordered_float_keys_preserve_numeric_depth_order() {
+        let values = [
+            f32::NEG_INFINITY,
+            -10_000.0,
+            -1.0,
+            -0.0,
+            0.0,
+            1.0,
+            10_000.0,
+            f32::INFINITY,
+        ];
+        let keys: Vec<u32> = values.iter().map(|value| ordered_float_key(*value)).collect();
+        assert!(keys[0] > 0, "zero must remain an unused-depth sentinel");
+        assert!(keys.windows(2).all(|pair| pair[0] < pair[1]));
     }
 }
 
@@ -612,15 +691,6 @@ fn create_depth_buffer(device: &wgpu::Device, size: usize) -> wgpu::Buffer {
     })
 }
 
-fn create_depth_map_buffer(device: &wgpu::Device, size: usize) -> wgpu::Buffer {
-    device.create_buffer(&wgpu::BufferDescriptor {
-        label: Some("Depth Map Buffer"),
-        size: (std::mem::size_of::<u32>() * size) as u64,
-        usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
-        mapped_at_creation: false,
-    })
-}
-
 fn create_image_buffer(device: &wgpu::Device, size: usize) -> wgpu::Buffer {
     device.create_buffer(&wgpu::BufferDescriptor {
         label: Some("Image Buffer"),
@@ -635,15 +705,6 @@ fn create_staging_buffer(device: &wgpu::Device, size: usize) -> wgpu::Buffer {
         label: Some("Image Buffer"),
         size: (std::mem::size_of::<u32>() * size) as u64,
         usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
-        mapped_at_creation: false,
-    })
-}
-
-fn create_lock_buffer(device: &wgpu::Device, size: usize) -> wgpu::Buffer {
-    device.create_buffer(&wgpu::BufferDescriptor {
-        label: Some("Lock Buffer"),
-        size: (std::mem::size_of::<u32>() * size) as u64,
-        usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
         mapped_at_creation: false,
     })
 }
