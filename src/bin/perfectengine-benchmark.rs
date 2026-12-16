@@ -225,9 +225,9 @@ mod tests {
 
         assert!(json.starts_with('{'));
         assert!(json.ends_with('}'));
-        assert!(json.contains("\\"adapter_name\\":\\"Test Vulkan Adapter\\""));
-        assert!(json.contains("\\"max_buffer_size\\":2147483648"));
-        assert!(json.contains("\\"adapter_supports_timestamp_queries\\":true"));
+        assert!(json.contains("\"adapter_name\":\"Test Vulkan Adapter\""));
+        assert!(json.contains("\"max_buffer_size\":2147483648"));
+        assert!(json.contains("\"adapter_supports_timestamp_queries\":true"));
     }
 
 
