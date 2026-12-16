@@ -5,7 +5,6 @@ use crate::types::{light::Light, pixel::Pixel, renderer::{Renderer, RendererDiag
 
 struct FrameBuffers {
     raytracing_depth_buffer: Buffer,
-    raytracing_depth_map_buffer: Buffer,
     projection_depth_buffer: Buffer,
     projection_depth_map_buffer: Buffer,
     img_buffer: Buffer,
@@ -17,7 +16,6 @@ impl FrameBuffers {
     fn new(device: &wgpu::Device, pixel_count: usize) -> Self {
         Self {
             raytracing_depth_buffer: create_depth_buffer(device, pixel_count),
-            raytracing_depth_map_buffer: create_depth_map_buffer(device, pixel_count),
             projection_depth_buffer: create_depth_buffer(device, pixel_count),
             projection_depth_map_buffer: create_depth_map_buffer(device, pixel_count),
             img_buffer: create_image_buffer(device, pixel_count),
@@ -193,7 +191,6 @@ impl Renderer<'_> for GpuRenderer<'_> {
         }
         let buffer_size = (self.canvas_width * self.canvas_height) as usize;
         let raytracing_depth_buffer = &self.frame_buffers.raytracing_depth_buffer;
-        let raytracing_depth_map_buffer = &self.frame_buffers.raytracing_depth_map_buffer;
         let projection_depth_buffer = &self.frame_buffers.projection_depth_buffer;
         let projection_depth_map_buffer = &self.frame_buffers.projection_depth_map_buffer;
         let img_buffer = &self.frame_buffers.img_buffer;
@@ -279,8 +276,6 @@ impl Renderer<'_> for GpuRenderer<'_> {
                     wgpu::BindGroupEntry { binding: 0, resource: uniform_buffer.as_entire_binding(), },
                     wgpu::BindGroupEntry { binding: 1, resource: pixel_buffer_binding(pixel_buffer, pixel_binding_size), },
                     wgpu::BindGroupEntry { binding: 2, resource: raytracing_depth_buffer.as_entire_binding(), },
-                    wgpu::BindGroupEntry { binding: 3, resource: raytracing_depth_map_buffer.as_entire_binding(), },
-                    wgpu::BindGroupEntry { binding: 4, resource: lock_buffer.as_entire_binding(), },
                 ],
                 label: Some("Raytracing Bind Group"),
             });
@@ -605,17 +600,23 @@ mod dispatch_tests {
             assert!(guard < access, "pixel access must follow its bounds guard");
         }
 
-        for shader in [
-            include_str!("raytracing_shader.wgsl"),
-            include_str!("projection_shader.wgsl"),
-        ] {
-            let lock = shader.find("if (atomicCompareExchangeWeak(&lock[depth_index]").unwrap();
-            let depth_read = shader.find("positioned_pixel.z > depth_buffer[depth_index]").unwrap();
-            let unlock = shader.find("atomicStore(&lock[depth_index], 0u)").unwrap();
-            assert!(lock < depth_read && depth_read < unlock);
-            assert!(!shader.contains("if (positioned_pixel.z <= depth_buffer[depth_index]"));
+        let projection_shader = include_str!("projection_shader.wgsl");
+        let lock = projection_shader
+            .find("if (atomicCompareExchangeWeak(&lock[depth_index]")
+            .unwrap();
+        let depth_read = projection_shader
+            .find("positioned_pixel.z > depth_buffer[depth_index]")
+            .unwrap();
+        let unlock = projection_shader
+            .find("atomicStore(&lock[depth_index], 0u)")
+            .unwrap();
+        assert!(lock < depth_read && depth_read < unlock);
+        assert!(!projection_shader.contains("if (positioned_pixel.z <= depth_buffer[depth_index]"));
 
-        }
+        let raytracing_shader = include_str!("raytracing_shader.wgsl");
+        assert!(raytracing_shader.contains("atomicMax(&depth_buffer[depth_index]"));
+        assert!(!raytracing_shader.contains("while (true)"));
+        assert!(!raytracing_shader.contains("atomicCompareExchangeWeak"));
     }
 }
 
