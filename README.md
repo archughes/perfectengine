@@ -62,3 +62,12 @@ https://discord.gg/fuWVf3Bdmc
 <br>
 <br>
 I'm looking forward to seeing and sharing your demos, as well as having your contributions in this project. Many thanks.
+
+## GPU shader language
+
+GPU shader sources are authored as **WESL** (`.wesl`) under `src/graphics/`. WESL is a WGSL-compatible extension that adds shader-module imports and conditional translation. The build script links each entry shader into WGSL during Cargo's build; `wgpu` receives the generated WGSL through `include_wesl!`.
+
+- Edit the `.wesl` source files, not generated artifacts.
+- WESL compilation runs automatically through `build.rs` during `cargo check` / `cargo build`.
+- The current migration preserves shader logic; shared shader modules and conditional variants can be introduced in follow-up work.
+- WESL reference: https://wesl-lang.dev/
