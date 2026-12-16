@@ -418,8 +418,6 @@ impl Renderer<'_> for GpuRenderer<'_> {
                     &format!("WGPU validation failed in projection-only batch {batch_index}"),
                 );
             } else {
-                self.queue.write_buffer(pixel_buffer, 0, bytemuck::cast_slice(pixel_batch));
-    
                 self.device.push_error_scope(wgpu::ErrorFilter::Validation);
                 let mut encoder = self.device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
                     label: Some("Main Encoder"),
