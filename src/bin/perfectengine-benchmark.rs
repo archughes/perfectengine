@@ -203,6 +203,33 @@ mod tests {
         assert_eq!(diagnostics_json(None), "null");
     }
 
+    #[test]
+    fn diagnostics_json_formats_adapter_metadata_as_an_object() {
+        let json = diagnostics_json(Some(types::renderer::RendererDiagnostics {
+            adapter_name: "Test Vulkan Adapter".to_string(),
+            backend: "Vulkan".to_string(),
+            device_type: "DiscreteGpu".to_string(),
+            driver: "test-driver".to_string(),
+            driver_info: "test-driver-info".to_string(),
+            vendor_id: 1,
+            device_id: 2,
+            max_texture_dimension_2d: 8192,
+            max_storage_buffer_binding_size: 1_073_741_824,
+            max_buffer_size: 2_147_483_648,
+            max_compute_workgroups_per_dimension: 65535,
+            max_compute_workgroup_size_x: 256,
+            max_compute_invocations_per_workgroup: 256,
+            enabled_features: "TIMESTAMP_QUERY".to_string(),
+            adapter_supports_timestamp_queries: true,
+        }));
+
+        assert!(json.starts_with('{'));
+        assert!(json.ends_with('}'));
+        assert!(json.contains("\\"adapter_name\\":\\"Test Vulkan Adapter\\""));
+        assert!(json.contains("\\"max_buffer_size\\":2147483648"));
+        assert!(json.contains("\\"adapter_supports_timestamp_queries\\":true"));
+    }
+
 
     #[test]
     fn median_uses_midpoint_for_even_sample_counts() {
