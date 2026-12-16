@@ -39,7 +39,7 @@ struct Uniforms {
 @group(0) @binding(0) var<uniform> uniforms: Uniforms;
 @group(0) @binding(1) var<storage, read> pixels: array<Pixel>;
 @group(0) @binding(2) var<storage, read_write> img: array<atomic<u32>>;
-@group(0) @binding(3) var<storage, read> depth_buffer: array<atomic<u32>>;
+@group(0) @binding(3) var<storage, read_write> depth_buffer: array<atomic<u32>>;
 
 fn rotate(v: vec3<f32>, angle: vec3<f32>) -> vec3<f32> {
     let cos_x = cos(angle.x);
