@@ -341,67 +341,82 @@ impl Renderer<'_> for GpuRenderer<'_> {
             let pixel_batch = &self.pixels[start..end];
             let pixel_buffer = &self.pixel_batch_buffer;
             let pixel_binding_size = pixel_batch.len() * std::mem::size_of::<Pixel>();
-
+            let pixel_resource = pixel_buffer_binding(pixel_buffer, pixel_binding_size);
             self.queue.write_buffer(pixel_buffer, 0, bytemuck::cast_slice(pixel_batch));
 
+            // Run lighting alone so its execution can be distinguished from projection.
             self.device.push_error_scope(wgpu::ErrorFilter::Validation);
-            let mut encoder = self.device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
-                label: Some("Main Encoder"),
-            });
-
-            let bind_group_layout = self.lighting_compute_pipeline.get_bind_group_layout(0);
-            let bind_group = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
-                layout: &bind_group_layout,
+            let mut lighting_encoder = self.device.create_command_encoder(
+                &wgpu::CommandEncoderDescriptor {
+                    label: Some("Lighting Encoder"),
+                },
+            );
+            let lighting_layout = self.lighting_compute_pipeline.get_bind_group_layout(0);
+            let lighting_bind_group = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
+                layout: &lighting_layout,
                 entries: &[
-                    wgpu::BindGroupEntry { binding: 0, resource: uniform_buffer.as_entire_binding(), },
-                    wgpu::BindGroupEntry { binding: 1, resource: pixel_buffer_binding(pixel_buffer, pixel_binding_size), },
-                    wgpu::BindGroupEntry { binding: 2, resource: raytracing_depth_buffer.as_entire_binding(), },
+                    wgpu::BindGroupEntry { binding: 0, resource: uniform_buffer.as_entire_binding() },
+                    wgpu::BindGroupEntry { binding: 1, resource: pixel_resource.clone() },
+                    wgpu::BindGroupEntry { binding: 2, resource: raytracing_depth_buffer.as_entire_binding() },
                 ],
-                label: None,
+                label: Some("Lighting Bind Group"),
             });
-
             {
-                let mut cpass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
+                let mut pass = lighting_encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
                     label: Some("Lighting Compute Pass"),
                     timestamp_writes: None,
                 });
-                cpass.set_pipeline(&self.lighting_compute_pipeline);
-                cpass.set_bind_group(0, &bind_group, &[]);
-                cpass.dispatch_workgroups(workgroups_for(end - start), 1, 1);
+                pass.set_pipeline(&self.lighting_compute_pipeline);
+                pass.set_bind_group(0, &lighting_bind_group, &[]);
+                pass.dispatch_workgroups(workgroups_for(end - start), 1, 1);
             }
-
-            let bind_group_layout = self.projection_compute_pipeline.get_bind_group_layout(0);
-            let bind_group = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
-                layout: &bind_group_layout,
-                entries: &[
-                    wgpu::BindGroupEntry { binding: 0, resource: uniform_buffer.as_entire_binding(), },
-                    wgpu::BindGroupEntry { binding: 1, resource: pixel_buffer_binding(pixel_buffer, pixel_binding_size), },
-                    wgpu::BindGroupEntry { binding: 2, resource: img_buffer.as_entire_binding(), },
-                    wgpu::BindGroupEntry { binding: 3, resource: projection_depth_buffer.as_entire_binding(), },
-                    wgpu::BindGroupEntry { binding: 4, resource: projection_depth_map_buffer.as_entire_binding(), },
-                    wgpu::BindGroupEntry { binding: 5, resource: lock_buffer.as_entire_binding(), },
-                ],
-                label: None,
-            });
-
-            {
-                let mut cpass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
-                    label: Some("Projection Compute Pass"),
-                    timestamp_writes: None,
-                });
-                cpass.set_pipeline(&self.projection_compute_pipeline);
-                cpass.set_bind_group(0, &bind_group, &[]);
-                cpass.dispatch_workgroups(workgroups_for(end - start), 1, 1);
-            }
-
-            self.queue.submit(Some(encoder.finish()));
+            self.queue.submit(Some(lighting_encoder.finish()));
             diagnostic_gpu_sync(
                 &self.device,
                 frame_index,
-                &format!("lighting+projection batch {}/{}", batch_index + 1, num_batches),
+                &format!("lighting batch {}/{}", batch_index + 1, num_batches),
             );
             if let Some(error) = task::block_on(self.device.pop_error_scope()) {
-                panic!("WGPU validation failed in lighting/projection batch {batch_index}: {error}");
+                panic!("WGPU validation failed in lighting batch {batch_index}: {error}");
+            }
+
+            // Projection consumes the lit Pixel buffer and is submitted separately.
+            self.device.push_error_scope(wgpu::ErrorFilter::Validation);
+            let mut projection_encoder = self.device.create_command_encoder(
+                &wgpu::CommandEncoderDescriptor {
+                    label: Some("Projection Encoder"),
+                },
+            );
+            let projection_layout = self.projection_compute_pipeline.get_bind_group_layout(0);
+            let projection_bind_group = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
+                layout: &projection_layout,
+                entries: &[
+                    wgpu::BindGroupEntry { binding: 0, resource: uniform_buffer.as_entire_binding() },
+                    wgpu::BindGroupEntry { binding: 1, resource: pixel_buffer_binding(pixel_buffer, pixel_binding_size) },
+                    wgpu::BindGroupEntry { binding: 2, resource: img_buffer.as_entire_binding() },
+                    wgpu::BindGroupEntry { binding: 3, resource: projection_depth_buffer.as_entire_binding() },
+                    wgpu::BindGroupEntry { binding: 4, resource: projection_depth_map_buffer.as_entire_binding() },
+                    wgpu::BindGroupEntry { binding: 5, resource: lock_buffer.as_entire_binding() },
+                ],
+                label: Some("Projection Bind Group"),
+            });
+            {
+                let mut pass = projection_encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
+                    label: Some("Projection Compute Pass"),
+                    timestamp_writes: None,
+                });
+                pass.set_pipeline(&self.projection_compute_pipeline);
+                pass.set_bind_group(0, &projection_bind_group, &[]);
+                pass.dispatch_workgroups(workgroups_for(end - start), 1, 1);
+            }
+            self.queue.submit(Some(projection_encoder.finish()));
+            diagnostic_gpu_sync(
+                &self.device,
+                frame_index,
+                &format!("projection batch {}/{}", batch_index + 1, num_batches),
+            );
+            if let Some(error) = task::block_on(self.device.pop_error_scope()) {
+                panic!("WGPU validation failed in projection batch {batch_index}: {error}");
             }
         }
 
