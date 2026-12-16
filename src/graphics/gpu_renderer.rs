@@ -218,7 +218,7 @@ impl Renderer<'_> for GpuRenderer<'_> {
 
         // Clear all framebuffer state on every render. Explicit clearing keeps the
         // result deterministic and remains correct if these allocations are pooled later.
-        let clear_validation = self.device.push_error_scope(wgpu::ErrorFilter::Validation);
+        self.device.push_error_scope(wgpu::ErrorFilter::Validation);
         let mut clear_encoder = self.device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
             label: Some("Clear Frame Buffers"),
         });
@@ -229,7 +229,7 @@ impl Renderer<'_> for GpuRenderer<'_> {
         clear_encoder.clear_buffer(&img_buffer, 0, None);
         clear_encoder.clear_buffer(&lock_buffer, 0, None);
         self.queue.submit(Some(clear_encoder.finish()));
-        if let Some(error) = task::block_on(clear_validation.pop()) {
+        if let Some(error) = task::block_on(self.device.pop_error_scope()) {
             panic!("WGPU validation failed while clearing frame buffers: {error}");
         }
 
@@ -243,7 +243,7 @@ impl Renderer<'_> for GpuRenderer<'_> {
 
             self.queue.write_buffer(pixel_buffer, 0, bytemuck::cast_slice(pixel_batch));
 
-            let validation_scope = self.device.push_error_scope(wgpu::ErrorFilter::Validation);
+            self.device.push_error_scope(wgpu::ErrorFilter::Validation);
             let mut encoder = self.device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
                 label: Some("Raytracing Encoder"),
             });
@@ -272,7 +272,7 @@ impl Renderer<'_> for GpuRenderer<'_> {
             }
 
             self.queue.submit(Some(encoder.finish()));
-            if let Some(error) = task::block_on(validation_scope.pop()) {
+            if let Some(error) = task::block_on(self.device.pop_error_scope()) {
                 panic!("WGPU validation failed in raytracing batch {batch_index}: {error}");
             }
         }
@@ -286,7 +286,7 @@ impl Renderer<'_> for GpuRenderer<'_> {
 
             self.queue.write_buffer(pixel_buffer, 0, bytemuck::cast_slice(pixel_batch));
 
-            let validation_scope = self.device.push_error_scope(wgpu::ErrorFilter::Validation);
+            self.device.push_error_scope(wgpu::ErrorFilter::Validation);
             let mut encoder = self.device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
                 label: Some("Main Encoder"),
             });
@@ -337,19 +337,19 @@ impl Renderer<'_> for GpuRenderer<'_> {
             }
 
             self.queue.submit(Some(encoder.finish()));
-            if let Some(error) = task::block_on(validation_scope.pop()) {
+            if let Some(error) = task::block_on(self.device.pop_error_scope()) {
                 panic!("WGPU validation failed in lighting/projection batch {batch_index}: {error}");
             }
         }
 
-        let image_validation = self.device.push_error_scope(wgpu::ErrorFilter::Validation);
+        self.device.push_error_scope(wgpu::ErrorFilter::Validation);
         let mut encoder = self.device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
             label: Some("Image Encoder"),
         });
 
         encoder.copy_buffer_to_buffer(&img_buffer, 0, &staging_buffer, 0, (std::mem::size_of::<u32>() * buffer_size) as u64);
         self.queue.submit(Some(encoder.finish()));
-        if let Some(error) = task::block_on(image_validation.pop()) {
+        if let Some(error) = task::block_on(self.device.pop_error_scope()) {
             panic!("WGPU validation failed during image readback encoding: {error}");
         }
 
