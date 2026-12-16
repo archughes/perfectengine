@@ -54,5 +54,7 @@ Establish a trustworthy GPU execution path before performance tuning or new rend
 - Existing rendering algorithms are intentionally unchanged.
 - Do not merge Phase 2 until local compile, shader validation, GPU fixture comparisons, and benchmark smoke tests pass.
 
+See [PHASE_2_VALIDATION.md](PHASE_2_VALIDATION.md) for the local command sequence.
+
 ## Exit gate
 A reproducible test suite passes on at least one Vulkan adapter; tiny fixtures match the CPU reference within defined tolerances; batch-boundary tests pass; benchmark artifacts include adapter metadata; and no validation errors or out-of-bounds accesses are reported.
