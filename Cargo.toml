@@ -15,3 +15,9 @@ wgpu = { version = "26.0.1", default-features = false, features = ["vulkan", "wg
 sdl2 = "0.38.0"
 [target.'cfg(not(target_os = "android"))'.dependencies]
 sdl2 = { version = "0.38.0", features = ["bundled"] }
+
+[dependencies.wesl]
+version = "0.6.0"
+
+[build-dependencies]
+wesl = "0.6.0"
