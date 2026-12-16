@@ -11,7 +11,7 @@ def main():
  p.add_argument("--include-stress",action="store_true")
  p.add_argument("--scenes",default="synthetic-sphere,synthetic-cube,high-overlap,large-splat")
  p.add_argument("--warmup-frames",type=int,default=30);p.add_argument("--measure-frames",type=int,default=120)
- p.add_argument("--output-dir",default="benchmark-results");a=p.parse_args()
+ p.add_argument("--output-dir",default="results/local/matrix");a=p.parse_args()
  binary=Path(a.binary).resolve()
  if not binary.is_file():p.error(f"binary does not exist: {binary}")
  out=Path(a.output_dir);out.mkdir(parents=True,exist_ok=True)
