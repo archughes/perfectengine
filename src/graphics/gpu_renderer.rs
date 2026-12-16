@@ -78,7 +78,7 @@ impl GpuRenderer<'_> {
         let adapter_supports_timestamp_queries =
             adapter.features().contains(wgpu::Features::TIMESTAMP_QUERY);
         let (device, queue) = request_device(&adapter).await;
-        device.on_uncaptured_error(std::sync::Arc::new(|error| {
+        device.on_uncaptured_error(Box::new(|error| {
             eprintln!("[wgpu uncaptured error] {error}");
         }));
         device.set_device_lost_callback(|reason, message| {
