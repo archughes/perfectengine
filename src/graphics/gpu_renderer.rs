@@ -617,6 +617,37 @@ mod dispatch_tests {
         assert!(raytracing_shader.contains("atomicMax(&depth_buffer[depth_index]"));
         assert!(!raytracing_shader.contains("while (true)"));
         assert!(!raytracing_shader.contains("atomicCompareExchangeWeak"));
+
+        let lighting_shader = include_str!("lighting_shader.wgsl");
+        assert!(lighting_shader.contains("array<atomic<u32>>"));
+        assert!(lighting_shader.contains("atomicLoad(&depth_buffer[depth_index])"));
+        assert!(lighting_shader.contains("ordered_bits_to_float(depth_key)"));
+    }
+
+    fn ordered_float_key(value: f32) -> u32 {
+        let bits = value.to_bits();
+        if (bits & 0x8000_0000) != 0 {
+            !bits
+        } else {
+            bits ^ 0x8000_0000
+        }
+    }
+
+    #[test]
+    fn ordered_float_keys_preserve_numeric_depth_order() {
+        let values = [
+            f32::NEG_INFINITY,
+            -10_000.0,
+            -1.0,
+            -0.0,
+            0.0,
+            1.0,
+            10_000.0,
+            f32::INFINITY,
+        ];
+        let keys: Vec<u32> = values.iter().map(|value| ordered_float_key(*value)).collect();
+        assert!(keys[0] > 0, "zero must remain an unused-depth sentinel");
+        assert!(keys.windows(2).all(|pair| pair[0] < pair[1]));
     }
 }
 
