@@ -39,6 +39,7 @@ Establish a trustworthy GPU execution path before performance tuning or new rend
 - Framebuffer dimensions and per-buffer storage size are checked against adapter limits at construction and resize.
 - Frame depth, ID, image, and lock buffers receive explicit clear commands before dispatch.
 - Lock contention no longer reads depth state outside the atomic lock.
+- Extracted CPU frame generation into deterministic, testable `render_cpu_frame` and added fixtures for empty output, source-index-aligned lighting transforms, and nearest-depth selection.
 - Fixed a CPU renderer reference-path defect: its transformation array was prefilled to framebuffer size before appending samples, causing pixel indices to read unrelated zero entries.
 - Fixed the lighting pass's out-of-bounds visibility flag, which was initialized true and could mark off-screen samples as shadowed.
 - Added CPU-side unit tests for dispatch rounding, shader guard ordering, atomic-lock ordering, workgroup limits, batch limits, framebuffer limits, and diagnostics JSON escaping, and benchmark percentile/median calculations.
@@ -47,7 +48,7 @@ Establish a trustworthy GPU execution path before performance tuning or new rend
 
 ## Known remaining risks
 - This is not yet proof of GPU correctness. Buffer initialization, depth semantics, atomic behavior, batching, image packing, and readback still need explicit tests.
-- No GPU execution or Rust compilation has been performed by the remote agent.
+- No GPU execution or Rust compilation has been performed by the remote agent; no local Vulkan adapter has been exercised from this environment.
 - The CPU renderer still needs broader mathematical/reference tests before it can be treated as a pixel-perfect oracle. Projection, depth conventions, color channel order, and splat coverage remain to be validated.
 - Explicit per-frame clears prioritize determinism over performance. Later profiling can evaluate resource reuse without weakening initialization guarantees.
 - Existing rendering algorithms are intentionally unchanged.

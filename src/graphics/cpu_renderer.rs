@@ -69,7 +69,7 @@ impl Renderer<'_> for CpuRenderer<'_> {
     }
 }
 
-fn render_cpu_frame(
+pub(crate) fn render_cpu_frame(
     pixels: &[Pixel],
     view_state: &ViewState,
     light: &Light,
