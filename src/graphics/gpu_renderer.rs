@@ -275,6 +275,29 @@ impl Renderer<'_> for GpuRenderer<'_> {
                 &format!("WGPU validation failed creating raytracing bind group for batch {batch_index}"),
             );
 
+            // Opt-in, non-submitting probes isolate which recorded command invalidates
+            // a fresh encoder. They use the real first-batch pipeline and resources.
+            if std::env::var_os("PERFECTENGINE_DIAG_ENCODER").is_some() && batch_index == 0 {
+                for (label, commands, dispatch_count) in [
+                    ("empty compute pass", 0, 0),
+                    ("pipeline binding", 1, 0),
+                    ("bind-group binding", 2, 0),
+                    ("single-workgroup dispatch", 3, 1),
+                    ("full-batch dispatch", 3, workgroups_for(end - start)),
+                ] {
+                    if let Err(error) = probe_raytracing_encoder(
+                        &self.device,
+                        &self.raytracing_compute_pipeline,
+                        &bind_group,
+                        commands,
+                        dispatch_count,
+                    ) {
+                        panic!("Raytracing encoder probe failed at {label}: {error}");
+                    }
+                }
+                println!("Raytracing encoder probes passed for batch 0.");
+            }
+
             self.device.push_error_scope(wgpu::ErrorFilter::Validation);
             {
                 let mut cpass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
@@ -664,6 +687,41 @@ async fn request_device(adapter: &wgpu::Adapter) -> (wgpu::Device, wgpu::Queue) 
         )
         .await
         .unwrap()
+}
+
+fn probe_raytracing_encoder(
+    device: &wgpu::Device,
+    pipeline: &wgpu::ComputePipeline,
+    bind_group: &wgpu::BindGroup,
+    commands: u8,
+    dispatch_count: u32,
+) -> Result<(), String> {
+    device.push_error_scope(wgpu::ErrorFilter::Validation);
+    let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
+        label: Some("Raytracing Diagnostic Probe"),
+    });
+    {
+        let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
+            label: Some("Raytracing Diagnostic Probe Pass"),
+            timestamp_writes: None,
+        });
+        if commands >= 1 {
+            pass.set_pipeline(pipeline);
+        }
+        if commands >= 2 {
+            pass.set_bind_group(0, bind_group, &[]);
+        }
+        if commands >= 3 {
+            pass.dispatch_workgroups(dispatch_count, 1, 1);
+        }
+    }
+    let command_buffer = encoder.finish();
+    drop(command_buffer);
+
+    match task::block_on(device.pop_error_scope()) {
+        Some(error) => Err(error.to_string()),
+        None => Ok(()),
+    }
 }
 
 fn create_shader_module(label: &str, device: &wgpu::Device, source: &str) -> wgpu::ShaderModule {
