@@ -1,4 +1,5 @@
 use async_std::task;
+use wesl::include_wesl;
 use sdl2::{pixels::PixelFormatEnum, render::TextureCreator, video::WindowContext};
 use wgpu::{util::DeviceExt, Buffer};
 use crate::types::{light::Light, pixel::Pixel, renderer::{Renderer, RendererDiagnostics}, uniforms::Uniforms, view_state::ViewState};
@@ -125,7 +126,7 @@ impl GpuRenderer<'_> {
         let pixel_batch_buffer =
             create_pixel_buffer(&device, batch_size * std::mem::size_of::<Pixel>());
 
-        let shader_module = create_shader_module("Raytracing Compute Shader", &device, include_str!("raytracing_shader.wgsl"));
+        let shader_module = create_shader_module("Raytracing Compute Shader", &device, include_wesl!("raytracing_shader"));
         let raytracing_compute_pipeline = device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
             label: Some("Raytracing Compute Pipeline"),
             layout: None,
@@ -135,7 +136,7 @@ impl GpuRenderer<'_> {
             cache: None,
         });
 
-        let shader_module = create_shader_module("Lighting Compute Shader", &device, include_str!("lighting_shader.wgsl"));
+        let shader_module = create_shader_module("Lighting Compute Shader", &device, include_wesl!("lighting_shader"));
         let lighting_compute_pipeline = device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
             label: Some("Lighting Compute Pipeline"),
             layout: None,
@@ -145,7 +146,7 @@ impl GpuRenderer<'_> {
             cache: None,
         });
 
-        let shader_module = create_shader_module("Projection Compute Shader", &device, include_str!("projection_shader.wgsl"));
+        let shader_module = create_shader_module("Projection Compute Shader", &device, include_wesl!("projection_shader"));
         let projection_compute_pipeline = device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
             label: Some("Projection Compute Pipeline"),
             layout: None,
