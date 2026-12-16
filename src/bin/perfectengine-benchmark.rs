@@ -159,7 +159,7 @@ async fn main(){
 
 #[cfg(test)]
 mod tests {
-    use super::{diagnostics_json, generate, json_string, median, percentile_nearest_rank};
+    use super::{compare_frames, diagnostics_json, generate, json_string, median, percentile_nearest_rank};
 
     #[test]
     fn generators_return_exact_requested_counts() {
@@ -214,6 +214,14 @@ mod tests {
     fn p95_uses_nearest_rank() {
         assert_eq!(percentile_nearest_rank(&[1.0, 2.0, 3.0, 4.0, 5.0], 95), 5.0);
         assert_eq!(percentile_nearest_rank(&(1..=30).map(f64::from).collect::<Vec<_>>(), 95), 29.0);
+    }
+
+    #[test]
+    fn frame_comparison_reports_exact_match_and_byte_error() {
+        assert_eq!(compare_frames(&[1, 2, 3], &[1, 2, 3]), Some((0.0, 0, 0)));
+        assert_eq!(compare_frames(&[0, 10, 255], &[1, 5, 255]), Some((2.0, 5, 2)));
+        assert_eq!(compare_frames(&[1], &[1, 2]), None);
+        assert_eq!(compare_frames(&[], &[]), None);
     }
 
 }

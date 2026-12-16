@@ -327,7 +327,7 @@ impl Renderer<'_> for GpuRenderer<'_> {
             }
         });
 
-        self.last_frame_rgba = pixel_data.clone();
+        self.last_frame_rgba = pixel_data;
         self.texture.update(None, &pixel_data, self.canvas_width as usize * 4).unwrap();
         self.canvas.clear();
         self.canvas.copy(&self.texture, None, None).unwrap();

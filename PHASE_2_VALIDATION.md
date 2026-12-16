@@ -42,6 +42,6 @@ Repeat with sample counts `1, 63, 64, 65, 127, 128, 129` to exercise partial and
 
 ## 4. Visual and semantic verification still required
 
-The benchmark worker currently times the GPU render and records adapter diagnostics, but does not read back or compare rendered pixels against the CPU frame. Do not label GPU output qualified yet. A proper GPU-vs-CPU fixture/readback test is still an exit-gate item.
+The benchmark worker now retains the GPU readback and writes a byte-level comparison against the CPU reference in `cpu_gpu_comparison` (mean absolute byte error, maximum byte error, and differing-byte count). This is diagnostic only: the existing CPU and GPU pipelines are not yet guaranteed to implement identical projection, depth, lighting, or channel-order semantics. Inspect the metrics and images before defining tolerances; do not label GPU output qualified yet.
 
 Do not run the full performance matrix until dispatch correctness has passed. Do not merge this branch until local compile/tests and Vulkan smoke are clean.

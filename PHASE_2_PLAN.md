@@ -48,6 +48,7 @@ Establish a trustworthy GPU execution path before performance tuning or new rend
 
 ## Known remaining risks
 - This is not yet proof of GPU correctness. Buffer initialization, depth semantics, atomic behavior, batching, image packing, and readback still need explicit tests.
+- GPU readback is retained by the renderer and the benchmark reports byte-level CPU/GPU comparison metrics. This is diagnostic, not a pass/fail correctness test.
 - No GPU execution or Rust compilation has been performed by the remote agent; no local Vulkan adapter has been exercised from this environment.
 - The CPU renderer still needs broader mathematical/reference tests before it can be treated as a pixel-perfect oracle. Projection, depth conventions, color channel order, and splat coverage remain to be validated.
 - Explicit per-frame clears prioritize determinism over performance. Later profiling can evaluate resource reuse without weakening initialization guarantees.
