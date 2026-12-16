@@ -44,6 +44,7 @@ pub struct GpuRenderer<'a> {
     frame_buffers: FrameBuffers,
     diagnostics: RendererDiagnostics,
     last_frame_rgba: Vec<u8>,
+    frame_index: u64,
 }
 
 impl GpuRenderer<'_> {
@@ -77,6 +78,12 @@ impl GpuRenderer<'_> {
         let adapter_supports_timestamp_queries =
             adapter.features().contains(wgpu::Features::TIMESTAMP_QUERY);
         let (device, queue) = request_device(&adapter).await;
+        device.on_uncaptured_error(std::sync::Arc::new(|error| {
+            eprintln!("[wgpu uncaptured error] {error}");
+        }));
+        device.set_device_lost_callback(|reason, message| {
+            eprintln!("[wgpu device lost] reason={reason:?} message={message}");
+        });
         let limits = device.limits();
         assert!(
             compute_workgroup_supported(
@@ -172,12 +179,18 @@ impl GpuRenderer<'_> {
             frame_buffers,
             diagnostics,
             last_frame_rgba: Vec::new(),
+            frame_index: 0,
         }
     }
 }
 
 impl Renderer<'_> for GpuRenderer<'_> {
     fn render(&mut self, view_state: &ViewState, light: &Light) {
+        self.frame_index += 1;
+        let frame_index = self.frame_index;
+        if std::env::var_os("PERFECTENGINE_DIAG_GPU_SYNC").is_some() {
+            eprintln!("[gpu diag] begin frame={frame_index}");
+        }
         let buffer_size = (self.canvas_width * self.canvas_height) as usize;
         let raytracing_depth_buffer = &self.frame_buffers.raytracing_depth_buffer;
         let raytracing_depth_map_buffer = &self.frame_buffers.raytracing_depth_map_buffer;
@@ -229,6 +242,7 @@ impl Renderer<'_> for GpuRenderer<'_> {
         clear_encoder.clear_buffer(&img_buffer, 0, None);
         clear_encoder.clear_buffer(&lock_buffer, 0, None);
         self.queue.submit(Some(clear_encoder.finish()));
+        diagnostic_gpu_sync(&self.device, frame_index, "frame clear");
         if let Some(error) = task::block_on(self.device.pop_error_scope()) {
             panic!("WGPU validation failed while clearing frame buffers: {error}");
         }
@@ -320,6 +334,11 @@ impl Renderer<'_> for GpuRenderer<'_> {
                 &format!("WGPU validation failed finishing raytracing encoder for batch {batch_index}"),
             );
             self.queue.submit(Some(command_buffer));
+            diagnostic_gpu_sync(
+                &self.device,
+                frame_index,
+                &format!("raytracing batch {}/{}", batch_index + 1, num_batches),
+            );
         }
 
         for batch_index in 0..num_batches {
@@ -382,6 +401,11 @@ impl Renderer<'_> for GpuRenderer<'_> {
             }
 
             self.queue.submit(Some(encoder.finish()));
+            diagnostic_gpu_sync(
+                &self.device,
+                frame_index,
+                &format!("lighting+projection batch {}/{}", batch_index + 1, num_batches),
+            );
             if let Some(error) = task::block_on(self.device.pop_error_scope()) {
                 panic!("WGPU validation failed in lighting/projection batch {batch_index}: {error}");
             }
@@ -394,6 +418,7 @@ impl Renderer<'_> for GpuRenderer<'_> {
 
         encoder.copy_buffer_to_buffer(&img_buffer, 0, &staging_buffer, 0, (std::mem::size_of::<u32>() * buffer_size) as u64);
         self.queue.submit(Some(encoder.finish()));
+        diagnostic_gpu_sync(&self.device, frame_index, "image readback copy");
         if let Some(error) = task::block_on(self.device.pop_error_scope()) {
             panic!("WGPU validation failed during image readback encoding: {error}");
         }
@@ -600,6 +625,18 @@ fn create_uniform_buffer(device: &wgpu::Device, uniforms: Uniforms) -> wgpu::Buf
         contents: bytemuck::cast_slice(&[uniforms]),
         usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
     })
+}
+
+fn diagnostic_gpu_sync(device: &wgpu::Device, frame: u64, stage: &str) {
+    if std::env::var_os("PERFECTENGINE_DIAG_GPU_SYNC").is_none() {
+        return;
+    }
+
+    eprintln!("[gpu diag] frame={frame} waiting at {stage}");
+    match device.poll(wgpu::PollType::wait()) {
+        Ok(status) => eprintln!("[gpu diag] frame={frame} completed {stage}: {status:?}"),
+        Err(error) => panic!("[gpu diag] frame={frame} poll failed at {stage}: {error:?}"),
+    }
 }
 
 fn check_validation_scope(device: &wgpu::Device, context: &str) {
