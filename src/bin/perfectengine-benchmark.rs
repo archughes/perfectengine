@@ -60,6 +60,21 @@ fn diagnostics_json(diagnostics: Option<types::renderer::RendererDiagnostics>) -
     )
 }
 
+fn median(sorted: &[f64]) -> f64 {
+    let middle = sorted.len() / 2;
+    if sorted.len() % 2 == 0 {
+        (sorted[middle - 1] + sorted[middle]) / 2.0
+    } else {
+        sorted[middle]
+    }
+}
+
+fn percentile_nearest_rank(sorted: &[f64], percentile: usize) -> f64 {
+    assert!(!sorted.is_empty() && (1..=100).contains(&percentile));
+    let rank = sorted.len().saturating_mul(percentile).div_ceil(100).max(1);
+    sorted[rank - 1]
+}
+
 fn generate(scene:&str,count:usize)->Vec<Pixel>{
  let golden=std::f32::consts::PI*(3.0-5.0_f32.sqrt());
  (0..count).map(|i|{
@@ -83,7 +98,12 @@ async fn main(){
  let renderer_name=arg(&a,"--renderer","cpu");let scene=arg(&a,"--scene","synthetic-sphere");
  let count=num(&a,"--samples",100_000) as usize;let width=num(&a,"--width",800);let height=num(&a,"--height",600);
  let warm=num(&a,"--warmup-frames",10);let measured=num(&a,"--measure-frames",30);let output=PathBuf::from(arg(&a,"--output","benchmark-worker.json"));
+ assert!(renderer_name=="cpu" || renderer_name=="gpu","renderer must be cpu or gpu");
+ assert!(["synthetic-sphere","synthetic-cube","high-overlap","large-splat"].contains(&scene.as_str()),"unsupported benchmark scene");
  assert!(count>0&&width>0&&height>0&&measured>0,"samples, dimensions and measured frames must be positive");
+ if let Some(parent) = output.parent().filter(|p| !p.as_os_str().is_empty()) {
+     fs::create_dir_all(parent).expect("could not create benchmark output directory");
+ }
  let started=Instant::now();let sdl=sdl2::init().expect("SDL init failed");let video=sdl.video().expect("SDL video init failed");
  let window=video.window("PerfectEngine benchmark",width,height).hidden().vulkan().build().expect("window creation failed");
  let canvas=window.into_canvas().build().expect("canvas creation failed");let creator=canvas.texture_creator();
@@ -98,16 +118,16 @@ async fn main(){
  let csv=std::iter::once("frame,frame_total_ms,samples,renderer,scene,width,height".to_string()).chain(rows.iter().map(|(i,ms)|format!("{},{:.6},{},{},{},{},{}",i,ms,count,renderer_name,scene,width,height))).collect::<Vec<_>>().join("\n")+"\n";
  fs::write(&csv_path,csv).expect("CSV write failed");
  let mut sorted:Vec<f64>=rows.iter().map(|r|r.1).collect();sorted.sort_by(|a,b|a.partial_cmp(b).unwrap());
- let mean=sorted.iter().sum::<f64>()/sorted.len() as f64;let median=sorted[sorted.len()/2];let p95=sorted[(sorted.len()-1)*95/100];let max=*sorted.last().unwrap();
+ let mean=sorted.iter().sum::<f64>()/sorted.len() as f64;let median=median(&sorted);let p95=percentile_nearest_rank(&sorted,95);let max=*sorted.last().unwrap();
  let status=if renderer_name=="gpu"{"gpu_dispatch_corrected_unverified"}else{"cpu_legacy_renderer"};
  let gpu_adapter_json = diagnostics_json(renderer.diagnostics());
- let json=format!("{{\n  \"schema_version\":1,\n  \"status\":\"{}\",\n  \"renderer\":\"{}\",\n  \"scene\":\"{}\",\n  \"samples\":{},\n  \"width\":{},\n  \"height\":{},\n  \"warmup_frames\":{},\n  \"measured_frames\":{},\n  \"initialization_ms\":{:.6},\n  \"frame_total_ms\":{{\"mean\":{:.6},\"median\":{:.6},\"p95\":{:.6},\"max\":{:.6}}},\n  \"gpu_adapter\":{},\n  \"gpu_compute_ms\":null,\n  \"gpu_compute_unavailable_reason\":\"timestamp_queries_not_implemented_in_initial_worker\",\n  \"frame_csv\":\"{}\"\n}}\n",status,renderer_name,scene,count,width,height,warm,measured,init_ms,mean,median,p95,max,gpu_adapter_json,csv_path.display());
+ let json=format!("{{\n  \"schema_version\":1,\n  \"status\":\"{}\",\n  \"renderer\":\"{}\",\n  \"scene\":\"{}\",\n  \"samples\":{},\n  \"width\":{},\n  \"height\":{},\n  \"warmup_frames\":{},\n  \"measured_frames\":{},\n  \"initialization_ms\":{:.6},\n  \"frame_total_ms\":{{\"mean\":{:.6},\"median\":{:.6},\"p95\":{:.6},\"max\":{:.6}}},\n  \"gpu_adapter\":{},\n  \"gpu_compute_ms\":null,\n  \"gpu_compute_unavailable_reason\":\"timestamp_queries_not_implemented_in_initial_worker\",\n  \"frame_csv\":\"{}\"\n}}\n",status,json_string(&renderer_name),json_string(&scene),count,width,height,warm,measured,init_ms,mean,median,p95,max,gpu_adapter_json,json_string(&csv_path.display().to_string()));
  fs::write(&output,json).expect("JSON write failed");
 }
 
 #[cfg(test)]
 mod tests {
-    use super::generate;
+    use super::{diagnostics_json, generate, json_string, median, percentile_nearest_rank};
 
     #[test]
     fn generators_return_exact_requested_counts() {
@@ -149,6 +169,19 @@ mod tests {
     #[test]
     fn cpu_renderer_has_no_gpu_adapter_metadata() {
         assert_eq!(diagnostics_json(None), "null");
+    }
+
+
+    #[test]
+    fn median_uses_midpoint_for_even_sample_counts() {
+        assert_eq!(median(&[1.0, 2.0, 3.0, 4.0]), 2.5);
+        assert_eq!(median(&[1.0, 2.0, 3.0]), 2.0);
+    }
+
+    #[test]
+    fn p95_uses_nearest_rank() {
+        assert_eq!(percentile_nearest_rank(&[1.0, 2.0, 3.0, 4.0, 5.0], 95), 5.0);
+        assert_eq!(percentile_nearest_rank(&(1..=30).map(f64::from).collect::<Vec<_>>(), 95), 29.0);
     }
 
 }

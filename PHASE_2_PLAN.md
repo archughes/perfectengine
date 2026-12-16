@@ -41,7 +41,7 @@ Establish a trustworthy GPU execution path before performance tuning or new rend
 - Lock contention no longer reads depth state outside the atomic lock.
 - Fixed a CPU renderer reference-path defect: its transformation array was prefilled to framebuffer size before appending samples, causing pixel indices to read unrelated zero entries.
 - Fixed the lighting pass's out-of-bounds visibility flag, which was initialized true and could mark off-screen samples as shadowed.
-- Added CPU-side unit tests for dispatch rounding, shader guard ordering, atomic-lock ordering, workgroup limits, batch limits, framebuffer limits, and diagnostics JSON escaping.
+- Added CPU-side unit tests for dispatch rounding, shader guard ordering, atomic-lock ordering, workgroup limits, batch limits, framebuffer limits, and diagnostics JSON escaping, and benchmark percentile/median calculations.
 - Added a default diagnostics hook to the renderer trait; GPU benchmark JSON now records adapter identity, backend, driver, relevant device limits, enabled features, and timestamp-query adapter support.
 - Updated benchmark status to `gpu_dispatch_corrected_unverified`.
 
