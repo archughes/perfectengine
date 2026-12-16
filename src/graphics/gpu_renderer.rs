@@ -233,7 +233,6 @@ impl Renderer<'_> for GpuRenderer<'_> {
             label: Some("Clear Frame Buffers"),
         });
         clear_encoder.clear_buffer(&raytracing_depth_buffer, 0, None);
-        clear_encoder.clear_buffer(&raytracing_depth_map_buffer, 0, None);
         clear_encoder.clear_buffer(&projection_depth_buffer, 0, None);
         clear_encoder.clear_buffer(&projection_depth_map_buffer, 0, None);
         clear_encoder.clear_buffer(&img_buffer, 0, None);
