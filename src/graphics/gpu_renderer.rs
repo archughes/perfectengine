@@ -18,9 +18,14 @@ pub struct GpuRenderer<'a> {
     batch_size: usize,
     depth_map_buffer: Option<Buffer>,
     diagnostics: RendererDiagnostics,
+    last_frame_rgba: Vec<u8>,
 }
 
 impl GpuRenderer<'_> {
+    pub fn last_frame_rgba(&self) -> &[u8] {
+        &self.last_frame_rgba
+    }
+
     pub async fn new<'a>(
         canvas: sdl2::render::Canvas<sdl2::video::Window>,
         texture_creator: &'a TextureCreator<WindowContext>,
@@ -136,6 +141,7 @@ impl GpuRenderer<'_> {
             batch_size,
             depth_map_buffer: None,
             diagnostics,
+            last_frame_rgba: Vec::new(),
         }
     }
 }
@@ -321,6 +327,7 @@ impl Renderer<'_> for GpuRenderer<'_> {
             }
         });
 
+        self.last_frame_rgba = pixel_data.clone();
         self.texture.update(None, &pixel_data, self.canvas_width as usize * 4).unwrap();
         self.canvas.clear();
         self.canvas.copy(&self.texture, None, None).unwrap();
@@ -331,6 +338,10 @@ impl Renderer<'_> for GpuRenderer<'_> {
         self.pixels.extend(new_pixels);
     }
     
+    fn readback_rgba(&self) -> Option<&[u8]> {
+        Some(&self.last_frame_rgba)
+    }
+
     fn diagnostics(&self) -> Option<RendererDiagnostics> {
         Some(self.diagnostics.clone())
     }

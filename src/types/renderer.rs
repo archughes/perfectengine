@@ -24,6 +24,10 @@ pub trait Renderer<'a> {
     fn load_pixels(&mut self, new_pixels: Vec<Pixel>);
     fn resize(&mut self, width: u32, height: u32);
 
+    fn readback_rgba(&self) -> Option<&[u8]> {
+        None
+    }
+
     fn diagnostics(&self) -> Option<RendererDiagnostics> {
         None
     }

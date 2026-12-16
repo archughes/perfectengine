@@ -2,7 +2,7 @@
 #[path = "../graphics/mod.rs"] mod graphics;
 #[path = "../helpers/mod.rs"] mod helpers;
 use std::{env, fs, path::PathBuf, time::Instant};
-use graphics::{cpu_renderer::CpuRenderer, gpu_renderer::GpuRenderer};
+use graphics::{cpu_renderer::{CpuRenderer, render_cpu_frame}, gpu_renderer::GpuRenderer};
 use types::{light::Light, pixel::Pixel, renderer::Renderer, view_state::ViewState};
 
 fn arg(a:&[String], n:&str, d:&str)->String { a.iter().position(|v|v==n).and_then(|i|a.get(i+1)).cloned().unwrap_or_else(||d.into()) }
@@ -75,6 +75,22 @@ fn percentile_nearest_rank(sorted: &[f64], percentile: usize) -> f64 {
     sorted[rank - 1]
 }
 
+fn compare_frames(reference: &[u8], candidate: &[u8]) -> Option<(f64, u8, usize)> {
+    if reference.len() != candidate.len() || reference.is_empty() {
+        return None;
+    }
+    let mut absolute_sum = 0u64;
+    let mut maximum = 0u8;
+    let mut different = 0usize;
+    for (&a, &b) in reference.iter().zip(candidate.iter()) {
+        let delta = a.abs_diff(b);
+        absolute_sum += delta as u64;
+        maximum = maximum.max(delta);
+        if delta != 0 { different += 1; }
+    }
+    Some((absolute_sum as f64 / reference.len() as f64, maximum, different))
+}
+
 fn generate(scene:&str,count:usize)->Vec<Pixel>{
  let golden=std::f32::consts::PI*(3.0-5.0_f32.sqrt());
  (0..count).map(|i|{
@@ -121,7 +137,23 @@ async fn main(){
  let mean=sorted.iter().sum::<f64>()/sorted.len() as f64;let median=median(&sorted);let p95=percentile_nearest_rank(&sorted,95);let max=*sorted.last().unwrap();
  let status=if renderer_name=="gpu"{"gpu_dispatch_corrected_unverified"}else{"cpu_legacy_renderer"};
  let gpu_adapter_json = diagnostics_json(renderer.diagnostics());
- let json=format!("{{\n  \"schema_version\":1,\n  \"status\":\"{}\",\n  \"renderer\":{},\n  \"scene\":{},\n  \"samples\":{},\n  \"width\":{},\n  \"height\":{},\n  \"warmup_frames\":{},\n  \"measured_frames\":{},\n  \"initialization_ms\":{:.6},\n  \"frame_total_ms\":{{\"mean\":{:.6},\"median\":{:.6},\"p95\":{:.6},\"max\":{:.6}}},\n  \"gpu_adapter\":{},\n  \"gpu_compute_ms\":null,\n  \"gpu_compute_unavailable_reason\":\"timestamp_queries_not_implemented_in_initial_worker\",\n  \"frame_csv\":{}\n}}\n",status,json_string(&renderer_name),json_string(&scene),count,width,height,warm,measured,init_ms,mean,median,p95,max,gpu_adapter_json,json_string(&csv_path.display().to_string()));
+ let frame_comparison_json = if renderer_name == "gpu" {
+     let cpu = render_cpu_frame(
+         &generate(&scene, count),
+         &view,
+         &light,
+         width,
+         height,
+     );
+     match renderer.readback_rgba().and_then(|gpu| compare_frames(&cpu, gpu)) {
+         Some((mae, max_delta, different_bytes)) => format!(
+             "{{\\"mean_absolute_byte_error\\":{:.6},\\"max_byte_error\\":{},\\"different_bytes\\":{},\\"total_bytes\\":{}}}",
+             mae, max_delta, different_bytes, cpu.len()
+         ),
+         None => "null".to_string(),
+     }
+ } else { "null".to_string() };
+ let json=format!("{{\n  \"schema_version\":1,\n  \"status\":\"{}\",\n  \"renderer\":{},\n  \"scene\":{},\n  \"samples\":{},\n  \"width\":{},\n  \"height\":{},\n  \"warmup_frames\":{},\n  \"measured_frames\":{},\n  \"initialization_ms\":{:.6},\n  \"frame_total_ms\":{{\"mean\":{:.6},\"median\":{:.6},\"p95\":{:.6},\"max\":{:.6}}},\n  \"gpu_adapter\":{},\n  \"gpu_compute_ms\":null,\n  \"gpu_compute_unavailable_reason\":\"timestamp_queries_not_implemented_in_initial_worker\",\n  \"frame_csv\":{}\n}}\n",status,json_string(&renderer_name),json_string(&scene),count,width,height,warm,measured,init_ms,mean,median,p95,max,gpu_adapter_json,frame_comparison_json,json_string(&csv_path.display().to_string()));
  fs::write(&output,json).expect("JSON write failed");
 }
 
