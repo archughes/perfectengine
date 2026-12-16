@@ -12,7 +12,8 @@ Establish a trustworthy GPU execution path before performance tuning or new rend
    - Use a one-dimensional workgroup layout for the one-dimensional pixel array.
    - Make dispatch count equal `ceil(batch_len / workgroup_size)`.
    - Guard every shader invocation against the runtime storage-array length.
-   - Compute batch capacity from both the device workgroup limit and maximum storage-buffer binding size.
+   - Compute batch capacity from workgroup count, maximum storage-buffer binding size, and maximum buffer size.
+   - Validate that the adapter supports the fixed 64-thread workgroup size.
 2. **Deterministic GPU initialization**
    - Audit depth, depth-map, lock, and image buffer initialization.
    - Ensure every frame begins from defined values; add explicit clear passes where required.
@@ -40,7 +41,7 @@ Establish a trustworthy GPU execution path before performance tuning or new rend
 - Lock contention no longer reads depth state outside the atomic lock.
 - Fixed a CPU renderer reference-path defect: its transformation array was prefilled to framebuffer size before appending samples, causing pixel indices to read unrelated zero entries.
 - Fixed the lighting pass's out-of-bounds visibility flag, which was initialized true and could mark off-screen samples as shadowed.
-- Added CPU-side unit tests for dispatch rounding, shader guard ordering, batch limits, and framebuffer limits.
+- Added CPU-side unit tests for dispatch rounding, shader guard ordering, atomic-lock ordering, workgroup limits, batch limits, framebuffer limits, and diagnostics JSON escaping.
 - Added a default diagnostics hook to the renderer trait; GPU benchmark JSON now records adapter identity, backend, driver, relevant device limits, enabled features, and timestamp-query adapter support.
 - Updated benchmark status to `gpu_dispatch_corrected_unverified`.
 

@@ -48,6 +48,13 @@ impl GpuRenderer<'_> {
             adapter.features().contains(wgpu::Features::TIMESTAMP_QUERY);
         let (device, queue) = request_device(&adapter).await;
         let limits = device.limits();
+        assert!(
+            compute_workgroup_supported(
+                limits.max_compute_workgroup_size_x,
+                limits.max_compute_invocations_per_workgroup,
+            ),
+            "Adapter does not support the renderer's 64-thread compute workgroup",
+        );
         let diagnostics = RendererDiagnostics {
             adapter_name: adapter_info.name,
             backend: format!("{:?}", adapter_info.backend),
@@ -354,6 +361,11 @@ impl Renderer<'_> for GpuRenderer<'_> {
 
 const COMPUTE_WORKGROUP_SIZE: usize = 64;
 
+fn compute_workgroup_supported(max_size_x: u32, max_invocations: u32) -> bool {
+    max_size_x >= COMPUTE_WORKGROUP_SIZE as u32
+        && max_invocations >= COMPUTE_WORKGROUP_SIZE as u32
+}
+
 fn workgroups_for(invocations: usize) -> u32 {
     invocations.div_ceil(COMPUTE_WORKGROUP_SIZE) as u32
 }
@@ -398,8 +410,8 @@ fn framebuffer_fits_limits(
 #[cfg(test)]
 mod dispatch_tests {
     use super::{
-        framebuffer_fits_limits, max_pixel_batch_size, workgroups_for,
-        COMPUTE_WORKGROUP_SIZE,
+        compute_workgroup_supported, framebuffer_fits_limits, max_pixel_batch_size,
+        workgroups_for, COMPUTE_WORKGROUP_SIZE,
     };
 
     #[test]
@@ -429,6 +441,14 @@ mod dispatch_tests {
     }
 
     #[test]
+    fn workgroup_size_is_checked_against_adapter_limits() {
+        assert!(compute_workgroup_supported(64, 64));
+        assert!(compute_workgroup_supported(256, 256));
+        assert!(!compute_workgroup_supported(32, 256));
+        assert!(!compute_workgroup_supported(256, 32));
+    }
+
+    #[test]
     fn framebuffer_respects_texture_and_storage_limits() {
         assert!(framebuffer_fits_limits(800, 600, 4096, 8_000_000, 16_000_000));
         assert!(!framebuffer_fits_limits(5000, 600, 4096, 8_000_000, 16_000_000));
@@ -447,6 +467,18 @@ mod dispatch_tests {
             let guard = shader.find("if (index >= arrayLength(&pixels))").unwrap();
             let access = shader.find("let pixel = pixels[index];").unwrap();
             assert!(guard < access, "pixel access must follow its bounds guard");
+        }
+
+        for shader in [
+            include_str!("raytracing_shader.wgsl"),
+            include_str!("projection_shader.wgsl"),
+        ] {
+            let lock = shader.find("if (atomicCompareExchangeWeak(&lock[depth_index]").unwrap();
+            let depth_read = shader.find("positioned_pixel.z > depth_buffer[depth_index]").unwrap();
+            let unlock = shader.find("atomicStore(&lock[depth_index], 0u)").unwrap();
+            assert!(lock < depth_read && depth_read < unlock);
+            assert!(!shader.contains("if (positioned_pixel.z <= depth_buffer[depth_index]"));
+
         }
     }
 }

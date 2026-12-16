@@ -140,4 +140,15 @@ mod tests {
         assert!(standard.iter().all(|p| p.size_factor == 2.0));
         assert!(large.iter().all(|p| (8.0..=16.0).contains(&p.size_factor)));
     }
+
+    #[test]
+    fn json_string_escapes_json_control_characters() {
+        assert_eq!(json_string("a\"b\\c\n"), "\"a\\\"b\\\\c\\n\"");
+    }
+
+    #[test]
+    fn cpu_renderer_has_no_gpu_adapter_metadata() {
+        assert_eq!(diagnostics_json(None), "null");
+    }
+
 }
