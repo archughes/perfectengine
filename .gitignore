@@ -1,1 +1,13 @@
 /target
+
+# Local benchmark artifacts (generated; do not commit)
+/results/
+/benchmark-results/
+/benchmark-worker.json
+/benchmark-worker.frames.csv
+/cpu-*.json
+/cpu-*.frames.csv
+/gpu-*.json
+/gpu-*.frames.csv
+/smoke-test.json
+/smoke-test.frames.csv
