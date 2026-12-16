@@ -24,7 +24,7 @@ fn diagnostics_json(diagnostics: Option<types::renderer::RendererDiagnostics>) -
     };
     format!(
         concat!(
-            "{",
+            "{{",
             "\"adapter_name\":{},",
             "\"backend\":{},",
             "\"device_type\":{},",
@@ -40,7 +40,7 @@ fn diagnostics_json(diagnostics: Option<types::renderer::RendererDiagnostics>) -
             "\"max_compute_invocations_per_workgroup\":{},",
             "\"enabled_features\":{},",
             "\"adapter_supports_timestamp_queries\":{}",
-            "}"
+            "}}"
         ),
         json_string(&d.adapter_name),
         json_string(&d.backend),
