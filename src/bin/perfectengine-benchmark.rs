@@ -3,7 +3,7 @@
 #[path = "../helpers/mod.rs"] mod helpers;
 use std::{env, fs, path::PathBuf, time::Instant};
 use graphics::{cpu_renderer::{CpuRenderer, render_cpu_frame}, gpu_renderer::GpuRenderer};
-use types::{light::Light, pixel::Pixel, renderer::Renderer, view_state::ViewState};
+use types::{light::Light, pixel::Pixel, renderer::{Renderer, RendererDiagnostics}, view_state::ViewState};
 
 fn arg(a:&[String], n:&str, d:&str)->String { a.iter().position(|v|v==n).and_then(|i|a.get(i+1)).cloned().unwrap_or_else(||d.into()) }
 fn num(a:&[String],n:&str,d:u32)->u32 { arg(a,n,&d.to_string()).parse().unwrap_or(d) }
@@ -159,7 +159,7 @@ async fn main(){
 
 #[cfg(test)]
 mod tests {
-    use super::{compare_frames, diagnostics_json, generate, json_string, median, percentile_nearest_rank};
+    use super::{compare_frames, diagnostics_json, generate, json_string, median, percentile_nearest_rank, RendererDiagnostics};
 
     #[test]
     fn generators_return_exact_requested_counts() {
@@ -205,7 +205,7 @@ mod tests {
 
     #[test]
     fn diagnostics_json_formats_adapter_metadata_as_an_object() {
-        let json = diagnostics_json(Some(types::renderer::RendererDiagnostics {
+        let json = diagnostics_json(Some(RendererDiagnostics {
             adapter_name: "Test Vulkan Adapter".to_string(),
             backend: "Vulkan".to_string(),
             device_type: "DiscreteGpu".to_string(),
