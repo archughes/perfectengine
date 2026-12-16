@@ -69,9 +69,12 @@ fn project(v: vec3<f32>, scale_factor: f32) -> vec2<i32> {
     );
 }
 
-@compute @workgroup_size(8, 8)
+@compute @workgroup_size(64, 1, 1)
 fn main(@builtin(global_invocation_id) id: vec3<u32>) {
     let index = id.x;
+    if (index >= arrayLength(&pixels)) {
+        return;
+    }
     let pixel = pixels[index];
 
     var trasnformed_pixel = rotate(
@@ -94,7 +97,7 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
     let canvas_width = i32(uniforms.canvas_width);
     let canvas_height = i32(uniforms.canvas_height);
     let block_size = i32(ceil(scale_factor * pixel.size_factor));
-    var in_bounds = true;  // set to false to illuminate (but not shade) out of bounds
+    var in_bounds = false;
     for (var dx: i32 = 0; dx < block_size; dx++) {
         for (var dy: i32 = 0; dy < block_size; dy++) {
             let px_offset = projected.x + dx;

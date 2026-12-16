@@ -85,9 +85,12 @@ fn project(v: vec3<f32>, scale_factor: f32) -> vec2<i32> {
     );
 }
 
-@compute @workgroup_size(8, 8)
+@compute @workgroup_size(64, 1, 1)
 fn main(@builtin(global_invocation_id) id: vec3<u32>) {
     let index = id.x;
+    if (index >= arrayLength(&pixels)) {
+        return;
+    }
     let pixel = pixels[index];
 
     var trasnformed_pixel = rotate(
@@ -138,9 +141,6 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
                                            u32(color[3] * 255.0);
                     }
                     atomicStore(&lock[depth_index], 0u);
-                    break;
-                }
-                if (positioned_pixel.z <= depth_buffer[depth_index] && depth_map_buffer[depth_index] > 0u) {
                     break;
                 }
             }

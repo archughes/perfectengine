@@ -1,7 +1,7 @@
 use async_std::task;
 use sdl2::{pixels::PixelFormatEnum, render::TextureCreator, video::WindowContext};
 use wgpu::{util::DeviceExt, Buffer};
-use crate::types::{light::Light, pixel::Pixel, renderer::Renderer, uniforms::Uniforms, view_state::ViewState};
+use crate::types::{light::Light, pixel::Pixel, renderer::{Renderer, RendererDiagnostics}, uniforms::Uniforms, view_state::ViewState};
 
 pub struct GpuRenderer<'a> {
     device: wgpu::Device,
@@ -17,9 +17,15 @@ pub struct GpuRenderer<'a> {
     canvas_height: f32,
     batch_size: usize,
     depth_map_buffer: Option<Buffer>,
+    diagnostics: RendererDiagnostics,
+    last_frame_rgba: Vec<u8>,
 }
 
 impl GpuRenderer<'_> {
+    pub fn last_frame_rgba(&self) -> &[u8] {
+        &self.last_frame_rgba
+    }
+
     pub async fn new<'a>(
         canvas: sdl2::render::Canvas<sdl2::video::Window>,
         texture_creator: &'a TextureCreator<WindowContext>,
@@ -42,8 +48,53 @@ impl GpuRenderer<'_> {
             .await
             .unwrap();
 
+        let adapter_info = adapter.get_info();
+        let adapter_supports_timestamp_queries =
+            adapter.features().contains(wgpu::Features::TIMESTAMP_QUERY);
         let (device, queue) = request_device(&adapter).await;
-        let batch_size = device.limits().max_compute_workgroups_per_dimension as usize;
+        let limits = device.limits();
+        assert!(
+            compute_workgroup_supported(
+                limits.max_compute_workgroup_size_x,
+                limits.max_compute_invocations_per_workgroup,
+            ),
+            "Adapter does not support the renderer's 64-thread compute workgroup",
+        );
+        let diagnostics = RendererDiagnostics {
+            adapter_name: adapter_info.name,
+            backend: format!("{:?}", adapter_info.backend),
+            device_type: format!("{:?}", adapter_info.device_type),
+            driver: adapter_info.driver,
+            driver_info: adapter_info.driver_info,
+            vendor_id: adapter_info.vendor,
+            device_id: adapter_info.device,
+            max_texture_dimension_2d: limits.max_texture_dimension_2d,
+            max_storage_buffer_binding_size: limits.max_storage_buffer_binding_size,
+            max_buffer_size: limits.max_buffer_size,
+            max_compute_workgroups_per_dimension: limits.max_compute_workgroups_per_dimension,
+            max_compute_workgroup_size_x: limits.max_compute_workgroup_size_x,
+            max_compute_invocations_per_workgroup: limits.max_compute_invocations_per_workgroup,
+            enabled_features: format!("{:?}", device.features()),
+            adapter_supports_timestamp_queries,
+        };
+        assert!(
+            framebuffer_fits_limits(
+                canvas_width,
+                canvas_height,
+                limits.max_texture_dimension_2d,
+                limits.max_storage_buffer_binding_size,
+                limits.max_buffer_size,
+            ),
+            "Framebuffer {}x{} exceeds this adapter's texture or storage-buffer limits",
+            canvas_width,
+            canvas_height,
+        );
+        let batch_size = max_pixel_batch_size(
+            limits.max_compute_workgroups_per_dimension,
+            limits.max_storage_buffer_binding_size,
+            limits.max_buffer_size,
+        );
+        assert!(batch_size > 0, "Adapter cannot hold one Pixel in a storage buffer");
 
         let shader_module = create_shader_module("Raytracing Compute Shader", &device, include_str!("raytracing_shader.wgsl"));
         let raytracing_compute_pipeline = device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
@@ -88,7 +139,9 @@ impl GpuRenderer<'_> {
             canvas_width: canvas_width as f32,
             canvas_height: canvas_height as f32,
             batch_size,
-            depth_map_buffer: None
+            depth_map_buffer: None,
+            diagnostics,
+            last_frame_rgba: Vec::new(),
         }
     }
 }
@@ -133,7 +186,20 @@ impl Renderer<'_> for GpuRenderer<'_> {
 
         // TODO: iterate over objects here and for each render the pixels
 
-        let num_batches = (self.pixels.len() + self.batch_size - 1) / self.batch_size;
+        // Clear all framebuffer state on every render. Explicit clearing keeps the
+        // result deterministic and remains correct if these allocations are pooled later.
+        let mut clear_encoder = self.device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
+            label: Some("Clear Frame Buffers"),
+        });
+        clear_encoder.clear_buffer(&raytracing_depth_buffer, 0, None);
+        clear_encoder.clear_buffer(&raytracing_depth_map_buffer, 0, None);
+        clear_encoder.clear_buffer(&projection_depth_buffer, 0, None);
+        clear_encoder.clear_buffer(&projection_depth_map_buffer, 0, None);
+        clear_encoder.clear_buffer(&img_buffer, 0, None);
+        clear_encoder.clear_buffer(&lock_buffer, 0, None);
+        self.queue.submit(Some(clear_encoder.finish()));
+
+        let num_batches = self.pixels.len().div_ceil(self.batch_size);
         for batch_index in 0..num_batches {
             let start = batch_index * self.batch_size;
             let end = std::cmp::min(start + self.batch_size, self.pixels.len());
@@ -167,7 +233,7 @@ impl Renderer<'_> for GpuRenderer<'_> {
                 });
                 cpass.set_pipeline(&self.raytracing_compute_pipeline);
                 cpass.set_bind_group(0, &bind_group, &[]);
-                cpass.dispatch_workgroups((end - start) as u32, 1, 1);
+                cpass.dispatch_workgroups(workgroups_for(end - start), 1, 1);
             }
 
             self.queue.submit(Some(encoder.finish()));
@@ -204,7 +270,7 @@ impl Renderer<'_> for GpuRenderer<'_> {
                 });
                 cpass.set_pipeline(&self.lighting_compute_pipeline);
                 cpass.set_bind_group(0, &bind_group, &[]);
-                cpass.dispatch_workgroups((end - start) as u32, 1, 1);
+                cpass.dispatch_workgroups(workgroups_for(end - start), 1, 1);
             }
 
             let bind_group_layout = self.projection_compute_pipeline.get_bind_group_layout(0);
@@ -228,7 +294,7 @@ impl Renderer<'_> for GpuRenderer<'_> {
                 });
                 cpass.set_pipeline(&self.projection_compute_pipeline);
                 cpass.set_bind_group(0, &bind_group, &[]);
-                cpass.dispatch_workgroups((end - start) as u32, 1, 1);
+                cpass.dispatch_workgroups(workgroups_for(end - start), 1, 1);
             }
 
             self.queue.submit(Some(encoder.finish()));
@@ -262,6 +328,7 @@ impl Renderer<'_> for GpuRenderer<'_> {
         });
 
         self.texture.update(None, &pixel_data, self.canvas_width as usize * 4).unwrap();
+        self.last_frame_rgba = pixel_data;
         self.canvas.clear();
         self.canvas.copy(&self.texture, None, None).unwrap();
         self.canvas.present();
@@ -271,12 +338,159 @@ impl Renderer<'_> for GpuRenderer<'_> {
         self.pixels.extend(new_pixels);
     }
     
+    fn readback_rgba(&self) -> Option<&[u8]> {
+        Some(&self.last_frame_rgba)
+    }
+
+    fn diagnostics(&self) -> Option<RendererDiagnostics> {
+        Some(self.diagnostics.clone())
+    }
+
     fn resize(&mut self, width: u32, height: u32) {
+        let limits = self.device.limits();
+        if !framebuffer_fits_limits(
+            width,
+            height,
+            limits.max_texture_dimension_2d,
+            limits.max_storage_buffer_binding_size,
+            limits.max_buffer_size,
+        ) {
+            eprintln!(
+                "Ignoring resize to {}x{}: exceeds adapter texture or storage-buffer limits",
+                width,
+                height,
+            );
+            return;
+        }
         self.canvas_width = width as f32;
         self.canvas_height = height as f32;
         self.texture = self.texture_creator
         .create_texture_streaming(PixelFormatEnum::RGBA8888, width, height)
         .unwrap();
+    }
+}
+
+const COMPUTE_WORKGROUP_SIZE: usize = 64;
+
+fn compute_workgroup_supported(max_size_x: u32, max_invocations: u32) -> bool {
+    max_size_x >= COMPUTE_WORKGROUP_SIZE as u32
+        && max_invocations >= COMPUTE_WORKGROUP_SIZE as u32
+}
+
+fn workgroups_for(invocations: usize) -> u32 {
+    invocations.div_ceil(COMPUTE_WORKGROUP_SIZE) as u32
+}
+
+fn max_pixel_batch_size(
+    max_workgroups_per_dimension: u32,
+    max_storage_buffer_binding_size: u32,
+    max_buffer_size: u64,
+) -> usize {
+    let workgroup_capacity =
+        max_workgroups_per_dimension as usize * COMPUTE_WORKGROUP_SIZE;
+    let max_binding_bytes = (max_storage_buffer_binding_size as u64).min(max_buffer_size);
+    let storage_capacity =
+        (max_binding_bytes / std::mem::size_of::<Pixel>() as u64) as usize;
+    workgroup_capacity.min(storage_capacity)
+}
+
+fn framebuffer_fits_limits(
+    width: u32,
+    height: u32,
+    max_texture_dimension_2d: u32,
+    max_storage_buffer_binding_size: u32,
+    max_buffer_size: u64,
+) -> bool {
+    if width == 0 || height == 0
+        || width > max_texture_dimension_2d
+        || height > max_texture_dimension_2d
+    {
+        return false;
+    }
+
+    let Some(bytes) = (width as u64)
+        .checked_mul(height as u64)
+        .and_then(|pixels| pixels.checked_mul(std::mem::size_of::<u32>() as u64))
+    else {
+        return false;
+    };
+
+    bytes <= max_storage_buffer_binding_size as u64 && bytes <= max_buffer_size
+}
+
+#[cfg(test)]
+mod dispatch_tests {
+    use super::{
+        compute_workgroup_supported, framebuffer_fits_limits, max_pixel_batch_size,
+        workgroups_for, COMPUTE_WORKGROUP_SIZE,
+    };
+
+    #[test]
+    fn dispatch_rounds_up_without_losing_tail_invocations() {
+        assert_eq!(workgroups_for(0), 0);
+        assert_eq!(workgroups_for(1), 1);
+        assert_eq!(workgroups_for(COMPUTE_WORKGROUP_SIZE), 1);
+        assert_eq!(workgroups_for(COMPUTE_WORKGROUP_SIZE + 1), 2);
+        assert_eq!(workgroups_for(129), 3);
+    }
+
+    #[test]
+    fn batch_capacity_respects_both_device_limits() {
+        let pixel_bytes = std::mem::size_of::<super::Pixel>();
+        assert_eq!(
+            max_pixel_batch_size(10, (pixel_bytes * 1000) as u32, u64::MAX),
+            640
+        );
+        assert_eq!(
+            max_pixel_batch_size(100, (pixel_bytes * 100) as u32, u64::MAX),
+            100
+        );
+        assert_eq!(
+            max_pixel_batch_size(100, u32::MAX, (pixel_bytes * 50) as u64),
+            50
+        );
+    }
+
+    #[test]
+    fn workgroup_size_is_checked_against_adapter_limits() {
+        assert!(compute_workgroup_supported(64, 64));
+        assert!(compute_workgroup_supported(256, 256));
+        assert!(!compute_workgroup_supported(32, 256));
+        assert!(!compute_workgroup_supported(256, 32));
+    }
+
+    #[test]
+    fn framebuffer_respects_texture_and_storage_limits() {
+        assert!(framebuffer_fits_limits(800, 600, 4096, 8_000_000, 16_000_000));
+        assert!(!framebuffer_fits_limits(5000, 600, 4096, 8_000_000, 16_000_000));
+        assert!(!framebuffer_fits_limits(800, 600, 4096, 1_000_000, 16_000_000));
+        assert!(!framebuffer_fits_limits(0, 600, 4096, 8_000_000, 16_000_000));
+    }
+
+    #[test]
+    fn each_shader_uses_guarded_one_dimensional_pixel_dispatch() {
+        for shader in [
+            include_str!("raytracing_shader.wgsl"),
+            include_str!("lighting_shader.wgsl"),
+            include_str!("projection_shader.wgsl"),
+        ] {
+            assert!(shader.contains("@workgroup_size(64, 1, 1)"));
+            let guard = shader.find("if (index >= arrayLength(&pixels))").unwrap();
+            let access = shader.find("let pixel = pixels[index];").unwrap();
+            assert!(guard < access, "pixel access must follow its bounds guard");
+        }
+
+        for shader in [
+            include_str!("raytracing_shader.wgsl"),
+            include_str!("projection_shader.wgsl"),
+        ] {
+            let lock = shader.find("if (atomicCompareExchangeWeak(&lock[depth_index]").unwrap();
+            let depth_read = shader.find("positioned_pixel.z > depth_buffer[depth_index]").unwrap();
+            let unlock = shader.find("atomicStore(&lock[depth_index], 0u)").unwrap();
+            assert!(lock < depth_read && depth_read < unlock);
+            assert!(!shader.contains("if (positioned_pixel.z <= depth_buffer[depth_index]"));
+
+        }
     }
 }
 
@@ -301,7 +515,7 @@ fn create_depth_buffer(device: &wgpu::Device, size: usize) -> wgpu::Buffer {
     device.create_buffer(&wgpu::BufferDescriptor {
         label: Some("Depth Buffer"),
         size: (std::mem::size_of::<f32>() * size) as u64,
-        usage: wgpu::BufferUsages::STORAGE,
+        usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
         mapped_at_creation: false,
     })
 }
@@ -310,7 +524,7 @@ fn create_depth_map_buffer(device: &wgpu::Device, size: usize) -> wgpu::Buffer {
     device.create_buffer(&wgpu::BufferDescriptor {
         label: Some("Depth Map Buffer"),
         size: (std::mem::size_of::<u32>() * size) as u64,
-        usage: wgpu::BufferUsages::STORAGE,
+        usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
         mapped_at_creation: false,
     })
 }
@@ -319,7 +533,7 @@ fn create_image_buffer(device: &wgpu::Device, size: usize) -> wgpu::Buffer {
     device.create_buffer(&wgpu::BufferDescriptor {
         label: Some("Image Buffer"),
         size: (std::mem::size_of::<u32>() * size) as u64,
-        usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC,
+        usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::COPY_SRC,
         mapped_at_creation: false,
     })
 }
@@ -337,7 +551,7 @@ fn create_lock_buffer(device: &wgpu::Device, size: usize) -> wgpu::Buffer {
     device.create_buffer(&wgpu::BufferDescriptor {
         label: Some("Lock Buffer"),
         size: (std::mem::size_of::<u32>() * size) as u64,
-        usage: wgpu::BufferUsages::STORAGE,
+        usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
         mapped_at_creation: false,
     })
 }
