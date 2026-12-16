@@ -219,7 +219,7 @@ mod tests {
     #[test]
     fn comparison_json_uses_unescaped_object_keys() {
         let json = format!(
-            "{{\\\"mean_absolute_byte_error\\\":{:.6},\\\"max_byte_error\\\":{},\\\"different_bytes\\\":{},\\\"total_bytes\\\":{}}}",
+            r#"{{"mean_absolute_byte_error":{:.6},"max_byte_error":{},"different_bytes":{},"total_bytes":{}}}"#,
             2.0, 5, 2, 12
         );
         assert_eq!(
