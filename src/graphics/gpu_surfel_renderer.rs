@@ -567,9 +567,11 @@ impl GpuSurfelRenderer<'_> {
 
 impl Renderer<'_> for GpuSurfelRenderer<'_> {
     fn render(&mut self, view_state: &ViewState, light: &Light) {
+        // Capture the pitch before borrowing the frame's readback slice.
+        let pitch = self.frame.canvas_width as usize * 4;
         let bytes = self.frame.render(view_state, light);
         self.texture
-            .update(None, bytes, self.frame.canvas_width as usize * 4)
+            .update(None, bytes, pitch)
             .expect("could not upload native surfel image to SDL texture");
         self.canvas.clear();
         self.canvas
