@@ -60,4 +60,16 @@ Repeat with sample counts `1, 63, 64, 65, 127, 128, 129` to exercise partial and
 
 The benchmark worker now retains the GPU readback and writes a byte-level comparison against the CPU reference in `cpu_gpu_comparison` (mean absolute byte error, maximum byte error, and differing-byte count). This is diagnostic only: the existing CPU and GPU pipelines are not yet guaranteed to implement identical projection, depth, lighting, or channel-order semantics. Inspect the metrics and images before defining tolerances; do not label GPU output qualified yet.
 
-Do not run the full performance matrix until dispatch correctness has passed. Do not merge this branch until local compile/tests and Vulkan smoke are clean.
+## 5. Post-integration qualification status
+
+The implementation has been integrated into `main` by explicit project decision. That integration should not be confused with completion of every original Phase 2 acceptance check.
+
+The latest local report establishes both unit-test suites and successful interactive startup on one Vulkan adapter. The following Phase 2 checks are **not present in the latest handback** and remain useful follow-up validation:
+- `cargo check --all-targets` on the merged `main` commit.
+- A fresh CPU benchmark smoke on the merged commit, with JSON parsed and sibling CSV verified.
+- GPU benchmark smoke at all requested counts: `1, 63, 64, 65, 127, 128, 129`.
+- Review of GPU comparison images/metrics sufficient to define a visual and semantic correctness strategy.
+
+The earlier P2 compile-error handback was against obsolete commit `6d2b8dda...`; it is superseded by the later test and runtime logs. The latest four warning-only annotations were added after the user's reported benchmark test run and still merit a local rerun to confirm the warning output is clean.
+
+**Qualification verdict:** the Phase 1/2 engineering foundation is integrated and the reported tests/runtime smoke pass, but complete Phase 2 GPU qualification and CPU/GPU visual equivalence remain open.
