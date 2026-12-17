@@ -289,6 +289,10 @@ pub struct AdaptiveSurfelSampler {
 }
 
 impl AdaptiveSurfelSampler {
+    pub fn config(&self) -> SamplerConfig {
+        self.config
+    }
+
     pub fn new(config: SamplerConfig) -> Result<Self, SamplingError> {
         Ok(Self {
             config: config.validate()?,
