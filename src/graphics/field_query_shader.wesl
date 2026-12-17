@@ -29,8 +29,8 @@ struct Parameters {
 @group(0) @binding(2) var<storage, read_write> results: array<FieldResult>;
 @group(0) @binding(3) var<uniform> parameters: Parameters;
 
-const MAX_VALUE_STACK: u32 = 64u;
-const MAX_TRANSFORM_STACK: u32 = 32u;
+const MAX_VALUE_STACK: u32 = 16u;
+const MAX_TRANSFORM_STACK: u32 = 8u;
 
 fn inverse_rotate_euler(value: vec3<f32>, angles: vec3<f32>) -> vec3<f32> {
     let sin_z = sin(-angles.z);
@@ -66,9 +66,9 @@ fn main(@builtin(global_invocation_id) global_id: vec3<u32>) {
     }
 
     var local_position = queries[query_index].position.xyz;
-    var value_stack: array<FieldResult, 64>;
-    var transform_position_stack: array<vec3<f32>, 32>;
-    var transform_scale_stack: array<f32, 32>;
+    var value_stack: array<FieldResult, 16>;
+    var transform_position_stack: array<vec3<f32>, 8>;
+    var transform_scale_stack: array<f32, 8>;
     var value_stack_size = 0u;
     var transform_stack_size = 0u;
 
