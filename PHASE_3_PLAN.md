@@ -524,3 +524,31 @@ Three new geometry-benchmark tests cover mask metrics, one-pixel reference suppo
 
 
 The user subsequently confirmed that the projection-aware helper validation passed, including the all-target check. The rendered comparison harness added after that handback is a newer, unvalidated revision.
+
+
+### 12.18 User-reported first CPU-render comparison
+
+The user ran the schema-v3 sphere comparison at target error 0.15, 512 × 512, 64 pixels per world unit, 65,536 analytic reference samples, two generation warmups, ten generation measurements, one render warmup, and three render measurements.
+
+Generation remained consistent with the previous sphere runs:
+- 5,958 surfels; mean generation 82.41 ms; maximum surface residual 6e-8.
+- 2,048-point geometric coverage: mean 0.01899, p95 0.03149, max 0.04168; 100% within target.
+
+The actual legacy CPU rasterizer produced:
+- Reference silhouette: 13,085 opaque pixels.
+- Surfel silhouette: 14,246 opaque pixels.
+- Intersection: 13,021 pixels; union: 14,310 pixels.
+- Mask IoU: 0.909923 (90.99%).
+- Reference recall: 0.995109 (99.51%).
+- Surfel precision: 0.914011 (91.40%).
+- Mean absolute byte error: 1.2539; maximum byte error: 255.
+- Reference raster mean: 46.44 ms; surfel raster mean: 41.09 ms.
+
+Interpretation: the surfel image recovers nearly all reference-covered pixels but adds more footprint outside the reference silhouette. The candidate has 1,161 more opaque pixels than the reference, with 1,225 candidate-only pixels and 64 reference-only pixels. This is consistent with the current surfel support diameter being tied to the retained octree leaf diagonal and rasterized as a screen-aligned square. It suggests testing footprint calibration and overlap before increasing point density. It does not yet prove that the surfel image looks better or worse perceptually: byte MAE is dominated by differing coverage and max error 255 indicates some fully different channel values.
+
+These timings are CPU raster-function timings only, not full SDL presentation or GPU frame timings. The comparison uses a deterministic 65,536-point analytic surface proxy, not the existing Gmsh asset or a captured legacy frame. The three generated PNG paths are:
+- `results/local/render-comparison/sphere-0.15/sphere-reference.png`
+- `results/local/render-comparison/sphere-0.15/sphere-surfel.png`
+- `results/local/render-comparison/sphere-0.15/sphere-difference.png`
+
+The user-reported `cargo check --all-targets` exposed that Cargo auto-discovers every `.rs` file directly under `src/bin` as a binary. The CPU renderer shim had been placed at that level, so it was compiled as a separate crate and could not resolve the benchmark's `crate::types`. The shim is now moved to `src/bin/geometry_benchmark_graphics/mod.rs`, which is included as a nested module from `geometry-benchmark.rs`; the old top-level helper file is deleted. The benchmark test's unused `FieldProgram` import was also removed. The user successfully built and ran the release geometry benchmark on the prior revision; the corrected nested-module layout still requires a fresh all-target check and test run.
