@@ -1607,6 +1607,7 @@ dependencies = [
  "sdl2",
  "serde",
  "wesl",
+ "wesl-core",
  "wgpu",
 ]
 
