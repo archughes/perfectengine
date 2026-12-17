@@ -307,3 +307,29 @@ The user reports that all checks and tests passed on the pre-coverage benchmark 
 The surfel record size is 32 bytes; the legacy Pixel record is 36 bytes. These allocation values are vector capacities only and exclude allocator metadata, field-program storage, and temporary traversal memory. This benchmark pass did not include the reference-surface coverage metrics introduced in section 12.7.
 
 The benchmark emitted dead-code warnings for geometry operations that this standalone binary does not directly call. A narrowly scoped allowance was added to the benchmark's imported geometry module. The coverage additions and this warning-scope adjustment are newer than the reported local run and remain pending a local compile/test rerun.
+
+
+### 12.9 User-reported schema-v2 coverage benchmark results
+
+The user ran the schema-v2 release benchmark for all three fixtures with two warmup runs, ten measured runs, and 2,048 reference surface samples at `target_error = 0.15`:
+
+| Shape | Mean generation ms | Median ms | p95 ms | Surfels | Coverage mean | Coverage p95 | Coverage max | Within target |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| Sphere | 104.47 | 93.05 | 163.67 | 5,958 | 0.01899 | 0.03149 | 0.04168 | 100% |
+| Rounded box | 195.14 | 189.76 | 235.99 | 6,690 | 0.01786 | 0.02853 | 0.03720 | 100% |
+| Capsule | 44.80 | 42.76 | 53.08 | 2,058 | 0.01913 | 0.03144 | 0.04200 | 100% |
+
+All 2,048 sampled reference points for each fixture were within the requested 0.15 distance. The largest observed nearest-surfel distance was 0.04200 (28.0% of the target). Maximum field residuals remained between approximately 6e-8 and 9e-8.
+
+This is encouraging evidence for these three convex fixtures at this sampling setting, not a general coverage guarantee. Coverage is directed from a finite reference set to surfel centers. The sphere generation timing varied noticeably versus the earlier pre-coverage run, so a regression should not be inferred from that single ten-run batch; the added coverage computation occurs after the timed sample generation.
+
+### 12.10 Adversarial sampler tests
+
+Added four tests to probe cases not represented by the original three convex fixtures:
+
+- **Disconnected components:** union of two separated spheres; verifies both material IDs and reference coverage on both surfaces.
+- **Thin feature:** narrow capsule; verifies that the small cross-section survives adaptive subdivision and that cylindrical reference points are covered.
+- **CSG intersection:** lens formed by intersecting two spheres; verifies coverage of both contributing surface patches and material propagation.
+- **Close parallel surfaces:** thin subtractive spherical shell; verifies both inner and outer zero surfaces are sampled and covered.
+
+These tests are intended to expose limitations in cell rejection, edge intersection, projection fallback, and deduplication. They have been committed but are not yet locally validated. A failure should be treated as a sampler defect to investigate, not weakened by relaxing tolerances without geometric justification.
