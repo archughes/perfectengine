@@ -16,6 +16,7 @@ pub struct SampledSdf {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SampledSdfError {
+    InvalidBounds,
     InvalidResolution,
     SampleCountOverflow,
     AllocationFailed,
@@ -40,7 +41,7 @@ impl SampledSdf {
         resolution: [usize; 3],
     ) -> Result<Self, SampledSdfError> {
         let bounds = Aabb::new(bounds.min, bounds.max)
-            .map_err(|_| SampledSdfError::InvalidResolution)?;
+            .map_err(|_| SampledSdfError::InvalidBounds)?;
 
         if resolution.iter().any(|value| *value < 2) {
             return Err(SampledSdfError::InvalidResolution);
@@ -94,6 +95,11 @@ impl SampledSdf {
     /// Scalar payload size only; excludes the Vec allocation header/capacity slack.
     pub fn storage_bytes(&self) -> usize {
         self.values.len() * std::mem::size_of::<f32>()
+    }
+
+    /// Allocated scalar capacity in bytes, including any allocator over-reservation.
+    pub fn allocation_bytes(&self) -> usize {
+        self.values.capacity() * std::mem::size_of::<f32>()
     }
 
     pub fn values(&self) -> &[f32] {
