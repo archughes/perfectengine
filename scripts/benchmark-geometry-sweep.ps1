@@ -25,6 +25,9 @@ if ($MeasureRuns -lt 1) {
 if ($ReferenceSamples -lt 1) {
     throw "ReferenceSamples must be at least 1."
 }
+if ($RenderReferenceSamples -lt 1 -or $RenderPixelsPerWorldUnit -le 0 -or [double]::IsNaN($RenderPixelsPerWorldUnit) -or [double]::IsInfinity($RenderPixelsPerWorldUnit)) {
+    throw "Render reference samples and pixels-per-world-unit must be positive; projection scale must be finite."
+}
 $invalidTargets = @($TargetErrors | Where-Object {
     $_ -le 0 -or [double]::IsNaN($_) -or [double]::IsInfinity($_)
 })
@@ -78,10 +81,11 @@ try {
 
             if ($RenderComparison) {
                 $renderDirectory = Join-Path $outputRoot "render/$shape-error-$targetLabel"
+                $renderScale = $RenderPixelsPerWorldUnit.ToString("0.###", [Globalization.CultureInfo]::InvariantCulture)
                 $benchmarkArgs += @(
                     "--render-comparison",
                     "--render-reference-samples", "$RenderReferenceSamples",
-                    "--render-pixels-per-world-unit", "$RenderPixelsPerWorldUnit",
+                    "--render-pixels-per-world-unit", $renderScale,
                     "--render-output", $renderDirectory
                 )
             }
@@ -136,7 +140,7 @@ try {
     Write-Host "CSV summary:  $csvPath"
     $summaryRows |
         Sort-Object Shape, TargetError -Descending |
-        Format-Table Shape, TargetError, MaximumLeafDiagonal, GenerationMeanMs, SurfelCount, CoverageP95, CoverageMax, WithinTargetPercent -AutoSize
+        Format-Table Shape, TargetError, MaximumLeafDiagonal, GenerationMeanMs, SurfelCount, CoverageP95, CoverageMax, WithinTargetPercent, RenderMaskIoU, RenderReferenceRecall, RenderSurfelPrecision -AutoSize
 }
 finally {
     Pop-Location
