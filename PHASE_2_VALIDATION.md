@@ -73,3 +73,8 @@ The latest local report establishes both unit-test suites and successful interac
 The earlier P2 compile-error handback was against obsolete commit `6d2b8dda...`; it is superseded by the later test and runtime logs. The latest four warning-only annotations were added after the user's reported benchmark test run and still merit a local rerun to confirm the warning output is clean.
 
 **Qualification verdict:** the Phase 1/2 engineering foundation is integrated and the reported tests/runtime smoke pass, but complete Phase 2 GPU qualification and CPU/GPU visual equivalence remain open.
+
+
+### Latest post-merge check
+
+On the Phase 3 checkout, `cargo check --all-targets` completed successfully. It emitted a single unused-import warning in the benchmark binary; the import/type use has since been corrected on the Phase 3 branch and needs a confirming rerun. The latest test reports were 17/17 for `perfectengine` and 20/20 for `perfectengine-benchmark`. These results predate the four new texture-coordinate regression tests.
