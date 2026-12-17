@@ -1,6 +1,62 @@
 use sdl2::{pixels::PixelFormatEnum, render::TextureCreator, video::WindowContext};
 
-use crate::geometry::implicit::Vec3;
+use std::ops::{Add, Mul, Sub};
+
+/// Renderer-local vector so this module can also be included by standalone
+/// benchmark binaries that do not expose the application geometry module.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct SurfelVec3 {
+    pub x: f32,
+    pub y: f32,
+    pub z: f32,
+}
+
+impl SurfelVec3 {
+    pub const fn new(x: f32, y: f32, z: f32) -> Self {
+        Self { x, y, z }
+    }
+
+    pub fn dot(self, rhs: Self) -> f32 {
+        self.x * rhs.x + self.y * rhs.y + self.z * rhs.z
+    }
+
+    pub fn length(self) -> f32 {
+        self.dot(self).sqrt()
+    }
+
+    pub fn normalized(self) -> Option<Self> {
+        let length = self.length();
+        if !length.is_finite() || length <= f32::EPSILON {
+            None
+        } else {
+            Some(self * (1.0 / length))
+        }
+    }
+}
+
+impl Add for SurfelVec3 {
+    type Output = Self;
+
+    fn add(self, rhs: Self) -> Self::Output {
+        Self::new(self.x + rhs.x, self.y + rhs.y, self.z + rhs.z)
+    }
+}
+
+impl Sub for SurfelVec3 {
+    type Output = Self;
+
+    fn sub(self, rhs: Self) -> Self::Output {
+        Self::new(self.x - rhs.x, self.y - rhs.y, self.z - rhs.z)
+    }
+}
+
+impl Mul<f32> for SurfelVec3 {
+    type Output = Self;
+
+    fn mul(self, rhs: f32) -> Self::Output {
+        Self::new(self.x * rhs, self.y * rhs, self.z * rhs)
+    }
+}
 use crate::types::{
     light::Light,
     pixel::Pixel,
@@ -11,8 +67,8 @@ use super::operations::Operations;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct RenderSurfel {
-    pub position: Vec3,
-    pub normal: Vec3,
+    pub position: SurfelVec3,
+    pub normal: SurfelVec3,
     pub radius: f32,
     pub color: [f32; 4],
 }
@@ -79,8 +135,8 @@ impl Renderer<'_> for SurfelRenderer<'_> {
 
     fn load_pixels(&mut self, new_pixels: Vec<Pixel>) {
         self.surfels.extend(new_pixels.into_iter().map(|pixel| RenderSurfel {
-            position: Vec3::new(pixel.x, pixel.y, pixel.z),
-            normal: Vec3::new(0.0, 0.0, 1.0),
+            position: SurfelVec3::new(pixel.x, pixel.y, pixel.z),
+            normal: SurfelVec3::new(0.0, 0.0, 1.0),
             radius: pixel.size_factor.abs().max(1.0e-4) * 0.5,
             color: [pixel.r, pixel.g, pixel.b, pixel.a],
         }));
@@ -101,6 +157,7 @@ impl Renderer<'_> for SurfelRenderer<'_> {
     }
 }
 
+#[allow(dead_code)]
 pub(crate) fn render_surfel_frame(
     surfels: &[RenderSurfel],
     view_state: &ViewState,
@@ -144,8 +201,8 @@ fn render_surfel_frame_into(
     assert_eq!(color_buffer.len(), pixel_count);
     depth_buffer.fill(f32::NEG_INFINITY);
     color_buffer.fill([0; 4]);
-    let object_angles = Vec3::new(view_state.angle_x, view_state.angle_y, view_state.angle_z);
-    let camera_angles = Vec3::new(
+    let object_angles = SurfelVec3::new(view_state.angle_x, view_state.angle_y, view_state.angle_z);
+    let camera_angles = SurfelVec3::new(
         -view_state.c_angle_x,
         -view_state.c_angle_y,
         -view_state.c_angle_z,
@@ -180,14 +237,14 @@ fn render_surfel_frame_into(
 
         let rotated_position = object_rotation.apply(surfel.position);
         let world_position = rotated_position
-            + Vec3::new(view_state.ref_x, view_state.ref_y, view_state.ref_z);
+            + SurfelVec3::new(view_state.ref_x, view_state.ref_y, view_state.ref_z);
         // Match the established CPU renderer: camera translation is applied
         // after camera rotation, while the depth offset is applied before it.
-        let camera_position = camera_rotation.apply(Vec3::new(
+        let camera_position = camera_rotation.apply(SurfelVec3::new(
             world_position.x,
             world_position.y,
             world_position.z - view_state.camera_z,
-        )) + Vec3::new(
+        )) + SurfelVec3::new(
             view_state.camera_x,
             view_state.camera_y,
             view_state.camera_z,
@@ -207,9 +264,9 @@ fn render_surfel_frame_into(
         let center_y = center.1 as f32 + 0.5;
 
         let helper = if normal.x.abs() < 0.8 {
-            Vec3::new(1.0, 0.0, 0.0)
+            SurfelVec3::new(1.0, 0.0, 0.0)
         } else {
-            Vec3::new(0.0, 1.0, 0.0)
+            SurfelVec3::new(0.0, 1.0, 0.0)
         };
         let Some(tangent) = cross(normal, helper).normalized() else {
             continue;
@@ -299,7 +356,7 @@ struct Rotation3 {
 }
 
 impl Rotation3 {
-    fn from_euler(angles: Vec3) -> Self {
+    fn from_euler(angles: SurfelVec3) -> Self {
         let (sin_x, cos_x) = angles.x.sin_cos();
         let (sin_y, cos_y) = angles.y.sin_cos();
         let (sin_z, cos_z) = angles.z.sin_cos();
@@ -325,8 +382,8 @@ impl Rotation3 {
         }
     }
 
-    fn apply(self, value: Vec3) -> Vec3 {
-        Vec3::new(
+    fn apply(self, value: SurfelVec3) -> SurfelVec3 {
+        SurfelVec3::new(
             self.rows[0][0] * value.x + self.rows[0][1] * value.y + self.rows[0][2] * value.z,
             self.rows[1][0] * value.x + self.rows[1][1] * value.y + self.rows[1][2] * value.z,
             self.rows[2][0] * value.x + self.rows[2][1] * value.y + self.rows[2][2] * value.z,
@@ -334,16 +391,16 @@ impl Rotation3 {
     }
 }
 
-fn cross(left: Vec3, right: Vec3) -> Vec3 {
-    Vec3::new(
+fn cross(left: SurfelVec3, right: SurfelVec3) -> SurfelVec3 {
+    SurfelVec3::new(
         left.y * right.z - left.z * right.y,
         left.z * right.x - left.x * right.z,
         left.x * right.y - left.y * right.x,
     )
 }
 
-fn shade_surfel(position: Vec3, normal: Vec3, color: [f32; 4], light: &Light) -> [u8; 4] {
-    let to_light = Vec3::new(light.x, light.y, light.z) - position;
+fn shade_surfel(position: SurfelVec3, normal: SurfelVec3, color: [f32; 4], light: &Light) -> [u8; 4] {
+    let to_light = SurfelVec3::new(light.x, light.y, light.z) - position;
     let distance = to_light.length().max(1.0);
     let diffuse = to_light
         .normalized()
@@ -366,8 +423,7 @@ fn shade_surfel(position: Vec3, normal: Vec3, color: [f32; 4], light: &Light) ->
 
 #[cfg(test)]
 mod tests {
-    use super::{RenderSurfel, Rotation3, render_surfel_frame};
-    use crate::geometry::implicit::Vec3;
+    use super::{RenderSurfel, Rotation3, SurfelVec3, render_surfel_frame};
     use crate::graphics::operations::Operations;
     use crate::types::{light::Light, view_state::ViewState};
 
@@ -397,9 +453,9 @@ mod tests {
         Light { x: 0.0, y: 0.0, z: 10.0, intensity: 10.0 }
     }
 
-    fn surfel(normal: Vec3, z: f32) -> RenderSurfel {
+    fn surfel(normal: SurfelVec3, z: f32) -> RenderSurfel {
         RenderSurfel {
-            position: Vec3::new(0.0, 0.0, z),
+            position: SurfelVec3::new(0.0, 0.0, z),
             normal,
             radius: 2.0,
             color: [1.0, 0.0, 0.0, 1.0],
@@ -412,12 +468,12 @@ mod tests {
 
     #[test]
     fn precomputed_rotation_matches_the_existing_euler_order() {
-        let angles = Vec3::new(0.37, -0.52, 0.91);
+        let angles = SurfelVec3::new(0.37, -0.52, 0.91);
         let rotation = Rotation3::from_euler(angles);
         for value in [
-            Vec3::new(1.0, 2.0, 3.0),
-            Vec3::new(-0.5, 4.0, 0.25),
-            Vec3::new(0.0, -2.0, 1.0),
+            SurfelVec3::new(1.0, 2.0, 3.0),
+            SurfelVec3::new(-0.5, 4.0, 0.25),
+            SurfelVec3::new(0.0, -2.0, 1.0),
         ] {
             let expected = Operations::rotate(
                 (value.x, value.y, value.z),
@@ -439,7 +495,7 @@ mod tests {
     #[test]
     fn front_facing_surfel_renders_a_filled_disk() {
         let frame = render_surfel_frame(
-            &[surfel(Vec3::new(0.0, 0.0, 1.0), 0.0)],
+            &[surfel(SurfelVec3::new(0.0, 0.0, 1.0), 0.0)],
             &view_state(),
             &light(),
             16,
@@ -451,7 +507,7 @@ mod tests {
     #[test]
     fn edge_on_surfel_keeps_a_thin_projected_support() {
         let frame = render_surfel_frame(
-            &[surfel(Vec3::new(1.0, 0.0, 0.0), 0.0)],
+            &[surfel(SurfelVec3::new(1.0, 0.0, 0.0), 0.0)],
             &view_state(),
             &light(),
             16,
@@ -465,14 +521,14 @@ mod tests {
     #[test]
     fn surfel_normals_affect_diffuse_lighting() {
         let front = render_surfel_frame(
-            &[surfel(Vec3::new(0.0, 0.0, 1.0), 0.0)],
+            &[surfel(SurfelVec3::new(0.0, 0.0, 1.0), 0.0)],
             &view_state(),
             &light(),
             16,
             16,
         );
         let back = render_surfel_frame(
-            &[surfel(Vec3::new(0.0, 0.0, -1.0), 0.0)],
+            &[surfel(SurfelVec3::new(0.0, 0.0, -1.0), 0.0)],
             &view_state(),
             &light(),
             16,

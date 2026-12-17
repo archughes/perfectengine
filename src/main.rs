@@ -10,7 +10,7 @@ use async_std::task;
 use geometry::demo::{build_surfel_demo_scene, material_color};
 use graphics::cpu_renderer::CpuRenderer;
 use graphics::gpu_renderer::GpuRenderer;
-use graphics::surfel_renderer::{RenderSurfel, SurfelRenderer};
+use graphics::surfel_renderer::{RenderSurfel, SurfelRenderer, SurfelVec3};
 use regex::Regex;
 use types::renderer::Renderer;
 use std::env;
@@ -160,8 +160,8 @@ async fn main() {
                 .surfels
                 .iter()
                 .map(|surfel| RenderSurfel {
-                    position: surfel.position,
-                    normal: surfel.normal,
+                    position: SurfelVec3::new(surfel.position.x, surfel.position.y, surfel.position.z),
+                    normal: SurfelVec3::new(surfel.normal.x, surfel.normal.y, surfel.normal.z),
                     radius: surfel.radius,
                     color: material_color(surfel.material_id),
                 })
