@@ -77,7 +77,7 @@ fn main(@builtin(global_invocation_id) global_id: vec3<u32>) {
         let p0 = instruction.params0;
         let p1 = instruction.params1;
 
-        switch instruction.opcode {
+        switch (instruction.opcode) {
             case 1u: {
                 let center = p0.xyz;
                 value_stack[value_stack_size] = FieldResult(
