@@ -21,12 +21,11 @@ The application integration is committed on the Phase 6 branch, but a Rust build
 
 ## Local smoke tests
 
-Run from a clean checkout:
+Run from the repository root:
 
-    cargo check --all-targets
-    cargo test --bin perfectengine
-    cargo test --bin perfectengine-benchmark
-    cargo test --bin geometry-benchmark
+    .\\scripts\\validate-phase6.ps1
+
+The runner checks all targets, runs all three test binaries, and builds the release application.
 
 Launch both field-generated application paths:
 

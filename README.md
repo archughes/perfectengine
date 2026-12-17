@@ -68,6 +68,14 @@ I'm looking forward to seeing and sharing your demos, as well as having your con
 
 ## Phase 6 field-generated surfel application path
 
+Run the consolidated compile/test/release-build batch in Windows PowerShell with:
+
+```powershell
+.\\scripts\\validate-phase6.ps1
+```
+
+
+
 The original Pixel/Gmsh scene remains the default. The new field-generated scene is opt-in:
 
 ```powershell
