@@ -1,6 +1,6 @@
 # Phase 8 — Native WGPU Oriented-Surfel Renderer
 
-**Status:** Implementation and local qualification harness committed; target-adapter execution pending  
+**Status:** Target-adapter correctness qualification passed on NVIDIA GeForce GTX 650 (Vulkan); interactive application smoke test pending  
 **Dependency:** Phase 7 first-run qualification baseline  
 **Branch:** `phase/08-wgpu-surfel-renderer`
 
@@ -64,7 +64,27 @@ The GPU frame timing includes compute submission and blocking buffer readback. I
 
 Phase 7's first target-Windows run passed its test/build workflow and completed its four fixture captures, teapot parity capture, and 24-record legacy CPU/WGPU matrix without configuration errors. The user elected not to repeat the run or upload the PNG collection. Therefore the first-run metrics are the available baseline, but run-to-run variance, visual review, and GTX 650 adapter identity were not independently verified.
 
-Phase 8 must not describe thresholds as statistically frozen. Its CPU/GPU parity report records the measured error distributions; numerical acceptance limits will be finalized from the target-adapter results. No GPU speedup is claimed by this correctness phase.
+Phase 8 must not describe thresholds as statistically frozen. Its CPU/GPU parity report records the measured error distributions; numerical acceptance limits remain provisional because only one target run is available and the PNG collection has not been independently reviewed. No GPU speedup is claimed by this correctness phase.
+
+## Phase 8 target-adapter qualification result
+
+**Run commit:** `72ee79956034cfb46df498240424e05cc40a7787`  
+**Platform:** Windows 10 x64  
+**Adapter:** NVIDIA GeForce GTX 650, Vulkan backend, NVIDIA driver  
+**Fixtures:** 4/4 captured; 32/32 view/light comparisons completed.
+
+| Fixture | Surfels | Minimum IoU | Minimum CPU recall | Maximum byte error | Maximum contour p95 (px) | CPU p95 mean (ms) | GPU p95 mean incl. readback (ms) |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| Capsule | 2,058 | 1.00000 | 1.00000 | 1 | 0.00 | 4.099 | 3.199 |
+| Composite | 5,919 | 1.00000 | 1.00000 | 14 | 0.00 | 6.329 | 2.974 |
+| Rounded box | 6,690 | 1.00000 | 1.00000 | 1 | 0.00 | 6.109 | 2.739 |
+| Sphere | 5,958 | 1.00000 | 1.00000 | 0 | 0.00 | 6.100 | 2.857 |
+
+Across all 32 cases, IoU, CPU recall, and GPU precision were 1.00000; contour p95 was 0.00 px. Maximum mean byte error was 0.000, and maximum overlapping-pixel shading error was 0.001. Maximum per-pixel byte error was 14 (composite fixture).
+
+The 350,000-surfel lifecycle check passed with six GPU batches, deterministic repeated frames, transparent empty-scene output, 16,384 visible pixels, and successful resize to 640x480.
+
+Timing is diagnostic only: GPU wall time includes compute submission and blocking readback; it is not a device execution timestamp and excludes SDL upload/presentation. CPU time is off-screen and excludes presentation. The observed timings do not establish a performance win. One target run and no independent PNG review mean run-to-run variance and visual sign-off remain open.
 
 ## Source acceptance
 
@@ -77,14 +97,16 @@ Phase 8 must not describe thresholds as statistically frozen. Its CPU/GPU parity
 - [x] CPU reference and legacy WGPU Pixel paths remain available; the default is unchanged.
 - [x] Explicit `gpu-surfel-demo` application mode is implemented.
 
-## Target execution still required
+## Target execution status
 
-- [ ] Windows `cargo test --all-targets` and release builds pass with WESL compilation.
-- [ ] All four CPU/GPU fixture comparisons complete on the target adapter.
-- [ ] GPU output meets the numerical and visual tolerances selected from the observed parity data.
-- [ ] Empty, 350k multi-batch, deterministic repeat, and resize smoke checks pass on the target adapter.
+- [x] Windows `cargo test --all-targets` and release builds pass with WESL compilation.
+- [x] All four CPU/GPU fixture comparisons complete on the NVIDIA GeForce GTX 650 (Vulkan).
+- [x] All 32 views meet the runner's provisional parity checks: IoU/recall/precision 1.0 and contour p95 0.00 px.
+- [x] Empty-scene, 350k multi-batch, deterministic repeat, and resize smoke checks pass; six batches were used.
+- [x] Target adapter and backend/driver identity are recorded.
 - [ ] `gpu-surfel-demo gpu-info` interactive application smoke test passes.
-- [ ] Adapter and driver identity are recorded; test a newer adapter too when one is available.
+- [ ] A second target run and PNG visual review are collected (evidence strengthening, not a blocker for the automated correctness run).
+- [ ] Test a newer adapter when one is available (optional cross-adapter coverage).
 
 ## Out of scope
 
