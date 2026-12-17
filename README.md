@@ -71,3 +71,19 @@ GPU shader sources are authored as **WESL** (`.wesl`) under `src/graphics/`. WES
 - WESL compilation runs automatically through `build.rs` during `cargo check` / `cargo build`.
 - The current migration preserves shader logic; shared shader modules and conditional variants can be introduced in follow-up work.
 - WESL reference: https://wesl-lang.dev/
+
+## Incremental builds and cleanup
+
+Cargo incremental compilation is enabled for development and optimized release builds. The release profile keeps incremental compiler state under `target/`, which can make repeated `cargo run --release` builds faster after source changes, at the cost of additional disk space.
+
+WESL's build script registers the source modules used by each shader with Cargo. When those shader inputs are unchanged, Cargo skips the WESL build script and reuses the generated shader artifacts.
+
+On Windows PowerShell, inspect and optionally remove this repository's generated build artifacts:
+
+```powershell
+.\\scripts\\clean.ps1 -DryRun
+.\\scripts\\clean.ps1
+```
+
+The script reports the size of `target/` and asks before deleting it. Use `.\\scripts\\clean.ps1 -Force` to skip the prompt. Cleaning removes compiled binaries, dependency build outputs, generated WESL artifacts, and incremental compiler caches for this repository. It does not delete source files, `Cargo.lock`, or the global Cargo download cache.
+
