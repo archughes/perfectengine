@@ -1941,6 +1941,7 @@ fn run_gpu_surfel_comparison(
     commit_sha: &str,
     build_profile: &str,
     result: &SamplingResult,
+    repeat_factor: usize,
     width: u32,
     height: u32,
     pixels_per_world_unit: f32,
@@ -1948,8 +1949,12 @@ fn run_gpu_surfel_comparison(
     measured: usize,
     output_directory: &str,
 ) -> String {
-    assert!(width > 0 && height > 0 && measured > 0);
-    let surfels = sampled_render_surfels(result);
+    assert!(width > 0 && height > 0 && measured > 0 && repeat_factor > 0);
+    let source_surfels = sampled_render_surfels(result);
+    let mut surfels = Vec::with_capacity(source_surfels.len().saturating_mul(repeat_factor));
+    for _ in 0..repeat_factor {
+        surfels.extend(source_surfels.iter().copied());
+    }
     let mut cpu = SurfelFrameRenderer::new(&surfels, width, height, true);
     let mut gpu = async_std::task::block_on(
         GpuSurfelFrameRenderer::new_profiled(&surfels, width, height),
@@ -2095,6 +2100,8 @@ fn run_gpu_surfel_comparison(
             "\"commit_sha\":{},",
             "\"build_profile\":{},",
             "\"shape\":{},",
+            "\"source_surfel_count\":{},",
+            "\"repeat_factor\":{},",
             "\"surfel_count\":{},",
             "\"width\":{},\"height\":{},",
             "\"warmup_frames\":{},\"measured_frames\":{},",
@@ -2110,6 +2117,8 @@ fn run_gpu_surfel_comparison(
         json_string(commit_sha),
         json_string(build_profile),
         json_string(shape),
+        source_surfels.len(),
+        repeat_factor,
         gpu.surfel_count(),
         width,
         height,
@@ -2456,6 +2465,7 @@ fn main() {
     let gpu_surfel_output = argument(&args, "--gpu-surfel-output", "");
     let gpu_surfel_warmups = positive_usize(&args, "--gpu-surfel-warmup-frames", 2);
     let gpu_surfel_measured = positive_usize(&args, "--gpu-surfel-measure-frames", 10);
+    let gpu_surfel_repeat_factor = positive_usize(&args, "--gpu-surfel-repeat-factor", 1);
     let gpu_field_query_enabled =
         args.iter().any(|value| value == "--gpu-field-query-comparison");
     let gpu_field_query_count = positive_usize(&args, "--gpu-query-count", 65_536);
@@ -2614,6 +2624,7 @@ fn main() {
             &commit_sha,
             &build_profile,
             &result,
+            gpu_surfel_repeat_factor,
             render_width,
             render_height,
             render_pixels_per_unit,
