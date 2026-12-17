@@ -200,3 +200,24 @@ After the evaluator is validated:
 2. Measure surface coverage and maximum point-to-field error against analytic sphere, rounded box, and capsule fixtures.
 3. Convert the generated surfels into legacy `Pixel` splats through a comparison adapter.
 4. Only then benchmark and decide whether a packed WESL surfel/field representation is justified.
+
+
+### 12.3 First local validation handback and startup regression
+
+The first local checkout of this branch reported:
+
+- `cargo check --all-targets`: **PASS**, with one unused-import warning in the benchmark binary.
+- `cargo test --bin perfectengine`: **PASS**, 17 tests (including all 7 implicit-field tests).
+- `cargo test --bin perfectengine-benchmark`: **PASS**, 20 tests.
+- `cargo run --bin perfectengine`: **FAIL at runtime** before the render loop, in `model_helper::load_texture`.
+
+The runtime failure was an integer underflow in the old Gmsh texture overlay path. It subtracted unsigned texture-centering offsets from signed projected screen coordinates. Negative or left-of-origin coordinates could therefore panic in debug builds; casting negative projected coordinates to `u32` also made the bounds check incorrect.
+
+The Phase 3 branch now:
+- computes the texture's screen-space origin with signed `i64` arithmetic;
+- maps projected `i32` coordinates to an optional in-bounds texture coordinate before reading a texel;
+- handles textures larger than the viewport and offscreen projections without unsigned wraparound;
+- includes four regression tests for negative, out-of-origin, valid, and negative-origin mappings;
+- fixes the benchmark warning by using the imported `RendererDiagnostics` type alias in the diagnostics function signature.
+
+**Validation of these newest corrections is pending.** Re-run `cargo check --all-targets`, both test binaries, and `cargo run --bin perfectengine` on the latest branch head before adding the adaptive sampler. The runtime crash is a pre-existing asset-loader defect exposed by the requested app smoke, not a failure of the new implicit evaluator.
