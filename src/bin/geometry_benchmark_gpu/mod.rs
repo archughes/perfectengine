@@ -8,8 +8,8 @@ use crate::geometry::implicit::{
 };
 
 const WORKGROUP_SIZE: u32 = 64;
-const MAX_VALUE_STACK: usize = 64;
-const MAX_TRANSFORM_STACK: usize = 32;
+const MAX_VALUE_STACK: usize = 16;
+const MAX_TRANSFORM_STACK: usize = 8;
 const VALUE_TOLERANCE: f32 = 2.0e-5;
 const LIPSCHITZ_TOLERANCE: f32 = 2.0e-5;
 
@@ -448,4 +448,41 @@ pub fn supports_gpu_field_query(flat: &FlatFieldProgram) -> Result<(), String> {
         ));
     }
     Ok(())
+}
+
+
+#[cfg(test)]
+mod tests {
+    use super::{distance_quality_code, GpuFieldResult, GpuParameters, GpuQuery};
+    use crate::geometry::implicit::DistanceQuality;
+
+    const FIELD_QUERY_SHADER: &str =
+        include_str!("../../graphics/field_query_shader.wesl");
+
+    #[test]
+    fn gpu_storage_records_match_wgsl_alignment_and_sizes() {
+        assert_eq!(std::mem::size_of::<GpuQuery>(), 16);
+        assert_eq!(std::mem::align_of::<GpuQuery>(), 4);
+        assert_eq!(std::mem::size_of::<GpuFieldResult>(), 16);
+        assert_eq!(std::mem::size_of::<GpuParameters>(), 16);
+        assert_eq!(std::mem::align_of::<GpuParameters>(), 4);
+    }
+
+    #[test]
+    fn gpu_kernel_has_the_expected_bindings_and_bounded_stacks() {
+        assert!(FIELD_QUERY_SHADER.contains("@workgroup_size(64, 1, 1)"));
+        assert!(FIELD_QUERY_SHADER.contains("@binding(0) var<storage, read> instructions"));
+        assert!(FIELD_QUERY_SHADER.contains("@binding(1) var<storage, read> queries"));
+        assert!(FIELD_QUERY_SHADER.contains("@binding(2) var<storage, read_write> results"));
+        assert!(FIELD_QUERY_SHADER.contains("@binding(3) var<uniform> parameters"));
+        assert!(FIELD_QUERY_SHADER.contains("array<FieldResult, 16>"));
+        assert!(FIELD_QUERY_SHADER.contains("array<vec3<f32>, 8>"));
+        assert!(FIELD_QUERY_SHADER.contains("if (query_index >= parameters.query_count)"));
+    }
+
+    #[test]
+    fn distance_quality_codes_are_stable_for_the_gpu_contract() {
+        assert_eq!(distance_quality_code(DistanceQuality::ExactSignedDistance), 0);
+        assert_eq!(distance_quality_code(DistanceQuality::ApproximateSignedDistance), 1);
+    }
 }
