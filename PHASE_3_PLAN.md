@@ -552,3 +552,20 @@ These timings are CPU raster-function timings only, not full SDL presentation or
 - `results/local/render-comparison/sphere-0.15/sphere-difference.png`
 
 The user-reported `cargo check --all-targets` exposed that Cargo auto-discovers every `.rs` file directly under `src/bin` as a binary. The CPU renderer shim had been placed at that level, so it was compiled as a separate crate and could not resolve the benchmark's `crate::types`. The shim is now moved to `src/bin/geometry_benchmark_graphics/mod.rs`, which is included as a nested module from `geometry-benchmark.rs`; the old top-level helper file is deleted. The benchmark test's unused `FieldProgram` import was also removed. The user successfully built and ran the release geometry benchmark on the prior revision; the corrected nested-module layout still requires a fresh all-target check and test run.
+
+
+### 12.19 CPU render surfel-footprint calibration sweep
+
+The geometry benchmark's opt-in CPU render comparison now accepts a comma-separated list of multiplicative surfel footprint scales:
+
+```powershell
+cargo run --release --bin geometry-benchmark -- --shape sphere --target-error 0.15 --warmup-runs 2 --measure-runs 10 --render-comparison --render-footprint-scales 0.5,0.65,0.8,1.0 --render-output results/local/render-comparison/sphere-footprint --output results/local/render-comparison/sphere-footprint.json
+```
+
+The reference render is generated once. Each candidate scale clones the legacy Pixel adapter output and multiplies only `Pixel.size_factor`; positions, colors, IDs, surfel locations, generation parameters, projection, depth, and lighting remain unchanged. The production adapter/default is not modified by this experiment.
+
+The schema-v4 `render_comparison` object contains a `footprint_sweep` array. Each entry reports the scale, CPU raster timing, opaque candidate pixels, intersection/union, mask IoU, reference recall, candidate precision, byte-error metrics, and candidate/difference PNG paths. One reference PNG is shared by all scales. Output filenames encode the scale and its f32 bit pattern to avoid collisions between nearby values.
+
+The scale parser rejects empty, non-finite, non-positive, and duplicate values. Tests cover parsing and verify that applying a footprint scale changes only `Pixel.size_factor`. Two tests were added to `geometry-benchmark`; expected local geometry-benchmark count is now 33, pending the user's next validation run.
+
+Run the same command for `rounded-box` and `capsule` before selecting any default. These results calibrate the legacy CPU square-splat rasterizer only; they do not validate GPU projection or oriented surfel shading. A scale that improves one fixture or resolution must not be generalized until tested at other projected sizes and shapes. The production `SamplingResult::to_pixels` mapping remains unchanged.
