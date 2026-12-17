@@ -165,7 +165,7 @@ async fn main(){
   .collect::<Vec<_>>().join("\n")+"\n";
  fs::write(&csv_path,csv).expect("CSV write failed");
  let mut sorted:Vec<f64>=rows.iter().map(|r|r.1).collect();sorted.sort_by(|a,b|a.partial_cmp(b).unwrap());
- let mean=sorted.iter().sum::<f64>()/sorted.len() as f64;let median=median(&sorted);let p95=percentile_nearest_rank(&sorted,95);let max=*sorted.last().unwrap();
+ let mean=sorted.iter().sum::<f64>()/sorted.len() as f64;let median_ms=median(&sorted);let p95=percentile_nearest_rank(&sorted,95);let max=*sorted.last().unwrap();
  let presentation_sorted:Vec<f64>=presentation_rows.iter().map(|row|row.1).collect();
  let presentation_json=if presentation_sorted.is_empty(){
   "null".to_string()
@@ -226,7 +226,7 @@ async fn main(){
          None => "null".to_string(),
      }
  } else { "null".to_string() };
- let json=format!("{{\n  \"schema_version\":1,\n  \"status\":\"{}\",\n  \"renderer\":{},\n  \"scene\":{},\n  \"samples\":{},\n  \"width\":{},\n  \"height\":{},\n  \"warmup_frames\":{},\n  \"measured_frames\":{},\n  \"initialization_ms\":{:.6},\n  \"geometry_generation_ms\":{:.6},\n  \"renderer_load_ms\":{:.6},\n  \"estimated_gpu_buffer_bytes\":{},\n  \"estimated_static_geometry_upload_bytes\":{},\n  \"estimated_frame_input_upload_bytes_per_frame\":{},\n  \"frame_total_ms\":{{\"mean\":{:.6},\"median\":{:.6},\"p95\":{:.6},\"max\":{:.6}}},\n  \"renderer_work_ms\":{},\n  \"presentation_ms\":{},\n  \"gpu_adapter\":{},\n  \"cpu_gpu_comparison\":{},\n  \"gpu_compute_ms\":null,\n  \"gpu_compute_unavailable_reason\":\"frame worker records end-to-end host time; use geometry-benchmark GPU stage timestamps for native WGPU compute stages\",\n  \"frame_csv\":{}\n}}\n",status,json_string(&renderer_name),json_string(&scene),count,width,height,warm,measured,init_ms,geometry_generation_ms,renderer_load_ms,estimated_gpu_buffer_bytes,estimated_static_geometry_upload_bytes,estimated_frame_input_upload_bytes,mean,median,p95,max,work_json,presentation_json,gpu_adapter_json,frame_comparison_json,json_string(&csv_path.display().to_string()));
+ let json=format!("{{\n  \"schema_version\":1,\n  \"status\":\"{}\",\n  \"renderer\":{},\n  \"scene\":{},\n  \"samples\":{},\n  \"width\":{},\n  \"height\":{},\n  \"warmup_frames\":{},\n  \"measured_frames\":{},\n  \"initialization_ms\":{:.6},\n  \"geometry_generation_ms\":{:.6},\n  \"renderer_load_ms\":{:.6},\n  \"estimated_gpu_buffer_bytes\":{},\n  \"estimated_static_geometry_upload_bytes\":{},\n  \"estimated_frame_input_upload_bytes_per_frame\":{},\n  \"frame_total_ms\":{{\"mean\":{:.6},\"median\":{:.6},\"p95\":{:.6},\"max\":{:.6}}},\n  \"renderer_work_ms\":{},\n  \"presentation_ms\":{},\n  \"gpu_adapter\":{},\n  \"cpu_gpu_comparison\":{},\n  \"gpu_compute_ms\":null,\n  \"gpu_compute_unavailable_reason\":\"frame worker records end-to-end host time; use geometry-benchmark GPU stage timestamps for native WGPU compute stages\",\n  \"frame_csv\":{}\n}}\n",status,json_string(&renderer_name),json_string(&scene),count,width,height,warm,measured,init_ms,geometry_generation_ms,renderer_load_ms,estimated_gpu_buffer_bytes,estimated_static_geometry_upload_bytes,estimated_frame_input_upload_bytes,mean,median_ms,p95,max,work_json,presentation_json,gpu_adapter_json,frame_comparison_json,json_string(&csv_path.display().to_string()));
  fs::write(&output,json).expect("JSON write failed");
 }
 
