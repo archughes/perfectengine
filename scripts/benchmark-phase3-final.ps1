@@ -2,7 +2,7 @@
 param(
     [string[]]$Shapes = @("sphere", "rounded-box", "capsule"),
     [int[]]$SdfResolutions = @(32, 64, 128),
-    [int]$TargetError = 0.15,
+    [double]$TargetError = 0.15,
     [int]$WarmupRuns = 2,
     [int]$MeasureRuns = 5,
     [int]$SdfQueryCount = 65536,
@@ -64,7 +64,7 @@ try {
         $target = $TargetError.ToString("0.###", $culture)
         $sdfResolutionText = $SdfResolutions -join ","
         $jsonPath = Join-Path $outputRoot "$shape.json"
-        Write-Host "[$shapeIndex/$($Shapes.Count)] $shape: sampled-grid baseline + cache update"
+        Write-Host "[$shapeIndex/$($Shapes.Count)] ${shape}: sampled-grid baseline + cache update"
 
         $benchmarkArgs = @(
             "--shape", $shape,
@@ -115,7 +115,7 @@ try {
             $rows += [PSCustomObject]@{
                 Shape = $shape
                 Comparison = $case.fixture
-                Resolution = $case.resolution -join "x"
+                Resolution = ($case.resolution -join "x")
                 Samples = $case.grid_sample_count
                 StorageBytes = $case.grid_allocation_bytes
                 BuildMeanMs = $case.grid_build_ms
