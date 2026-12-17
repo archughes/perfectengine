@@ -238,6 +238,16 @@ mod tests {
     }
 
     #[test]
+    fn invalid_bounds_are_reported_separately_from_resolution_errors() {
+        let field = FieldProgram::sphere(Vec3::ZERO, 0.5, 0).unwrap();
+        let invalid = Aabb { min: Vec3::ZERO, max: Vec3::ZERO };
+        assert!(matches!(
+            SampledSdf::build(&field, invalid, [8, 8, 8]),
+            Err(SampledSdfError::InvalidBounds)
+        ));
+    }
+
+    #[test]
     fn invalid_grid_dimensions_are_rejected() {
         let field = FieldProgram::sphere(Vec3::ZERO, 0.5, 0).unwrap();
         assert!(matches!(
