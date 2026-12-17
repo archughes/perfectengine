@@ -163,6 +163,8 @@ def main():
         fields = [
             "configuration_id", "renderer", "scene", "samples",
             "width", "height", "status", "initialization_ms",
+            "geometry_generation_ms", "renderer_load_ms", "estimated_gpu_buffer_bytes",
+
         ]
         writer = csv.DictWriter(stream, fieldnames=fields)
         writer.writeheader()
