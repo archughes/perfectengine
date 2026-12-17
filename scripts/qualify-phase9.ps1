@@ -52,6 +52,9 @@ $environment = [ordered]@{
 $environment | ConvertTo-Json -Depth 6 | Set-Content -Encoding utf8 (Join-Path $outputPath "environment.json")
 
 $failures = [System.Collections.Generic.List[string]]::new()
+if ($SkipWindowMatrix) {
+    $failures.Add("same-input window matrix was explicitly skipped; Phase 9 performance gates cannot pass")
+}
 $geometryBenchmark = Join-Path $repoRoot "target/release/geometry-benchmark.exe"
 $benchmarkWorker = Join-Path $repoRoot "target/release/perfectengine-benchmark.exe"
 
@@ -67,9 +70,11 @@ if (-not (Test-Path $benchmarkWorker)) { throw "Missing hidden-window benchmark:
 $fixtures = @("sphere", "rounded-box", "capsule", "composite")
 $resolutions = @(
     @{ Width = 640; Height = 480 },
-    @{ Width = 1280; Height = 720 },
-    @{ Width = 1920; Height = 1080 }
+    @{ Width = 1280; Height = 720 }
 )
+if (-not $Skip1080p) {
+    $resolutions += @{ Width = 1920; Height = 1080 }
+}
 foreach ($shape in $fixtures) {
     foreach ($resolution in $resolutions) {
         $tag = "$shape-$($resolution.Width)x$($resolution.Height)"
