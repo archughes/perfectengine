@@ -27,7 +27,7 @@ WGPU construction is now fallible for both GPU renderers. Adapter selection, dev
 - Legacy WGPU Pixel/WESL → legacy CPU Pixel.
 - Native WGPU surfels → CPU oriented-surfel reference.
 
-The normal legacy launch still selects legacy WGPU Pixel/WESL. The native WGPU path still uses the existing compute/readback-to-SDL-texture architecture; it does not require a new WGPU presentation surface.
+The normal legacy launch still selects legacy WGPU Pixel/WESL. The native WGPU path still uses the existing compute/readback-to-SDL-texture architecture; it does not require a new WGPU presentation surface. All four renderer resize paths now create the replacement SDL texture before mutating their active framebuffer, report allocation/adapter-limit failures, and retain the prior valid target. Zero-sized minimized-window events are ignored.
 
 The MSH teapot surfel path uses normals derived from mesh surface elements. The field demo uses its sampled normals. When normal-free legacy Pixel records are deliberately passed through a surfel renderer, they are adapted as front-facing (+Z) surfels; that compatibility conversion is not described as mesh-derived orientation.
 
@@ -63,7 +63,7 @@ If WGPU initialization is unsupported, the application prints both the failure r
 2. Release build of the interactive application.
 3. One small deterministic launch/render/resize/shutdown run for each of the four renderer modes.
 4. Two additional forced-fallback runs: legacy WGPU → legacy CPU Pixel and native WGPU surfels → CPU oriented surfels.
-5. Output checks for the requested resize, expected completed frame count, actual fallback mode, and clean shutdown.
+5. Output checks for the requested resize, expected completed frame count, actual fallback mode, clean shutdown, and absence of any rejected resize/allocation warning.
 6. By default, a failure if either GPU-selected mode falls back during its normal native-GPU run. `-AllowGpuFallback` is available only when explicitly validating operation on hardware without usable WGPU; the forced fallback runs still execute in either case.
 
 The smoke scene avoids repository mesh assets and the large default scene so each renderer can be tested independently. This automated suite does not replace interactive mouse/camera/light testing.
@@ -99,6 +99,7 @@ See `RENDERER_DECISION.md` for the mode comparison, teapot metrics, startup and 
 - [x] Implement deterministic matching CPU fallback paths for WGPU initialization and required-limit failures; add unit coverage for the fallback mapping.
 - [x] Add parser unit tests for all four modes, historical aliases, explicit selector precedence, and ambiguous input rejection.
 - [x] Add deterministic forced-fallback smoke mode and runner checks for both GPU-to-CPU mappings.
+- [x] Make all four renderer resize paths retain the last valid target if SDL texture creation or adapter validation rejects a resize.
 - [x] Document the mode comparison, hardware evidence, limitations, fallback behavior, and explicit no-go default decision.
 - [x] Retain legacy renderers as selectable modes and CPU fallbacks.
 - [ ] Run `scripts/qualify-phase10.ps1` successfully on the GTX 650 target.
