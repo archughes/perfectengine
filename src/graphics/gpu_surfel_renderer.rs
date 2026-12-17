@@ -102,7 +102,6 @@ fn cross(left: SurfelVec3, right: SurfelVec3) -> Option<SurfelVec3> {
     .normalized()
 }
 
-#[derive(Clone, Copy)]
 struct SurfelPipelines {
     clear: wgpu::ComputePipeline,
     transform: wgpu::ComputePipeline,
