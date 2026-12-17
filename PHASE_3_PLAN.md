@@ -472,3 +472,14 @@ For positive scale and positive z_offset, accepted WGPU points satisfy camera_z 
 For an object whose local coordinates map to world coordinates with scale s, the supplied maximum projection scale must include that transform (multiply the camera's pixel/world scale by the largest relevant world-units-per-local-unit factor). Rotation preserves this scale; non-uniform object scale requires a conservative maximum-axis factor. The screen-space helper itself only accepts the final pixels-per-world-unit bound.
 
 This is a configuration primitive only. No ViewState integration, automatic LOD selection, projected curvature estimator, or GPU surfel path has been added. The two new tests and all-target build need a fresh local validation.
+
+
+### 12.16 User-reported screen-space helper validation
+
+The user reports all latest local checks and tests passed after adding `SamplerConfig::for_screen_error`. Expected/latest counts are:
+- `cargo test --bin perfectengine`: 34 passed.
+- `cargo test --bin perfectengine-benchmark`: 24 passed.
+- `cargo test --bin geometry-benchmark`: 25 passed.
+
+The new screen-space conversion and invalid-input tests are therefore included in the passing engine and geometry-benchmark suites. The latest message did not include a fresh `cargo check --all-targets` transcript; retain that distinction.
+
