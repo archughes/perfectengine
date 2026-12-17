@@ -61,8 +61,13 @@ async fn create_renderer<'a>(
                 Ok(renderer) => Box::new(renderer),
                 Err((canvas, error)) => {
                     println!("RENDERER FALLBACK: {error}");
-                    println!("RENDERER FALLBACK: using legacy CPU Pixel renderer.");
-                    Box::new(CpuRenderer::new(canvas, texture_creator))
+                    match mode.cpu_fallback() {
+                        RendererMode::LegacyCpu => {
+                            println!("RENDERER FALLBACK: using legacy CPU Pixel renderer.");
+                            Box::new(CpuRenderer::new(canvas, texture_creator))
+                        }
+                        _ => unreachable!("legacy WGPU mode must fall back to legacy CPU"),
+                    }
                 }
             }
         }
@@ -77,13 +82,18 @@ async fn create_renderer<'a>(
                 Ok(renderer) => Box::new(renderer),
                 Err((canvas, error)) => {
                     println!("RENDERER FALLBACK: {error}");
-                    println!("RENDERER FALLBACK: using CPU oriented-surfel reference renderer.");
-                    Box::new(cpu_surfel_renderer(
-                        canvas,
-                        texture_creator,
-                        initial_surfels,
-                        legacy_teapot_lighting,
-                    ))
+                    match mode.cpu_fallback() {
+                        RendererMode::OrientedSurfelCpu => {
+                            println!("RENDERER FALLBACK: using CPU oriented-surfel reference renderer.");
+                            Box::new(cpu_surfel_renderer(
+                                canvas,
+                                texture_creator,
+                                initial_surfels,
+                                legacy_teapot_lighting,
+                            ))
+                        }
+                        _ => unreachable!("native surfel WGPU mode must fall back to CPU surfels"),
+                    }
                 }
             }
         }
