@@ -5,12 +5,8 @@
 mod types;
 
 #[allow(dead_code)]
-mod graphics {
-    #[path = "../graphics/operations.rs"]
-    pub mod operations;
-    #[path = "../graphics/cpu_renderer.rs"]
-    pub mod cpu_renderer;
-}
+#[path = "geometry_benchmark_graphics.rs"]
+mod graphics;
 
 #[allow(dead_code)]
 #[path = "../geometry/mod.rs"]
@@ -507,7 +503,7 @@ fn result_json(
     format!(
         concat!(
             "{{\n",
-            "  \"schema_version\": 2,\n",
+            "  \"schema_version\": 3,\n",
             "  \"benchmark\": \"adaptive_surfel_generation\",\n",
             "  \"shape\": \"{}\",\n",
             "  \"target_error\": {:.6},\n",
