@@ -1,7 +1,6 @@
 #![allow(dead_code)]
 use std::env;
 use async_std::fs;
-use image::GenericImageView;
 use crate::types::{pixel::Pixel, view_state::ViewState};
 use crate::graphics::operations::Operations;
 
