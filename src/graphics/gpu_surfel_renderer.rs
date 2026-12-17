@@ -166,6 +166,50 @@ struct SurfelBatch {
     surfel_count: usize,
 }
 
+const GPU_PROFILE_QUERY_COUNT: u32 = 10;
+
+struct GpuTimestampProfiler {
+    query_set: wgpu::QuerySet,
+    resolve_buffer: Buffer,
+    staging_buffer: Buffer,
+    timestamp_period_ns: f32,
+}
+
+#[derive(Clone, Copy, Debug, Default)]
+pub struct GpuStageTimings {
+    pub clear_ms: f64,
+    pub transform_ms: f64,
+    pub depth_ms: f64,
+    pub owner_ms: f64,
+    pub shade_ms: f64,
+}
+
+impl GpuTimestampProfiler {
+    fn new(device: &wgpu::Device, queue: &wgpu::Queue) -> Self {
+        let byte_count = GPU_PROFILE_QUERY_COUNT as u64 * size_of::<u64>() as u64;
+        Self {
+            query_set: device.create_query_set(&wgpu::QuerySetDescriptor {
+                label: Some("Native Surfel Stage Timestamps"),
+                count: GPU_PROFILE_QUERY_COUNT,
+                ty: wgpu::QueryType::Timestamp,
+            }),
+            resolve_buffer: device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some("Native Surfel Timestamp Resolve"),
+                size: byte_count,
+                usage: wgpu::BufferUsages::QUERY_RESOLVE | wgpu::BufferUsages::COPY_SRC,
+                mapped_at_creation: false,
+            }),
+            staging_buffer: device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some("Native Surfel Timestamp Readback"),
+                size: byte_count,
+                usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
+                mapped_at_creation: false,
+            }),
+            timestamp_period_ns: queue.get_timestamp_period(),
+        }
+    }
+}
+
 pub struct GpuSurfelFrameRenderer {
     device: wgpu::Device,
     queue: wgpu::Queue,
@@ -181,6 +225,8 @@ pub struct GpuSurfelFrameRenderer {
     canvas_height: u32,
     diagnostics: RendererDiagnostics,
     frame_bytes: Vec<u8>,
+    timestamp_profiler: Option<GpuTimestampProfiler>,
+    last_stage_timings: Option<GpuStageTimings>,
 }
 
 impl GpuSurfelFrameRenderer {
@@ -188,6 +234,23 @@ impl GpuSurfelFrameRenderer {
         surfels: &[RenderSurfel],
         canvas_width: u32,
         canvas_height: u32,
+    ) -> Self {
+        Self::new_with_profiling(surfels, canvas_width, canvas_height, false).await
+    }
+
+    pub async fn new_profiled(
+        surfels: &[RenderSurfel],
+        canvas_width: u32,
+        canvas_height: u32,
+    ) -> Self {
+        Self::new_with_profiling(surfels, canvas_width, canvas_height, true).await
+    }
+
+    async fn new_with_profiling(
+        surfels: &[RenderSurfel],
+        canvas_width: u32,
+        canvas_height: u32,
+        enable_timestamp_profiling: bool,
     ) -> Self {
         assert!(canvas_width > 0 && canvas_height > 0, "surfel render dimensions must be non-zero");
 
@@ -206,7 +269,14 @@ impl GpuSurfelFrameRenderer {
 
         let adapter_info = adapter.get_info();
         let timestamp_queries = adapter.features().contains(wgpu::Features::TIMESTAMP_QUERY);
-        let (device, queue) = request_device(&adapter).await;
+        let (device, queue) = request_device(&adapter, enable_timestamp_profiling).await;
+        let timestamp_profiler = if enable_timestamp_profiling
+            && device.features().contains(wgpu::Features::TIMESTAMP_QUERY)
+        {
+            Some(GpuTimestampProfiler::new(&device, &queue))
+        } else {
+            None
+        };
         let limits = device.limits();
 
         assert!(
@@ -299,6 +369,8 @@ impl GpuSurfelFrameRenderer {
             frame_bytes: Vec::with_capacity(
                 canvas_width as usize * canvas_height as usize * size_of::<u32>(),
             ),
+            timestamp_profiler,
+            last_stage_timings: None,
         };
         renderer.set_surfels(surfels);
         renderer
@@ -310,6 +382,10 @@ impl GpuSurfelFrameRenderer {
 
     pub fn batch_count(&self) -> usize {
         self.batches.len()
+    }
+
+    pub fn stage_timings(&self) -> Option<GpuStageTimings> {
+        self.last_stage_timings
     }
 
     pub fn diagnostics(&self) -> RendererDiagnostics {
@@ -361,11 +437,22 @@ impl GpuSurfelFrameRenderer {
         let mut encoder = self.device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
             label: Some("Native Surfel Frame Encoder"),
         });
+        let profiler = self.timestamp_profiler.as_ref();
+        let timestamp_writes = |beginning, end| {
+            profiler.map(|profiler| wgpu::ComputePassTimestampWrites {
+                query_set: &profiler.query_set,
+                beginning_of_pass_write_index: Some(beginning),
+                end_of_pass_write_index: Some(end),
+            })
+        };
 
+        // One pass per stage batches all surfel dispatches together. The prior
+        // implementation opened a separate compute pass for every batch,
+        // multiplying pass boundaries and command encoding work at high loads.
         {
             let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
                 label: Some("Clear Surfel Frame"),
-                timestamp_writes: None,
+                timestamp_writes: timestamp_writes(0, 1),
             });
             pass.set_pipeline(&self.pipelines.clear);
             pass.set_bind_group(0, &self.clear_bind_group, &[]);
@@ -376,51 +463,72 @@ impl GpuSurfelFrameRenderer {
             );
         }
 
-        // Transform every batch before coverage begins. The geometry buffers are
-        // immutable after upload; only per-frame transforms and view uniforms change.
-        for batch in &self.batches {
+        {
             let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
                 label: Some("Transform Native Surfels"),
-                timestamp_writes: None,
+                timestamp_writes: timestamp_writes(2, 3),
             });
             pass.set_pipeline(&self.pipelines.transform);
-            pass.set_bind_group(0, &batch.transform_bind_group, &[]);
-            pass.dispatch_workgroups(workgroups_for(batch.surfel_count), 1, 1);
+            for batch in &self.batches {
+                pass.set_bind_group(0, &batch.transform_bind_group, &[]);
+                pass.dispatch_workgroups(workgroups_for(batch.surfel_count), 1, 1);
+            }
         }
 
         // Atomic max selects nearest depth independently of workgroup scheduling.
-        for batch in &self.batches {
+        {
             let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
                 label: Some("Rasterize Native Surfel Depth"),
-                timestamp_writes: None,
+                timestamp_writes: timestamp_writes(4, 5),
             });
             pass.set_pipeline(&self.pipelines.depth);
-            pass.set_bind_group(0, &batch.depth_bind_group, &[]);
-            pass.dispatch_workgroups(workgroups_for(batch.surfel_count), 1, 1);
+            for batch in &self.batches {
+                pass.set_bind_group(0, &batch.depth_bind_group, &[]);
+                pass.dispatch_workgroups(workgroups_for(batch.surfel_count), 1, 1);
+            }
         }
 
         // Resolve equal-depth ties to the lowest stable global surfel index.
-        // This pass is deliberately separate from depth accumulation.
-        for batch in &self.batches {
+        {
             let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
                 label: Some("Resolve Native Surfel Ownership"),
-                timestamp_writes: None,
+                timestamp_writes: timestamp_writes(6, 7),
             });
             pass.set_pipeline(&self.pipelines.owner);
-            pass.set_bind_group(0, &batch.owner_bind_group, &[]);
-            pass.dispatch_workgroups(workgroups_for(batch.surfel_count), 1, 1);
+            for batch in &self.batches {
+                pass.set_bind_group(0, &batch.owner_bind_group, &[]);
+                pass.dispatch_workgroups(workgroups_for(batch.surfel_count), 1, 1);
+            }
         }
 
         // Each pixel has exactly one winning global surfel index, so these
         // resolve writes are disjoint and do not require color atomics.
-        for batch in &self.batches {
+        {
             let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
                 label: Some("Shade Native Surfel Pixels"),
-                timestamp_writes: None,
+                timestamp_writes: timestamp_writes(8, 9),
             });
             pass.set_pipeline(&self.pipelines.resolve);
-            pass.set_bind_group(0, &batch.resolve_bind_group, &[]);
-            pass.dispatch_workgroups(workgroups_for(batch.surfel_count), 1, 1);
+            for batch in &self.batches {
+                pass.set_bind_group(0, &batch.resolve_bind_group, &[]);
+                pass.dispatch_workgroups(workgroups_for(batch.surfel_count), 1, 1);
+            }
+        }
+
+        if let Some(profiler) = profiler {
+            encoder.resolve_query_set(
+                &profiler.query_set,
+                0..GPU_PROFILE_QUERY_COUNT,
+                &profiler.resolve_buffer,
+                0,
+            );
+            encoder.copy_buffer_to_buffer(
+                &profiler.resolve_buffer,
+                0,
+                &profiler.staging_buffer,
+                0,
+                GPU_PROFILE_QUERY_COUNT as u64 * size_of::<u64>() as u64,
+            );
         }
 
         let byte_count =
@@ -439,6 +547,18 @@ impl GpuSurfelFrameRenderer {
         slice.map_async(wgpu::MapMode::Read, move |result| {
             let _ = sender.send(result);
         });
+
+        let timestamp_receiver = if let Some(profiler) = profiler {
+            let timestamp_slice = profiler.staging_buffer.slice(..);
+            let (timestamp_sender, timestamp_receiver) = flume::bounded(1);
+            timestamp_slice.map_async(wgpu::MapMode::Read, move |result| {
+                let _ = timestamp_sender.send(result);
+            });
+            Some(timestamp_receiver)
+        } else {
+            None
+        };
+
         let _ = self.device.poll(wgpu::PollType::wait());
         match task::block_on(receiver.recv_async()) {
             Ok(Ok(())) => {
@@ -450,6 +570,37 @@ impl GpuSurfelFrameRenderer {
             }
             Ok(Err(error)) => panic!("Native surfel GPU readback failed: {error}"),
             Err(error) => panic!("Native surfel GPU readback callback failed: {error}"),
+        }
+
+        self.last_stage_timings = None;
+        if let (Some(profiler), Some(timestamp_receiver)) = (profiler, timestamp_receiver) {
+            match task::block_on(timestamp_receiver.recv_async()) {
+                Ok(Ok(())) => {
+                    let mapped = profiler.staging_buffer.slice(..).get_mapped_range();
+                    let mut values = [0u64; GPU_PROFILE_QUERY_COUNT as usize];
+                    for (index, value) in values.iter_mut().enumerate() {
+                        let start = index * size_of::<u64>();
+                        let mut bytes = [0u8; size_of::<u64>()];
+                        bytes.copy_from_slice(&mapped[start..start + size_of::<u64>()]);
+                        *value = u64::from_le_bytes(bytes);
+                    }
+                    let elapsed_ms = |start: usize| {
+                        values[start + 1].wrapping_sub(values[start]) as f64
+                            * profiler.timestamp_period_ns as f64 / 1_000_000.0
+                    };
+                    self.last_stage_timings = Some(GpuStageTimings {
+                        clear_ms: elapsed_ms(0),
+                        transform_ms: elapsed_ms(2),
+                        depth_ms: elapsed_ms(4),
+                        owner_ms: elapsed_ms(6),
+                        shade_ms: elapsed_ms(8),
+                    });
+                    drop(mapped);
+                    profiler.staging_buffer.unmap();
+                }
+                Ok(Err(error)) => panic!("Native surfel timestamp readback failed: {error}"),
+                Err(error) => panic!("Native surfel timestamp callback failed: {error}"),
+            }
         }
         &self.frame_bytes
     }
@@ -915,14 +1066,24 @@ fn framebuffer_fits_limits(
     bytes <= max_storage_buffer_binding_size as u64 && bytes <= max_buffer_size
 }
 
-async fn request_device(adapter: &wgpu::Adapter) -> (wgpu::Device, wgpu::Queue) {
-    // Request only capabilities the selected adapter actually advertises.
-    // Individual buffer, texture, and dispatch sizes are still checked below.
+async fn request_device(
+    adapter: &wgpu::Adapter,
+    enable_timestamp_profiling: bool,
+) -> (wgpu::Device, wgpu::Queue) {
+    // Timestamp queries are enabled only for explicitly profiled benchmark runs.
+    // The application path keeps the production device feature set minimal.
     let required_limits = adapter.limits();
+    let required_features = if enable_timestamp_profiling
+        && adapter.features().contains(wgpu::Features::TIMESTAMP_QUERY)
+    {
+        wgpu::Features::TIMESTAMP_QUERY
+    } else {
+        wgpu::Features::default()
+    };
     adapter
         .request_device(&wgpu::DeviceDescriptor {
             label: Some("Native Oriented-Surfel Device"),
-            required_features: wgpu::Features::default(),
+            required_features,
             required_limits, 
             memory_hints: wgpu::MemoryHints::Performance,
             trace: wgpu::Trace::Off,
