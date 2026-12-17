@@ -87,8 +87,8 @@ async fn main() {
         panic!("Choose either the original 'teapot' render or 'teapot-surfel'.");
     }
 
-    // Field and mesh surfel scenes default to the direct oriented-surfel
-    // reference renderer. The legacy teapot command remains on Pixel/WESL.
+    // The CPU reference scenes default to CPU; gpu-surfel-demo is explicitly
+    // native WGPU, while the default app remains on the legacy Pixel/WESL path.
     if (surfel_demo || teapot_surfel_mode) && !backend_explicit {
         gpu_enabled = false;
     }
