@@ -119,13 +119,6 @@ fn reference_surface_points(
     );
 
     let high_distance = bounds_extent * 3.0_f32.sqrt();
-    let high_value = field.sample(Vec3::new(high_distance, 0.0, 0.0))
-        .expect("reference extent query failed").value;
-    assert!(
-        high_value > 0.0,
-        "reference extent does not enclose the fixture; increase --bounds-extent"
-    );
-
     let mut points = Vec::with_capacity(sample_count);
     for index in 0..sample_count {
         let fraction = (index as f32 + 0.5) / sample_count as f32;
@@ -136,6 +129,12 @@ fn reference_surface_points(
 
         let mut low = 0.0_f32;
         let mut high = high_distance;
+        let high_value = field.sample(direction * high)
+            .expect("reference extent query failed").value;
+        assert!(
+            high_value > 0.0,
+            "reference extent does not enclose the fixture in every direction; increase --bounds-extent"
+        );
         for _ in 0..32 {
             let middle = (low + high) * 0.5;
             let position = direction * middle;
@@ -415,7 +414,7 @@ mod tests {
         ];
         let metrics = coverage_metrics(&references, &surfels, 0.15);
         assert!((metrics.mean_distance - 0.1).abs() < 1.0e-6);
-        assert_eq!(metrics.maximum_distance_over_target_error, 2.0 / 3.0);
+        assert!((metrics.maximum_distance_over_target_error - (2.0 / 3.0)).abs() < 1.0e-6);
         assert_eq!(metrics.within_target_error_fraction, 1.0);
     }
 }
