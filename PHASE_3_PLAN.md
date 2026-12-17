@@ -270,7 +270,7 @@ cargo run --release --bin geometry-benchmark -- --shape capsule --target-error 0
 
 The byte counts describe the surfel vector and converted Pixel vector only; they do not include allocator metadata, field-program storage, or temporary octree/traversal allocations. These results measure CPU generation and conversion, not render throughput or visual quality. Compare target-error sweeps and inspect rendered output before drawing performance conclusions.
 
-**Validation status:** benchmark source is committed but has not yet been compiled or run locally.
+**Validation status:** the user subsequently ran the pre-coverage benchmark revision successfully for all three fixtures; see section 12.8 for those reported results. The new directed coverage calculation and its regression tests were added afterward and still require local validation.
 
 ### 12.7 Directed reference-surface coverage diagnostic
 
@@ -292,3 +292,18 @@ foreach ($error in $errors) {
 ```
 
 Compare generation time, surfel count/vector capacity, and directed coverage metrics across equal fixture/error targets. Keep the same reference sample count for all rows. Do not treat `within_target_error_fraction` as pass/fail until a coverage threshold is agreed from actual visual needs.
+
+
+### 12.8 User-reported pre-coverage benchmark results
+
+The user reports that all checks and tests passed on the pre-coverage benchmark revision. The release benchmark completed for each fixture with two warmup runs and ten measured runs at `target_error = 0.15`:
+
+| Shape | Mean generation ms | Median ms | p95 ms | Surfels | Surfel vector capacity | Max residual |
+|---|---:|---:|---:|---:|---:|---:|
+| Sphere | 88.81 | 88.00 | 103.39 | 5,958 | 256 KiB | 6e-8 |
+| Rounded box | 187.69 | 186.33 | 203.44 | 6,690 | 256 KiB | 6e-8 |
+| Capsule | 39.08 | 38.68 | 42.97 | 2,058 | 128 KiB | 9e-8 |
+
+The surfel record size is 32 bytes; the legacy Pixel record is 36 bytes. These allocation values are vector capacities only and exclude allocator metadata, field-program storage, and temporary traversal memory. This benchmark pass did not include the reference-surface coverage metrics introduced in section 12.7.
+
+The benchmark emitted dead-code warnings for geometry operations that this standalone binary does not directly call. A narrowly scoped allowance was added to the benchmark's imported geometry module. The coverage additions and this warning-scope adjustment are newer than the reported local run and remain pending a local compile/test rerun.
