@@ -136,3 +136,17 @@ On Windows PowerShell, inspect and optionally remove this repository's generated
 
 The script reports the size of `target/` and asks before deleting it. Use `.\scripts\clean.ps1 -Force` to skip the prompt. Cleaning removes compiled binaries, dependency build outputs, generated WESL artifacts, and incremental compiler caches for this repository. It does not delete source files, `Cargo.lock`, or the global Cargo download cache.
 
+
+
+## Renderer roadmap
+
+Phases 4 (Rapier/colliders) and 5 (procedural systems) are intentionally skipped. Phase 6 provides the opt-in CPU oriented-surfel reference path and teapot parity comparison; matching the teapot is a compatibility check, not proof that the new renderer is generally better.
+
+The follow-on work is divided into evidence-gated phases:
+
+- **Phase 7 — Renderer Qualification and Evidence:** deterministic image-quality tests, analytic references, and fair CPU/GPU baselines.
+- **Phase 8 — Native WGPU Oriented-Surfel Renderer:** a real GPU surfel pipeline using oriented surfel data directly, not the legacy Pixel adapter.
+- **Phase 9 — Quality and Performance Optimization:** profile-backed optimization with frozen Phase 7 quality thresholds and explicit p95 performance gates.
+- **Phase 10 — Application Adoption and Renderer Decision:** selectable application integration and a documented go/no-go decision on changing the default.
+
+See `PHASE_7_PLAN.md`, `PHASE_8_PLAN.md`, `PHASE_9_PLAN.md`, and `PHASE_10_PLAN.md`. The legacy renderer remains available until the new path passes its acceptance gates.
