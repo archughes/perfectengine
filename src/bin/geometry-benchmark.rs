@@ -28,7 +28,7 @@ use geometry::{
 };
 use graphics::cpu_renderer::render_cpu_frame;
 use graphics::surfel_renderer::{RenderSurfel, SurfelFrameRenderer, SurfelVec3};
-use graphics::gpu_surfel_renderer::GpuSurfelFrameRenderer;
+use graphics::gpu_surfel_renderer::{GpuStageTimings, GpuSurfelFrameRenderer};
 use types::{light::Light, pixel::Pixel, view_state::ViewState};
 use std::{
     env, fs,
@@ -1904,6 +1904,38 @@ fn run_teapot_parity(
 }
 
 
+fn gpu_stage_timing_json(samples: &[GpuStageTimings]) -> String {
+    if samples.is_empty() {
+        return "null".to_string();
+    }
+
+    let stats_json = |select: fn(&GpuStageTimings) -> f64| {
+        let values: Vec<f64> = samples.iter().map(select).collect();
+        let stats = summarize_timings(&values);
+        format!(
+            r#"{{"mean":{:.6},"median":{:.6},"p95":{:.6},"max":{:.6}}}"#,
+            stats.mean_ms, stats.median_ms, stats.p95_ms, stats.max_ms
+        )
+    };
+
+    format!(
+        concat!(
+            "{{",
+            "\"clear\":{},",
+            "\"transform\":{},",
+            "\"depth\":{},",
+            "\"owner\":{},",
+            "\"shade\":{}",
+            "}}"
+        ),
+        stats_json(|timing| timing.clear_ms),
+        stats_json(|timing| timing.transform_ms),
+        stats_json(|timing| timing.depth_ms),
+        stats_json(|timing| timing.owner_ms),
+        stats_json(|timing| timing.shade_ms),
+    )
+}
+
 fn run_gpu_surfel_comparison(
     shape: &str,
     commit_sha: &str,
@@ -1920,7 +1952,7 @@ fn run_gpu_surfel_comparison(
     let surfels = sampled_render_surfels(result);
     let mut cpu = SurfelFrameRenderer::new(&surfels, width, height, true);
     let mut gpu = async_std::task::block_on(
-        GpuSurfelFrameRenderer::new(&surfels, width, height),
+        GpuSurfelFrameRenderer::new_profiled(&surfels, width, height),
     );
     assert_eq!(cpu.surfel_count(), gpu.surfel_count(), "CPU/GPU prepared surfel counts differ");
     let adapter = gpu.diagnostics();
@@ -1956,6 +1988,7 @@ fn run_gpu_surfel_comparison(
 
         let mut cpu_timings = Vec::with_capacity(measured);
         let mut gpu_timings = Vec::with_capacity(measured);
+        let mut gpu_stage_samples = Vec::with_capacity(measured);
         let mut cpu_frame = Vec::new();
         let mut gpu_frame = Vec::new();
 
@@ -1968,10 +2001,16 @@ fn run_gpu_surfel_comparison(
                 let started = Instant::now();
                 gpu_frame = gpu.render(&view, &light).to_vec();
                 gpu_timings.push(started.elapsed().as_secs_f64() * 1000.0);
+                if let Some(stages) = gpu.stage_timings() {
+                    gpu_stage_samples.push(stages);
+                }
             } else {
                 let started = Instant::now();
                 gpu_frame = gpu.render(&view, &light).to_vec();
                 gpu_timings.push(started.elapsed().as_secs_f64() * 1000.0);
+                if let Some(stages) = gpu.stage_timings() {
+                    gpu_stage_samples.push(stages);
+                }
 
                 let started = Instant::now();
                 cpu_frame = cpu.render(&view, &light).to_vec();
@@ -2012,6 +2051,7 @@ fn run_gpu_surfel_comparison(
                 "\"view\":{},",
                 "\"cpu_frame_ms\":{{\"mean\":{:.6},\"median\":{:.6},\"p95\":{:.6},\"max\":{:.6}}},",
                 "\"gpu_frame_ms_including_readback\":{{\"mean\":{:.6},\"median\":{:.6},\"p95\":{:.6},\"max\":{:.6}}},",
+                "\"gpu_compute_stage_ms\":{},",
                 "\"mask_iou\":{:.8},",
                 "\"cpu_reference_recall\":{:.8},",
                 "\"gpu_precision\":{:.8},",
@@ -2032,6 +2072,7 @@ fn run_gpu_surfel_comparison(
             gpu_stats.median_ms,
             gpu_stats.p95_ms,
             gpu_stats.max_ms,
+            gpu_stage_timing_json(&gpu_stage_samples),
             difference.mask_iou,
             difference.reference_recall,
             difference.candidate_precision,
@@ -2062,7 +2103,7 @@ fn run_gpu_surfel_comparison(
             "\"max_buffer_size\":{},\"max_compute_workgroups_per_dimension\":{},",
             "\"max_compute_workgroup_size_x\":{},\"max_compute_invocations_per_workgroup\":{},",
             "\"enabled_features\":{},\"timestamp_queries_supported\":{}}},",
-            "\"gpu_timing_note\":\"GPU frame time includes compute submission and blocking readback; it is not a GPU execution timestamp. CPU frame time excludes SDL presentation.\",",
+            "\"gpu_timing_note\":\"GPU frame time includes compute submission and blocking readback. GPU stage values are hardware timestamp-query durations when supported. CPU frame time excludes SDL presentation.\",",
             "\"view_results\":[{}]",
             "}}"
         ),
