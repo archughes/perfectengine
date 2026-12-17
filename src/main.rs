@@ -3,6 +3,7 @@ mod types;
 mod graphics;
 mod events;
 mod helpers;
+mod renderer_mode;
 
 use std::time::{Duration, Instant};
 use async_std::print;
@@ -13,8 +14,13 @@ use graphics::gpu_renderer::GpuRenderer;
 use graphics::surfel_renderer::{RenderSurfel, SurfelRenderer, SurfelVec3};
 use graphics::gpu_surfel_renderer::GpuSurfelRenderer;
 use regex::Regex;
+use renderer_mode::{parse_renderer_mode, RendererMode};
 use types::renderer::Renderer;
 use std::env;
+use sdl2::{
+    render::{Canvas, TextureCreator},
+    video::{Window, WindowContext},
+};
 
 use types::{view_state::ViewState, light::Light, event_callback::EventCallback};
 use events::event_handler::EventHandler;
@@ -25,38 +31,109 @@ const SCALE: f32 = 1000.0;
 const FPS: u32 = 23;
 const FRAME_DURATION: Duration = Duration::from_millis(1000 / FPS as u64);
 
+fn cpu_surfel_renderer<'a>(
+    canvas: Canvas<Window>,
+    texture_creator: &'a TextureCreator<WindowContext>,
+    surfels: &[RenderSurfel],
+    legacy_teapot_lighting: bool,
+) -> SurfelRenderer<'a> {
+    if legacy_teapot_lighting {
+        SurfelRenderer::new_legacy_lighting(canvas, texture_creator, surfels.to_vec())
+    } else {
+        SurfelRenderer::new(canvas, texture_creator, surfels.to_vec())
+    }
+}
+
+/// Builds the selected renderer. An unavailable WGPU adapter or unsupported
+/// device limits return the original SDL canvas and deterministically select
+/// the matching CPU implementation; the scene data is unchanged.
+async fn create_renderer<'a>(
+    mode: RendererMode,
+    canvas: Canvas<Window>,
+    texture_creator: &'a TextureCreator<WindowContext>,
+    initial_surfels: &[RenderSurfel],
+    legacy_teapot_lighting: bool,
+) -> Box<dyn Renderer<'a>> {
+    match mode {
+        RendererMode::LegacyCpu => Box::new(CpuRenderer::new(canvas, texture_creator)),
+        RendererMode::LegacyGpu => {
+            match GpuRenderer::try_new(canvas, texture_creator).await {
+                Ok(renderer) => Box::new(renderer),
+                Err((canvas, error)) => {
+                    println!("RENDERER FALLBACK: {error}");
+                    println!("RENDERER FALLBACK: using legacy CPU Pixel renderer.");
+                    Box::new(CpuRenderer::new(canvas, texture_creator))
+                }
+            }
+        }
+        RendererMode::OrientedSurfelCpu => Box::new(cpu_surfel_renderer(
+            canvas,
+            texture_creator,
+            initial_surfels,
+            legacy_teapot_lighting,
+        )),
+        RendererMode::OrientedSurfelGpu => {
+            match GpuSurfelRenderer::try_new(canvas, texture_creator, initial_surfels).await {
+                Ok(renderer) => Box::new(renderer),
+                Err((canvas, error)) => {
+                    println!("RENDERER FALLBACK: {error}");
+                    println!("RENDERER FALLBACK: using CPU oriented-surfel reference renderer.");
+                    Box::new(cpu_surfel_renderer(
+                        canvas,
+                        texture_creator,
+                        initial_surfels,
+                        legacy_teapot_lighting,
+                    ))
+                }
+            }
+        }
+    }
+}
+
+fn field_scene_surfels(scene: &geometry::demo::SurfelDemoScene) -> Vec<RenderSurfel> {
+    scene.samples.surfels.iter().map(|surfel| RenderSurfel {
+        position: SurfelVec3::new(surfel.position.x, surfel.position.y, surfel.position.z),
+        normal: SurfelVec3::new(surfel.normal.x, surfel.normal.y, surfel.normal.z),
+        radius: surfel.radius,
+        color: material_color(surfel.material_id),
+    }).collect()
+}
+
 #[async_std::main]
 async fn main() {
-    let mut gpu_enabled = true;
-    let mut backend_explicit = false;
     let mut framerate_log = false;
     let mut gpu_info = false;
     let mut fullscreen = false;
-    let mut surfel_demo = false;
-    let mut gpu_surfel_demo = false;
+    let mut field_demo = false;
     let mut teapot_only = false;
-    let mut teapot_surfel_mode = false;
+    let mut teapot_surfel_alias = false;
+    let mut plain_teapot_alias = false;
     let mut width: Option<u32> = None;
     let mut height: Option<u32> = None;
 
-    let width_regex = Regex::new(r"^w=(\d+)$").unwrap();
-    let height_regex = Regex::new(r"^h=(\d+)$").unwrap();
+    let width_regex = Regex::new(r"^w=(\\d+)$").unwrap();
+    let height_regex = Regex::new(r"^h=(\\d+)$").unwrap();
 
     let args: Vec<String> = env::args().collect();
+    let renderer_mode = parse_renderer_mode(&args[1..]).unwrap_or_else(|error| {
+        eprintln!("{error}");
+        eprintln!("Use renderer=legacy-gpu|legacy-cpu|surfel-cpu|surfel-gpu.");
+        std::process::exit(2);
+    });
+
     for arg in args.iter().skip(1) {
         match arg.as_str() {
-            "gpu" => {
-                gpu_enabled = true;
-                backend_explicit = true;
+            "gpu" | "cpu" => {}
+            "surfel-demo" | "gpu-surfel-demo" => field_demo = true,
+            "teapot" => {
+                teapot_only = true;
+                plain_teapot_alias = true;
             }
-            "cpu" => {
-                gpu_enabled = false;
-                backend_explicit = true;
+            "teapot-surfel" => {
+                teapot_only = true;
+                teapot_surfel_alias = true;
             }
-            "surfel-demo" => surfel_demo = true,
-            "gpu-surfel-demo" => gpu_surfel_demo = true,
-            "teapot" => teapot_only = true,
-            "teapot-surfel" => teapot_surfel_mode = true,
+            _ if arg.starts_with("renderer=") => {}
             "framerate" => framerate_log = true,
             "gpu-info" => gpu_info = true,
             "fullscreen" => fullscreen = true,
@@ -71,77 +148,49 @@ async fn main() {
                 }
             }
             _ => panic!(
-                "Invalid argument: {}. Use 'gpu', 'cpu', 'surfel-demo', 'gpu-surfel-demo', 'teapot', 'teapot-surfel', 'gpu-info', 'framerate', 'fullscreen', 'w={{}}', or 'h={{}}'.",
+                "Invalid argument: {}. Use renderer=legacy-gpu|legacy-cpu|surfel-cpu|surfel-gpu, gpu, cpu, surfel-demo, gpu-surfel-demo, teapot, teapot-surfel, gpu-info, framerate, fullscreen, w={{}}, or h={{}}.",
                 arg
             ),
         }
     }
 
-    if (surfel_demo || gpu_surfel_demo) && (teapot_only || teapot_surfel_mode) {
-        panic!("Choose only one scene: 'surfel-demo', 'gpu-surfel-demo', 'teapot', or 'teapot-surfel'.");
+    if field_demo && teapot_only {
+        panic!("Choose only one scene: 'surfel-demo' or 'teapot'/'teapot-surfel'.");
     }
-    if surfel_demo && gpu_surfel_demo {
-        panic!("Choose either the CPU reference 'surfel-demo' or native 'gpu-surfel-demo'.");
-    }
-    if teapot_only && teapot_surfel_mode {
-        panic!("Choose either the original 'teapot' render or 'teapot-surfel'.");
-    }
-
-    // The CPU reference scenes default to CPU; gpu-surfel-demo is explicitly
-    // native WGPU, while the default app remains on the legacy Pixel/WESL path.
-    if (surfel_demo || teapot_surfel_mode) && !backend_explicit {
-        gpu_enabled = false;
-    }
-    if teapot_surfel_mode && gpu_enabled {
-        panic!("'teapot-surfel' currently requires the direct CPU surfel renderer; omit 'gpu'.");
-    }
-    if gpu_surfel_demo && backend_explicit && !gpu_enabled {
-        panic!("'gpu-surfel-demo' requires WGPU; omit 'cpu'.");
+    if plain_teapot_alias && teapot_surfel_alias {
+        panic!("Choose either 'teapot' or 'teapot-surfel', not both.");
     }
 
     let sdl_context = sdl2::init().unwrap();
     let video_subsystem = sdl_context.video().unwrap();
     let display_mode = video_subsystem.desktop_display_mode(0).unwrap();
 
-    let width = if let Some(w) = width {
-        w
-    } else if fullscreen {
-        display_mode.w as u32
-    } else {
-        DEFAULT_WIDTH
-    };
-    let height = if let Some(h) = height {
-        h
-    } else if fullscreen {
-        display_mode.h as u32
-    } else {
-        DEFAULT_HEIGHT
-    };
+    let width = width.unwrap_or_else(|| {
+        if fullscreen { display_mode.w as u32 } else { DEFAULT_WIDTH }
+    });
+    let height = height.unwrap_or_else(|| {
+        if fullscreen { display_mode.h as u32 } else { DEFAULT_HEIGHT }
+    });
 
-    let window_title = if gpu_surfel_demo {
-        "Perfect Engine - Native WGPU Oriented Surfels"
-    } else if teapot_surfel_mode {
-        "Perfect Engine - Teapot Surfels"
+    let scene_label = if field_demo {
+        "Field Demo"
     } else if teapot_only {
-        "Perfect Engine - Original Teapot"
-    } else if surfel_demo && gpu_enabled {
-        "Perfect Engine - Surfel Pixel Adapter"
-    } else if surfel_demo {
-        "Perfect Engine - Oriented Surfels"
+        "Teapot"
     } else {
-        "Perfect Engine"
+        "Default Scene"
     };
+    let window_title = format!("Perfect Engine - {scene_label} - {}", renderer_mode.label());
 
     let window = if fullscreen {
         video_subsystem
-            .window(window_title, width, height)
+            .window(&window_title, width, height)
             .vulkan()
             .fullscreen()
             .build()
             .unwrap()
     } else {
         video_subsystem
-            .window(window_title, width, height)
+            .window(&window_title, width, height)
             .vulkan()
             .position_centered()
             .resizable()
@@ -153,16 +202,7 @@ async fn main() {
     let texture_creator = canvas.texture_creator();
     let mut sample_count = 0usize;
 
-    let mut renderer: Box<dyn Renderer<'_>> = if teapot_surfel_mode {
-        let (surfels, count) = helpers::model_helper::load_msh_file_as_surfels(2).await;
-        sample_count = count;
-        println!(
-            "TEAPOT SURFELS: {} oriented samples from the original MSH node set",
-            count
-        );
-        println!("GEOMETRY PATH: tea_pot.stp -> mesh_output.msh nodes/elements -> oriented surfels");
-        Box::new(SurfelRenderer::new_legacy_lighting(canvas, &texture_creator, surfels))
-    } else if surfel_demo || gpu_surfel_demo {
+    let mut renderer: Box<dyn Renderer<'_>> = if field_demo {
         let sampling_started = Instant::now();
         let scene = build_surfel_demo_scene()
             .unwrap_or_else(|error| panic!("Failed to build the implicit-field demo: {error}"));
@@ -184,49 +224,52 @@ async fn main() {
             scene.samples.surfels.iter().filter(|surfel| surfel.material_id == 4).count(),
         );
 
-        if gpu_surfel_demo {
-            println!("GEOMETRY PATH: field sampler -> native GPU oriented-surfel buffers -> WGPU transform/raster/resolve");
-            let surfels: Vec<RenderSurfel> = scene
-                .samples
-                .surfels
-                .iter()
-                .map(|surfel| RenderSurfel {
-                    position: SurfelVec3::new(surfel.position.x, surfel.position.y, surfel.position.z),
-                    normal: SurfelVec3::new(surfel.normal.x, surfel.normal.y, surfel.normal.z),
-                    radius: surfel.radius,
-                    color: material_color(surfel.material_id),
-                })
-                .collect();
+        if renderer_mode.uses_oriented_surfels() {
+            let surfels = field_scene_surfels(&scene);
             sample_count = surfels.len();
-            Box::new(GpuSurfelRenderer::new(canvas, &texture_creator, &surfels).await)
-        } else if gpu_enabled {
-            println!("GEOMETRY PATH: field sampler -> calibrated Pixel adapter -> existing WGPU renderer");
-            let mut gpu = GpuRenderer::new(canvas, &texture_creator).await;
+            println!("GEOMETRY PATH: adaptive field sampler -> oriented surfels");
+            create_renderer(renderer_mode, canvas, &texture_creator, &surfels, false).await
+        } else {
             let pixels = scene.to_legacy_pixels();
             sample_count = pixels.len();
-            gpu.load_pixels(pixels);
-            Box::new(gpu)
-        } else {
-            println!("GEOMETRY PATH: field sampler -> oriented surfel CPU renderer (uses surfel normals)");
-            let surfels = scene
-                .samples
-                .surfels
-                .iter()
-                .map(|surfel| RenderSurfel {
-                    position: SurfelVec3::new(surfel.position.x, surfel.position.y, surfel.position.z),
-                    normal: SurfelVec3::new(surfel.normal.x, surfel.normal.y, surfel.normal.z),
-                    radius: surfel.radius,
-                    color: material_color(surfel.material_id),
-                })
-                .collect();
-            sample_count = surfel_count;
-            Box::new(SurfelRenderer::new(canvas, &texture_creator, surfels))
+            println!("GEOMETRY PATH: adaptive field sampler -> legacy Pixel records");
+            let mut renderer = create_renderer(renderer_mode, canvas, &texture_creator, &[], false).await;
+            renderer.load_pixels(pixels);
+            renderer
         }
-    } else if gpu_enabled {
-        Box::new(GpuRenderer::new(canvas, &texture_creator).await)
+    } else if renderer_mode.uses_oriented_surfels() {
+        let (surfels, count) = helpers::model_helper::load_msh_file_as_surfels(2).await;
+        sample_count = count;
+        println!("GEOMETRY PATH: MSH surface nodes/elements -> oriented surfels");
+        create_renderer(
+            renderer_mode,
+            canvas,
+            &texture_creator,
+            &surfels,
+            teapot_surfel_alias,
+        ).await
     } else {
-        Box::new(CpuRenderer::new(canvas, &texture_creator))
+        create_renderer(renderer_mode, canvas, &texture_creator, &[], false).await
     };
+
+    println!("RENDERER MODE: {}", renderer_mode.label());
+
+    // The historical default scene retains its original geometry and ordering.
+    // The surfel modes use element-derived teapot normals and adapt the cube's
+    // normal-free Pixel samples as front-facing surfels through load_pixels().
+    if !field_demo {
+        if !teapot_only {
+            let (pixels, count) = helpers::test_helper::generate_cube_pixels(1, 1_000_000, 23.0);
+            sample_count += count;
+            renderer.load_pixels(pixels);
+        }
+
+        if !renderer_mode.uses_oriented_surfels() {
+            let (pixels, count) = helpers::model_helper::load_msh_file_with_texture(2).await;
+            sample_count += count;
+            renderer.load_pixels(pixels);
+        }
+    }
 
     if gpu_info {
         match renderer.diagnostics() {
@@ -256,26 +299,13 @@ async fn main() {
         }
     }
 
-    if !surfel_demo && !gpu_surfel_demo && !teapot_surfel_mode {
-        if !teapot_only {
-            let (pixels, count) = helpers::test_helper::generate_cube_pixels(1, 1_000_000, 23.0);
-            sample_count += count;
-            renderer.load_pixels(pixels);
-        }
-
-        // Opens the original .msh surface generated from tea_pot.stp.
-        let (pixels, count) = helpers::model_helper::load_msh_file_with_texture(2).await;
-        sample_count += count;
-        renderer.load_pixels(pixels);
-    }
-
     let event_pump = sdl_context.event_pump().unwrap();
     let mut event_handler = EventHandler::new(event_pump);
 
     let mut view_state = ViewState {
         angle_x: 0.0,
         angle_y: 0.0,
-        angle_z: if surfel_demo || gpu_surfel_demo { 0.35 } else { 25.0 },
+        angle_z: if field_demo { 0.35 } else { 25.0 },
         c_angle_x: 0.0,
         c_angle_y: 0.0,
         c_angle_z: 0.0,
@@ -298,8 +328,8 @@ async fn main() {
         intensity: 500.0,
     };
 
-    println!("\nFULLSCREEN:   {}\t\tWIDTH: {}\t\tHEIGHT: {}", fullscreen, width, height);
-    println!("FPS LIMIT: {:5}\t\tSAMPLE COUNT: {:10}", FPS, sample_count);
+    println!("\\nFULLSCREEN:   {}\\t\\tWIDTH: {}\\t\\tHEIGHT: {}", fullscreen, width, height);
+    println!("FPS LIMIT: {:5}\\t\\tSAMPLE COUNT: {:10}", FPS, sample_count);
     'running: loop {
         let process_start = Instant::now();
 
@@ -318,7 +348,7 @@ async fn main() {
         let process_duration = process_start.elapsed();
         if framerate_log {
             print!(
-                "\rFRAME TIME: {:4}ms\t\tFRAME RATE: {:4}",
+                "\\rFRAME TIME: {:4}ms\\t\\tFRAME RATE: {:4}",
                 process_duration.as_millis(),
                 1000 / process_duration.as_millis().max(1)
             )
