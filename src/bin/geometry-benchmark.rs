@@ -1,27 +1,33 @@
-// The standalone benchmark uses only a subset of this module's public API.
-// The engine binary and geometry unit tests exercise the remaining field operations.
+// Compile the engine's real CPU projection path into this standalone benchmark.
+// No SDL window is created and the WGPU renderer is not used.
+#[allow(dead_code)]
+#[path = "../types/mod.rs"]
+mod types;
+
+#[allow(dead_code)]
+mod graphics {
+    #[path = "../graphics/operations.rs"]
+    pub mod operations;
+    #[path = "../graphics/cpu_renderer.rs"]
+    pub mod cpu_renderer;
+}
+
 #[allow(dead_code)]
 #[path = "../geometry/mod.rs"]
 mod geometry;
 
-// The geometry module's legacy adapter targets the engine's Pixel record.
-// Keep this benchmark binary independent of SDL.
-mod types {
-    pub mod pixel {
-        #[derive(Clone, Copy, Debug)]
-        pub struct Pixel {
-            pub id: u32,
-            pub x: f32,
-            pub y: f32,
-            pub z: f32,
-            pub r: f32,
-            pub g: f32,
-            pub b: f32,
-            pub a: f32,
-            pub size_factor: f32,
-        }
-    }
-}
+use geometry::{
+    implicit::{FieldProgram, Vec3},
+    sampling::{Aabb, AdaptiveSurfelSampler, SamplerConfig, SamplingResult, Surfel},
+};
+use graphics::cpu_renderer::render_cpu_frame;
+use types::{light::Light, pixel::Pixel, view_state::ViewState};
+use std::{
+    env, fs,
+    mem::size_of,
+    path::PathBuf,
+    time::Instant,
+};
 
 use geometry::{
     implicit::{FieldProgram, Vec3},
@@ -197,6 +203,300 @@ fn coverage_metrics(
     }
 }
 
+
+#[derive(Clone, Copy, Debug)]
+struct TimingStats {
+    mean_ms: f64,
+    median_ms: f64,
+    p95_ms: f64,
+    max_ms: f64,
+}
+
+#[derive(Clone, Copy, Debug)]
+struct RenderDifference {
+    mean_absolute_byte_error: f64,
+    max_byte_error: u8,
+    different_bytes: usize,
+    reference_opaque_pixels: usize,
+    candidate_opaque_pixels: usize,
+    intersection_pixels: usize,
+    union_pixels: usize,
+    mask_iou: f64,
+    reference_recall: f64,
+    candidate_precision: f64,
+}
+
+fn summarize_timings(timings: &[f64]) -> TimingStats {
+    assert!(!timings.is_empty());
+    let mut sorted = timings.to_vec();
+    sorted.sort_by(|a, b| a.partial_cmp(b).unwrap());
+    TimingStats {
+        mean_ms: sorted.iter().sum::<f64>() / sorted.len() as f64,
+        median_ms: median(&sorted),
+        p95_ms: percentile_nearest_rank(&sorted, 95),
+        max_ms: *sorted.last().unwrap(),
+    }
+}
+
+fn reference_pixels(points: &[Vec3], pixels_per_world_unit: f32) -> Vec<Pixel> {
+    let reference_size = 0.99 / pixels_per_world_unit;
+    points
+        .iter()
+        .map(|point| Pixel {
+            id: 7,
+            x: point.x,
+            y: point.y,
+            z: point.z,
+            r: 1.0,
+            g: 1.0,
+            b: 1.0,
+            a: 1.0,
+            size_factor: reference_size,
+        })
+        .collect()
+}
+
+fn render_with_timings(
+    pixels: &[Pixel],
+    view: &ViewState,
+    light: &Light,
+    width: u32,
+    height: u32,
+    warmups: usize,
+    measured: usize,
+) -> (Vec<u8>, TimingStats) {
+    for _ in 0..warmups {
+        let _ = render_cpu_frame(pixels, view, light, width, height);
+    }
+
+    let mut timings = Vec::with_capacity(measured);
+    let mut frame = Vec::new();
+    for _ in 0..measured {
+        let started = Instant::now();
+        frame = render_cpu_frame(pixels, view, light, width, height);
+        timings.push(started.elapsed().as_secs_f64() * 1000.0);
+    }
+    (frame, summarize_timings(&timings))
+}
+
+fn compare_rendered_frames(reference: &[u8], candidate: &[u8]) -> Option<RenderDifference> {
+    if reference.is_empty() || reference.len() != candidate.len() || reference.len() % 4 != 0 {
+        return None;
+    }
+
+    let mut absolute_sum = 0u64;
+    let mut max_byte_error = 0u8;
+    let mut different_bytes = 0usize;
+    let mut reference_opaque_pixels = 0usize;
+    let mut candidate_opaque_pixels = 0usize;
+    let mut intersection_pixels = 0usize;
+    let mut union_pixels = 0usize;
+
+    for (reference_pixel, candidate_pixel) in
+        reference.chunks_exact(4).zip(candidate.chunks_exact(4))
+    {
+        let reference_opaque = reference_pixel[0] != 0;
+        let candidate_opaque = candidate_pixel[0] != 0;
+        reference_opaque_pixels += usize::from(reference_opaque);
+        candidate_opaque_pixels += usize::from(candidate_opaque);
+        intersection_pixels += usize::from(reference_opaque && candidate_opaque);
+        union_pixels += usize::from(reference_opaque || candidate_opaque);
+
+        for (&reference_byte, &candidate_byte) in
+            reference_pixel.iter().zip(candidate_pixel.iter())
+        {
+            let delta = reference_byte.abs_diff(candidate_byte);
+            absolute_sum += u64::from(delta);
+            max_byte_error = max_byte_error.max(delta);
+            different_bytes += usize::from(delta != 0);
+        }
+    }
+
+    let mask_iou = if union_pixels == 0 {
+        1.0
+    } else {
+        intersection_pixels as f64 / union_pixels as f64
+    };
+    let reference_recall = if reference_opaque_pixels == 0 {
+        1.0
+    } else {
+        intersection_pixels as f64 / reference_opaque_pixels as f64
+    };
+    let candidate_precision = if candidate_opaque_pixels == 0 {
+        1.0
+    } else {
+        intersection_pixels as f64 / candidate_opaque_pixels as f64
+    };
+
+    Some(RenderDifference {
+        mean_absolute_byte_error: absolute_sum as f64 / reference.len() as f64,
+        max_byte_error,
+        different_bytes,
+        reference_opaque_pixels,
+        candidate_opaque_pixels,
+        intersection_pixels,
+        union_pixels,
+        mask_iou,
+        reference_recall,
+        candidate_precision,
+    })
+}
+
+fn save_rgba_png(path: &PathBuf, width: u32, height: u32, bytes: &[u8]) {
+    let image = image::RgbaImage::from_raw(width, height, bytes.to_vec())
+        .expect("rendered frame dimensions do not match RGBA byte count");
+    image.save(path).expect("could not save render comparison image");
+}
+
+fn difference_visualization(reference: &[u8], candidate: &[u8]) -> Vec<u8> {
+    assert_eq!(reference.len(), candidate.len());
+    assert_eq!(reference.len() % 4, 0);
+
+    let mut output = Vec::with_capacity(reference.len());
+    for (reference_pixel, candidate_pixel) in
+        reference.chunks_exact(4).zip(candidate.chunks_exact(4))
+    {
+        let reference_opaque = reference_pixel[0] != 0;
+        let candidate_opaque = candidate_pixel[0] != 0;
+        let color = if reference_pixel == candidate_pixel {
+            [0, 0, 0, 255]
+        } else if reference_opaque && !candidate_opaque {
+            [255, 0, 0, 255]
+        } else if !reference_opaque && candidate_opaque {
+            [0, 0, 255, 255]
+        } else {
+            [255, 255, 0, 255]
+        };
+        output.extend_from_slice(&color);
+    }
+    output
+}
+
+fn json_string(value: &str) -> String {
+    let escaped = value
+        .replace('\\', "\\\\")
+        .replace('"', "\\\"")
+        .replace('\n', "\\n")
+        .replace('\r', "\\r")
+        .replace('\t', "\\t");
+    format!("\"{}\"", escaped)
+}
+
+fn run_render_comparison(
+    shape: &str,
+    field: &FieldProgram,
+    result: &SamplingResult,
+    bounds_extent: f32,
+    width: u32,
+    height: u32,
+    pixels_per_world_unit: f32,
+    reference_sample_count: usize,
+    warmups: usize,
+    measured: usize,
+    output_directory: &str,
+) -> String {
+    let reference_points =
+        reference_surface_points(field, bounds_extent, reference_sample_count);
+    let reference = reference_pixels(&reference_points, pixels_per_world_unit);
+    let candidate = result.to_pixels(1, |_| [1.0, 1.0, 1.0, 1.0]);
+
+    // This exactly matches the current CPU renderer's constant projection scale.
+    let camera_z = 20.0;
+    let view = ViewState {
+        angle_x: 0.0,
+        angle_y: 0.0,
+        angle_z: 0.0,
+        c_angle_x: 0.0,
+        c_angle_y: 0.0,
+        c_angle_z: 0.0,
+        l_angle_x: 0.0,
+        l_angle_y: 0.0,
+        l_angle_z: 0.0,
+        camera_x: 0.0,
+        camera_y: 0.0,
+        camera_z,
+        ref_x: 0.0,
+        ref_y: 0.0,
+        ref_z: 0.0,
+        z_offset: 1.0,
+        scale: pixels_per_world_unit * camera_z,
+    };
+    let light = Light {
+        x: 0.0,
+        y: 0.0,
+        z: camera_z,
+        intensity: 1000.0,
+    };
+
+    let (reference_frame, reference_timing) =
+        render_with_timings(&reference, &view, &light, width, height, warmups, measured);
+    let (candidate_frame, candidate_timing) =
+        render_with_timings(&candidate, &view, &light, width, height, warmups, measured);
+    let difference = compare_rendered_frames(&reference_frame, &candidate_frame)
+        .expect("rendered reference and candidate frames must have equal RGBA sizes");
+
+    let output = PathBuf::from(output_directory);
+    fs::create_dir_all(&output).expect("could not create render comparison directory");
+    let reference_path = output.join(format!("{shape}-reference.png"));
+    let candidate_path = output.join(format!("{shape}-surfel.png"));
+    let difference_path = output.join(format!("{shape}-difference.png"));
+    save_rgba_png(&reference_path, width, height, &reference_frame);
+    save_rgba_png(&candidate_path, width, height, &candidate_frame);
+    let diff_image = difference_visualization(&reference_frame, &candidate_frame);
+    save_rgba_png(&difference_path, width, height, &diff_image);
+
+    format!(
+        concat!(
+            "{{",
+            "\"width\":{},",
+            "\"height\":{},",
+            "\"pixels_per_world_unit\":{:.6},",
+            "\"reference_surface_samples\":{},",
+            "\"reference_render_ms\":{{\"mean\":{:.6},\"median\":{:.6},\"p95\":{:.6},\"max\":{:.6}}},",
+            "\"surfel_render_ms\":{{\"mean\":{:.6},\"median\":{:.6},\"p95\":{:.6},\"max\":{:.6}}},",
+            "\"reference_opaque_pixels\":{},",
+            "\"surfel_opaque_pixels\":{},",
+            "\"intersection_pixels\":{},",
+            "\"union_pixels\":{},",
+            "\"mask_iou\":{:.8},",
+            "\"reference_recall\":{:.8},",
+            "\"surfel_precision\":{:.8},",
+            "\"mean_absolute_byte_error\":{:.8},",
+            "\"max_byte_error\":{},",
+            "\"different_bytes\":{},",
+            "\"reference_png\":{},",
+            "\"surfel_png\":{},",
+            "\"difference_png\":{}",
+            "}}"
+        ),
+        width,
+        height,
+        pixels_per_world_unit,
+        reference_sample_count,
+        reference_timing.mean_ms,
+        reference_timing.median_ms,
+        reference_timing.p95_ms,
+        reference_timing.max_ms,
+        candidate_timing.mean_ms,
+        candidate_timing.median_ms,
+        candidate_timing.p95_ms,
+        candidate_timing.max_ms,
+        difference.reference_opaque_pixels,
+        difference.candidate_opaque_pixels,
+        difference.intersection_pixels,
+        difference.union_pixels,
+        difference.mask_iou,
+        difference.reference_recall,
+        difference.candidate_precision,
+        difference.mean_absolute_byte_error,
+        difference.max_byte_error,
+        difference.different_bytes,
+        json_string(&reference_path.to_string_lossy()),
+        json_string(&candidate_path.to_string_lossy()),
+        json_string(&difference_path.to_string_lossy()),
+    )
+}
+
 fn result_json(
     shape: &str,
     target_error: f32,
@@ -210,6 +510,7 @@ fn result_json(
     legacy_pixel_count: usize,
     legacy_pixel_bytes: usize,
     legacy_pixel_checksum: f64,
+    render_comparison: &str,
 ) -> String {
     let mut sorted = timings.to_vec();
     sorted.sort_by(|a, b| a.partial_cmp(b).unwrap());
@@ -239,7 +540,8 @@ fn result_json(
             "  \"reference_surface_samples\": {},\n",
             "  \"coverage_distance\": {{\"mean\": {:.8}, \"median\": {:.8}, \"p95\": {:.8}, \"max\": {:.8}}},\n",
             "  \"coverage_within_target_error_fraction\": {:.8},\n",
-            "  \"coverage_max_distance_over_target_error\": {:.8}\n",
+            "  \"coverage_max_distance_over_target_error\": {:.8},\n",
+            "  \"render_comparison\": {}\n",
             "}}\n"
         ),
         shape,
@@ -269,6 +571,7 @@ fn result_json(
         coverage.maximum_distance,
         coverage.within_target_error_fraction,
         coverage.maximum_distance_over_target_error,
+        render_comparison,
     )
 }
 
@@ -285,6 +588,19 @@ fn main() {
         DEFAULT_REFERENCE_SAMPLES,
     );
     let output = argument(&args, "--output", "");
+    let render_enabled = args.iter().any(|value| value == "--render-comparison");
+    let render_width = positive_usize(&args, "--render-width", 512) as u32;
+    let render_height = positive_usize(&args, "--render-height", 512) as u32;
+    let render_pixels_per_unit =
+        positive_f32(&args, "--render-pixels-per-world-unit", 64.0);
+    let render_reference_samples =
+        positive_usize(&args, "--render-reference-samples", 65_536);
+    let render_warmups = positive_usize(&args, "--render-warmup-frames", 1);
+    let render_measured = positive_usize(&args, "--render-measure-frames", 3);
+    let render_output =
+        argument(&args, "--render-output", "results/local/render-comparison");
+
+    assert!(render_width > 0 && render_height > 0, "render dimensions must be positive");
 
     let field = build_field(&shape);
     let sampler = AdaptiveSurfelSampler::new(SamplerConfig::for_error(target_error))
@@ -319,6 +635,23 @@ fn main() {
             + f64::from(pixel.b) + f64::from(pixel.a)
             + f64::from(pixel.size_factor)
     });
+    let render_comparison = if render_enabled {
+        run_render_comparison(
+            &shape,
+            &field,
+            &result,
+            extent,
+            render_width,
+            render_height,
+            render_pixels_per_unit,
+            render_reference_samples,
+            render_warmups,
+            render_measured,
+            &render_output,
+        )
+    } else {
+        "null".to_string()
+    };
     let json = result_json(
         &shape,
         target_error,
@@ -332,6 +665,7 @@ fn main() {
         legacy_pixels.len(),
         legacy_pixel_allocation_bytes,
         legacy_pixel_checksum,
+        &render_comparison,
     );
 
     if !output.is_empty() {
@@ -354,6 +688,55 @@ mod tests {
         implicit::{FieldProgram, Vec3},
         sampling::{AdaptiveSurfelSampler, SamplerConfig, Surfel},
     };
+
+    #[test]
+    fn rendered_frame_comparison_reports_mask_overlap_and_byte_error() {
+        let reference = [
+            255, 10, 10, 10,
+            255, 20, 20, 20,
+            0, 0, 0, 0,
+        ];
+        let candidate = [
+            255, 10, 10, 10,
+            0, 0, 0, 0,
+            255, 30, 30, 30,
+        ];
+        let metrics = super::compare_rendered_frames(&reference, &candidate).unwrap();
+        assert_eq!(metrics.reference_opaque_pixels, 2);
+        assert_eq!(metrics.candidate_opaque_pixels, 2);
+        assert_eq!(metrics.intersection_pixels, 1);
+        assert_eq!(metrics.union_pixels, 3);
+        assert!((metrics.mask_iou - (1.0 / 3.0)).abs() < 1.0e-8);
+        assert_eq!(metrics.reference_recall, 0.5);
+        assert_eq!(metrics.candidate_precision, 0.5);
+        assert_eq!(metrics.different_bytes, 8);
+    }
+
+    #[test]
+    fn reference_pixel_size_maps_to_one_projected_pixel() {
+        let pixels = super::reference_pixels(&[Vec3::ZERO], 64.0);
+        assert_eq!(pixels.len(), 1);
+        assert_eq!((64.0 * pixels[0].size_factor).ceil() as i32, 1);
+    }
+
+    #[test]
+    fn cpu_projection_renders_the_reference_surface_without_sdl_window() {
+        let field = build_field("sphere");
+        let points = super::reference_surface_points(&field, 1.5, 1024);
+        let pixels = super::reference_pixels(&points, 32.0);
+        let view = ViewState {
+            angle_x: 0.0, angle_y: 0.0, angle_z: 0.0,
+            c_angle_x: 0.0, c_angle_y: 0.0, c_angle_z: 0.0,
+            l_angle_x: 0.0, l_angle_y: 0.0, l_angle_z: 0.0,
+            camera_x: 0.0, camera_y: 0.0, camera_z: 20.0,
+            ref_x: 0.0, ref_y: 0.0, ref_z: 0.0,
+            z_offset: 1.0, scale: 640.0,
+        };
+        let light = Light { x: 0.0, y: 0.0, z: 20.0, intensity: 1000.0 };
+        let frame = render_cpu_frame(&pixels, &view, &light, 128, 128);
+        assert_eq!(frame.len(), 128 * 128 * 4);
+        assert!(frame.chunks_exact(4).any(|pixel| pixel[0] != 0));
+    }
 
     #[test]
     fn benchmark_fixtures_build_and_sample() {
