@@ -150,6 +150,10 @@ fn render_surfel_frame_into(
         -view_state.c_angle_y,
         -view_state.c_angle_z,
     );
+    // Build the two rotation matrices once per frame; do not evaluate six
+    // trigonometric functions for every surfel and tangent vector.
+    let object_rotation = Rotation3::from_euler(object_angles);
+    let camera_rotation = Rotation3::from_euler(camera_angles);
     let scale_factor = view_state.scale / (view_state.camera_z - view_state.ref_z);
     if !scale_factor.is_finite() || scale_factor == 0.0 {
         rgba.clear();
@@ -163,7 +167,7 @@ fn render_surfel_frame_into(
         let Some(normal) = surfel.normal.normalized() else {
             continue;
         };
-        let Some(world_normal) = rotate(normal, object_angles).normalized() else {
+        let Some(world_normal) = object_rotation.apply(normal).normalized() else {
             continue;
         };
         if !surfel.position.x.is_finite()
@@ -173,19 +177,16 @@ fn render_surfel_frame_into(
             continue;
         }
 
-        let rotated_position = rotate(surfel.position, object_angles);
+        let rotated_position = object_rotation.apply(surfel.position);
         let world_position = rotated_position
             + Vec3::new(view_state.ref_x, view_state.ref_y, view_state.ref_z);
         // Match the established CPU renderer: camera translation is applied
         // after camera rotation, while the depth offset is applied before it.
-        let camera_position = rotate(
-            Vec3::new(
-                world_position.x,
-                world_position.y,
-                world_position.z - view_state.camera_z,
-            ),
-            camera_angles,
-        ) + Vec3::new(
+        let camera_position = camera_rotation.apply(Vec3::new(
+            world_position.x,
+            world_position.y,
+            world_position.z - view_state.camera_z,
+        )) + Vec3::new(
             view_state.camera_x,
             view_state.camera_y,
             view_state.camera_z,
@@ -216,10 +217,10 @@ fn render_surfel_frame_into(
             continue;
         };
 
-        let tangent_world = rotate(tangent * surfel.radius, object_angles);
-        let bitangent_world = rotate(bitangent * surfel.radius, object_angles);
-        let tangent_camera = rotate(tangent_world, camera_angles);
-        let bitangent_camera = rotate(bitangent_world, camera_angles);
+        let tangent_world = object_rotation.apply(tangent * surfel.radius);
+        let bitangent_world = object_rotation.apply(bitangent * surfel.radius);
+        let tangent_camera = camera_rotation.apply(tangent_world);
+        let bitangent_camera = camera_rotation.apply(bitangent_world);
         let axis_u = (
             tangent_camera.x * scale_factor,
             -tangent_camera.y * scale_factor,
@@ -291,12 +292,45 @@ fn render_surfel_frame_into(
     }
 }
 
-fn rotate(value: Vec3, angles: Vec3) -> Vec3 {
-    let rotated = Operations::rotate(
-        (value.x, value.y, value.z),
-        (angles.x, angles.y, angles.z),
-    );
-    Vec3::new(rotated.0, rotated.1, rotated.2)
+#[derive(Clone, Copy, Debug)]
+struct Rotation3 {
+    rows: [[f32; 3]; 3],
+}
+
+impl Rotation3 {
+    fn from_euler(angles: Vec3) -> Self {
+        let (sin_x, cos_x) = angles.x.sin_cos();
+        let (sin_y, cos_y) = angles.y.sin_cos();
+        let (sin_z, cos_z) = angles.z.sin_cos();
+
+        Self {
+            rows: [
+                [
+                    cos_z * cos_y,
+                    cos_z * sin_y * sin_x - sin_z * cos_x,
+                    cos_z * sin_y * cos_x + sin_z * sin_x,
+                ],
+                [
+                    sin_z * cos_y,
+                    sin_z * sin_y * sin_x + cos_z * cos_x,
+                    sin_z * sin_y * cos_x - cos_z * sin_x,
+                ],
+                [
+                    -sin_y,
+                    cos_y * sin_x,
+                    cos_y * cos_x,
+                ],
+            ],
+        }
+    }
+
+    fn apply(self, value: Vec3) -> Vec3 {
+        Vec3::new(
+            self.rows[0][0] * value.x + self.rows[0][1] * value.y + self.rows[0][2] * value.z,
+            self.rows[1][0] * value.x + self.rows[1][1] * value.y + self.rows[1][2] * value.z,
+            self.rows[2][0] * value.x + self.rows[2][1] * value.y + self.rows[2][2] * value.z,
+        )
+    }
 }
 
 fn cross(left: Vec3, right: Vec3) -> Vec3 {
@@ -331,8 +365,9 @@ fn shade_surfel(position: Vec3, normal: Vec3, color: [f32; 4], light: &Light) ->
 
 #[cfg(test)]
 mod tests {
-    use super::{RenderSurfel, render_surfel_frame};
+    use super::{RenderSurfel, Rotation3, render_surfel_frame};
     use crate::geometry::implicit::Vec3;
+    use crate::graphics::operations::Operations;
     use crate::types::{light::Light, view_state::ViewState};
 
     fn view_state() -> ViewState {
@@ -372,6 +407,26 @@ mod tests {
 
     fn occupied_pixels(frame: &[u8]) -> usize {
         frame.chunks_exact(4).filter(|pixel| pixel[0] > 0).count()
+    }
+
+    #[test]
+    fn precomputed_rotation_matches_the_existing_euler_order() {
+        let angles = Vec3::new(0.37, -0.52, 0.91);
+        let rotation = Rotation3::from_euler(angles);
+        for value in [
+            Vec3::new(1.0, 2.0, 3.0),
+            Vec3::new(-0.5, 4.0, 0.25),
+            Vec3::new(0.0, -2.0, 1.0),
+        ] {
+            let expected = Operations::rotate(
+                (value.x, value.y, value.z),
+                (angles.x, angles.y, angles.z),
+            );
+            let actual = rotation.apply(value);
+            assert!((actual.x - expected.0).abs() < 1.0e-5);
+            assert!((actual.y - expected.1).abs() < 1.0e-5);
+            assert!((actual.z - expected.2).abs() < 1.0e-5);
+        }
     }
 
     #[test]
