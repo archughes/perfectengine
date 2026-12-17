@@ -161,6 +161,36 @@ pub struct SamplingResult {
     pub maximum_surface_residual: f32,
 }
 
+impl SamplingResult {
+    /// Converts sampled geometry to the legacy point-splat format.
+    ///
+    /// The legacy renderer has no normal or material system, so normals are
+    /// intentionally discarded and callers provide the material-to-RGBA map.
+    /// The surfel diameter becomes the legacy screen-space size multiplier.
+    pub fn to_pixels<F>(&self, object_id: u32, mut material_color: F) -> Vec<crate::types::pixel::Pixel>
+    where
+        F: FnMut(u32) -> [f32; 4],
+    {
+        self.surfels
+            .iter()
+            .map(|surfel| {
+                let [r, g, b, a] = material_color(surfel.material_id);
+                crate::types::pixel::Pixel {
+                    id: object_id,
+                    x: surfel.position.x,
+                    y: surfel.position.y,
+                    z: surfel.position.z,
+                    r,
+                    g,
+                    b,
+                    a,
+                    size_factor: surfel.radius * 2.0,
+                }
+            })
+            .collect()
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum SamplingError {
     InvalidBounds,
@@ -468,6 +498,25 @@ mod tests {
             let normal_length = surfel.normal.length();
             assert!((normal_length - 1.0).abs() <= 1.0e-3);
             assert!(surfel.radius > 0.0);
+        }
+    }
+
+    #[test]
+    fn legacy_pixel_adapter_preserves_position_color_and_support_size() {
+        let sphere = FieldProgram::sphere(Vec3::ZERO, 1.0, 17).unwrap();
+        let result = sampler(0.25).sample(&sphere, bounds(1.5)).unwrap();
+        let pixels = result.to_pixels(42, |material| {
+            assert_eq!(material, 17);
+            [0.1, 0.2, 0.3, 0.4]
+        });
+
+        assert_eq!(pixels.len(), result.surfels.len());
+        for (pixel, surfel) in pixels.iter().zip(result.surfels.iter()) {
+            assert_eq!(pixel.id, 42);
+            assert_eq!((pixel.x, pixel.y, pixel.z),
+                (surfel.position.x, surfel.position.y, surfel.position.z));
+            assert_eq!((pixel.r, pixel.g, pixel.b, pixel.a), (0.1, 0.2, 0.3, 0.4));
+            assert_eq!(pixel.size_factor, surfel.radius * 2.0);
         }
     }
 
