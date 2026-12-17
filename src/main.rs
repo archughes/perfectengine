@@ -11,6 +11,7 @@ use geometry::demo::{build_surfel_demo_scene, material_color};
 use graphics::cpu_renderer::CpuRenderer;
 use graphics::gpu_renderer::GpuRenderer;
 use graphics::surfel_renderer::{RenderSurfel, SurfelRenderer, SurfelVec3};
+use graphics::gpu_surfel_renderer::GpuSurfelRenderer;
 use regex::Regex;
 use types::renderer::Renderer;
 use std::env;
@@ -32,6 +33,7 @@ async fn main() {
     let mut gpu_info = false;
     let mut fullscreen = false;
     let mut surfel_demo = false;
+    let mut gpu_surfel_demo = false;
     let mut teapot_only = false;
     let mut teapot_surfel_mode = false;
     let mut width: Option<u32> = None;
@@ -52,6 +54,7 @@ async fn main() {
                 backend_explicit = true;
             }
             "surfel-demo" => surfel_demo = true,
+            "gpu-surfel-demo" => gpu_surfel_demo = true,
             "teapot" => teapot_only = true,
             "teapot-surfel" => teapot_surfel_mode = true,
             "framerate" => framerate_log = true,
@@ -68,14 +71,17 @@ async fn main() {
                 }
             }
             _ => panic!(
-                "Invalid argument: {}. Use 'gpu', 'cpu', 'surfel-demo', 'teapot', 'teapot-surfel', 'gpu-info', 'framerate', 'fullscreen', 'w={{}}', or 'h={{}}'.",
+                "Invalid argument: {}. Use 'gpu', 'cpu', 'surfel-demo', 'gpu-surfel-demo', 'teapot', 'teapot-surfel', 'gpu-info', 'framerate', 'fullscreen', 'w={{}}', or 'h={{}}'.",
                 arg
             ),
         }
     }
 
-    if surfel_demo && (teapot_only || teapot_surfel_mode) {
-        panic!("Choose only one scene: 'surfel-demo', 'teapot', or 'teapot-surfel'.");
+    if (surfel_demo || gpu_surfel_demo) && (teapot_only || teapot_surfel_mode) {
+        panic!("Choose only one scene: 'surfel-demo', 'gpu-surfel-demo', 'teapot', or 'teapot-surfel'.");
+    }
+    if surfel_demo && gpu_surfel_demo {
+        panic!("Choose either the CPU reference 'surfel-demo' or native 'gpu-surfel-demo'.");
     }
     if teapot_only && teapot_surfel_mode {
         panic!("Choose either the original 'teapot' render or 'teapot-surfel'.");
@@ -88,6 +94,9 @@ async fn main() {
     }
     if teapot_surfel_mode && gpu_enabled {
         panic!("'teapot-surfel' currently requires the direct CPU surfel renderer; omit 'gpu'.");
+    }
+    if gpu_surfel_demo && backend_explicit && !gpu_enabled {
+        panic!("'gpu-surfel-demo' requires WGPU; omit 'cpu'.");
     }
 
     let sdl_context = sdl2::init().unwrap();
@@ -109,7 +118,9 @@ async fn main() {
         DEFAULT_HEIGHT
     };
 
-    let window_title = if teapot_surfel_mode {
+    let window_title = if gpu_surfel_demo {
+        "Perfect Engine - Native WGPU Oriented Surfels"
+    } else if teapot_surfel_mode {
         "Perfect Engine - Teapot Surfels"
     } else if teapot_only {
         "Perfect Engine - Original Teapot"
@@ -151,7 +162,7 @@ async fn main() {
         );
         println!("GEOMETRY PATH: tea_pot.stp -> mesh_output.msh nodes/elements -> oriented surfels");
         Box::new(SurfelRenderer::new_legacy_lighting(canvas, &texture_creator, surfels))
-    } else if surfel_demo {
+    } else if surfel_demo || gpu_surfel_demo {
         let sampling_started = Instant::now();
         let scene = build_surfel_demo_scene()
             .unwrap_or_else(|error| panic!("Failed to build the implicit-field demo: {error}"));
@@ -173,7 +184,22 @@ async fn main() {
             scene.samples.surfels.iter().filter(|surfel| surfel.material_id == 4).count(),
         );
 
-        if gpu_enabled {
+        if gpu_surfel_demo {
+            println!("GEOMETRY PATH: field sampler -> native GPU oriented-surfel buffers -> WGPU transform/raster/resolve");
+            let surfels: Vec<RenderSurfel> = scene
+                .samples
+                .surfels
+                .iter()
+                .map(|surfel| RenderSurfel {
+                    position: SurfelVec3::new(surfel.position.x, surfel.position.y, surfel.position.z),
+                    normal: SurfelVec3::new(surfel.normal.x, surfel.normal.y, surfel.normal.z),
+                    radius: surfel.radius,
+                    color: material_color(surfel.material_id),
+                })
+                .collect();
+            sample_count = surfels.len();
+            Box::new(GpuSurfelRenderer::new(canvas, &texture_creator, &surfels).await)
+        } else if gpu_enabled {
             println!("GEOMETRY PATH: field sampler -> calibrated Pixel adapter -> existing WGPU renderer");
             let mut gpu = GpuRenderer::new(canvas, &texture_creator).await;
             let pixels = scene.to_legacy_pixels();
@@ -230,7 +256,7 @@ async fn main() {
         }
     }
 
-    if !surfel_demo && !teapot_surfel_mode {
+    if !surfel_demo && !gpu_surfel_demo && !teapot_surfel_mode {
         if !teapot_only {
             let (pixels, count) = helpers::test_helper::generate_cube_pixels(1, 1_000_000, 23.0);
             sample_count += count;
@@ -249,7 +275,7 @@ async fn main() {
     let mut view_state = ViewState {
         angle_x: 0.0,
         angle_y: 0.0,
-        angle_z: if surfel_demo { 0.35 } else { 25.0 },
+        angle_z: if surfel_demo || gpu_surfel_demo { 0.35 } else { 25.0 },
         c_angle_x: 0.0,
         c_angle_y: 0.0,
         c_angle_z: 0.0,
