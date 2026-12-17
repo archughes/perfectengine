@@ -700,19 +700,14 @@ Added explicit orientation checks for rounded-box faces/corners, capsule radial 
 
 ### 12.28 Consolidated local validation
 
-The final user-side validation batch is intended to run once after these changes, rather than after each commit:
+The final user-side validation batch is consolidated into one entry point:
 
 ```powershell
 git pull --ff-only
-cargo check --all-targets
-cargo test --bin perfectengine
-cargo test --bin perfectengine-benchmark
-cargo test --bin geometry-benchmark
-.\\scripts\\benchmark-phase3-final.ps1
-cargo run --release --bin perfectengine -- gpu-info
+.\\scripts\\validate-phase3.ps1
 ```
 
-The new script builds the release geometry benchmark once and runs the sampled-grid and cache-update comparisons for sphere, rounded-box, and capsule. It saves one JSON file per fixture plus a consolidated CSV under `results/local/phase3-final`. The previous user-reported GTX 650 Vulkan field-query qualification and the earlier render-footprint calibration remain valid evidence for their respective revisions; the new baseline/cache code and expanded normal tests require this final-head validation.
+The validation script runs `cargo check --all-targets`, all three test binaries, then the release sampled-grid/cache-update comparison runner. Pass `-SkipBenchmarks` to run only the compile and test portion. The benchmark runner builds the release geometry benchmark once and covers sphere, rounded-box, and capsule. It saves one JSON file per fixture plus a consolidated CSV under `results/local/phase3-final`. The previous user-reported GTX 650 Vulkan field-query qualification and the earlier render-footprint calibration remain valid evidence for their respective revisions; the new baseline/cache code and expanded normal tests require this final-head validation.
 
 ### 12.29 Phase 3 migration decision
 
@@ -732,4 +727,4 @@ Evidence against production migration now:
 - measured sampler generation costs are material and need to be weighed against the sampled-grid build/query results from the final local run;
 - the sampler's reference-coverage metrics are empirical fixture tests, not a formal Hausdorff or universal surface-completeness guarantee.
 
-Phase 3 therefore exits as a validated architecture prototype and comparison harness, not as a production renderer migration. The production renderer remains the control. The final local validation batch is still required before closing this phase or merging PR #12.
+Provisional exit decision: once the final local validation batch passes, close Phase 3 as an architecture prototype and comparison harness, not as a production renderer migration. The production renderer remains the control. Do not formally close the phase or merge PR #12 until the final local batch passes and its sampled-grid/cache measurements are reviewed.
