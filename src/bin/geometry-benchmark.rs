@@ -2517,7 +2517,9 @@ mod tests {
     fn shading_error_is_measured_only_where_both_frames_have_surface_coverage() {
         let reference = [255, 10, 20, 30, 255, 40, 50, 60, 0, 0, 0, 0];
         let candidate = [255, 10, 20, 30, 255, 45, 55, 65, 255, 90, 90, 90];
-        assert_eq!(mean_shading_byte_error(&reference, &candidate), 5.0);
+        // One of the two overlapping pixels is identical; the other differs
+        // by five in each RGB channel, so the six-channel mean is 2.5.
+        assert_eq!(mean_shading_byte_error(&reference, &candidate), 2.5);
     }
 
     #[test]
