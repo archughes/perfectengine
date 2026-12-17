@@ -278,11 +278,15 @@ pub fn run_gpu_field_query_case(
     let query_byte_count = (queries.len() * std::mem::size_of::<GpuQuery>()) as u64;
     let result_byte_count = (points.len() * std::mem::size_of::<GpuFieldResult>()) as u64;
     let max_storage_bytes = u64::from(limits.max_storage_buffer_binding_size);
+    let max_buffer_bytes = limits.max_buffer_size;
     assert!(
         instruction_byte_count <= max_storage_bytes
             && query_byte_count <= max_storage_bytes
-            && result_byte_count <= max_storage_bytes,
-        "field-query buffers exceed the adapter's storage binding size"
+            && result_byte_count <= max_storage_bytes
+            && instruction_byte_count <= max_buffer_bytes
+            && query_byte_count <= max_buffer_bytes
+            && result_byte_count <= max_buffer_bytes,
+        "field-query buffers exceed the adapter's storage binding or buffer size"
     );
 
     let instruction_buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
