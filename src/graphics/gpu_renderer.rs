@@ -43,10 +43,6 @@ pub struct GpuRenderer<'a> {
 }
 
 impl GpuRenderer<'_> {
-    pub fn last_frame_rgba(&self) -> &[u8] {
-        &self.last_frame_rgba
-    }
-
     pub async fn new<'a>(
         canvas: sdl2::render::Canvas<sdl2::video::Window>,
         texture_creator: &'a TextureCreator<WindowContext>,
