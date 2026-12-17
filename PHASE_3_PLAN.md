@@ -609,3 +609,36 @@ Repeat with `--shape rounded-box` and `--shape capsule`. The JSON schema is now 
 These are CPU measurements. The flat interpreter uses reusable scratch buffers; the recursive reference uses its call stack. The query generator and benchmark overhead are outside the timed loops. Compilation cost is reported separately and must be amortized across the intended number of evaluations before claiming a net win. No performance result is assumed until the user runs the release benchmark on the target machine.
 
 New geometry-benchmark tests verify deterministic bounded query points and tree/flat output equivalence for the composite fixture. Current expected local test counts are 36 (`perfectengine`), 24 (`perfectengine-benchmark`), and 37 (`geometry-benchmark`); the new benchmark tests and workspace changes still require local validation.
+
+### 12.23 User-reported tree-versus-flat CPU query benchmark
+
+The user completed the release comparison with 65,536 deterministic low-discrepancy volume queries, two warmups, and ten measured runs for each evaluator. All primitive and composite checksums matched.
+
+| Fixture | Tree mean ms | Flat mean ms | Flat speedup vs tree | Compile ms | Flat bytes |
+|---|---:|---:|---:|---:|---:|
+| Sphere | 2.10870 | 3.82489 | 0.5513× | 0.0240 | 64 |
+| Rounded box | 2.17684 | 3.70614 | 0.5874× | 0.0130 | 64 |
+| Capsule | 2.85278 | 4.52952 | 0.6298× | 0.0139 | 64 |
+| Composite CSG/transforms (run alongside sphere) | 39.55106 | 38.49083 | 1.0275× | 0.0080 | 960 |
+| Composite CSG/transforms (run alongside rounded box) | 42.10067 | 45.19416 | 0.9316× | 0.0059 | 960 |
+| Composite CSG/transforms (run alongside capsule) | 44.98663 | 41.84840 | 1.0750× | 0.0115 | 960 |
+
+The tree evaluator is consistently faster for individual primitive queries (the flat interpreter is about 1.6–1.8× slower). Composite results straddle parity: two flat runs are modestly faster and one is modestly slower. This does not establish a reliable CPU speed advantage. The compile cost and storage footprint are negligible for these fixtures, but that is not enough to justify replacing the direct recursive CPU reference. Keep the reusable flat interpreter as a correctness-checked portable execution representation, not as a claimed CPU optimization.
+
+### 12.24 Isolated WGPU implicit-field query prototype
+
+Added `src/graphics/field_query_shader.wesl`, compiled through the existing WESL build step. It interprets the 64-byte `FieldInstruction` records and evaluates one field query per GPU invocation. Bindings provide the instruction stream, query positions, output samples, and instruction/query counts. Its operation semantics mirror the CPU tree and flat evaluators for sphere, rounded box, capsule, union, intersection, difference, and nested uniform transforms.
+
+The experimental kernel uses a 64-thread workgroup and bounded per-invocation scratch arrays (value stack depth 16, transform depth 8). The benchmark refuses programs that exceed those limits rather than silently overflowing. The 16-byte query, result, and parameter records are laid out for matching WGSL storage/uniform records. The shader does not replace or alter any production renderer pipeline.
+
+The geometry benchmark now accepts `--gpu-field-query-comparison`. For both the selected primitive fixture and a fixed composite CSG/transform fixture, it uploads the compiled instructions and deterministic query volume to a Vulkan adapter, dispatches the compute kernel, reads back all results, and compares every value, material ID, Lipschitz bound, and distance-quality code against the recursive CPU tree. JSON reports adapter/driver identity, field compile time, pipeline/setup time, workgroup and storage sizes, dispatch-plus-device-wait timings, throughput, error maxima, mismatch counts, and checksum/parity status.
+
+Example:
+
+```powershell
+cargo run --release --bin geometry-benchmark -- --shape sphere --target-error 0.15 --warmup-runs 2 --measure-runs 5 --gpu-field-query-comparison --gpu-query-count 65536 --gpu-query-warmup-runs 2 --gpu-query-measure-runs 10 --output results/local/field-query-gpu/sphere.json
+```
+
+Repeat for `rounded-box` and `capsule`. `dispatch_wait_ms` is host-observed command-encoding/submission plus device-wait time, not a GPU timestamp-query measurement. Pipeline/setup and field compilation are reported separately; output readback and parity verification are outside the dispatch timing. GPU performance is not yet known. Runtime shader validation and sample parity must pass on the user's Vulkan adapter before evaluating the results.
+
+Three GPU-benchmark unit tests cover the host record sizes, shader bindings/stack bounds, and explicit distance-quality encoding. Expected current geometry-benchmark test count is 40 (previously 37, plus three tests). A new `cargo check --all-targets` and all-target test run are required before the first local GPU execution.
