@@ -1906,6 +1906,8 @@ fn run_teapot_parity(
 
 fn run_gpu_surfel_comparison(
     shape: &str,
+    commit_sha: &str,
+    build_profile: &str,
     result: &SamplingResult,
     width: u32,
     height: u32,
@@ -2045,6 +2047,8 @@ fn run_gpu_surfel_comparison(
             "{{",
             "\"schema_version\":1,",
             "\"benchmark\":\"native_wgpu_oriented_surfel_cpu_parity\",",
+            "\"commit_sha\":{},",
+            "\"build_profile\":{},",
             "\"shape\":{},",
             "\"surfel_count\":{},",
             "\"width\":{},\"height\":{},",
@@ -2058,6 +2062,8 @@ fn run_gpu_surfel_comparison(
             "\"view_results\":[{}]",
             "}}"
         ),
+        json_string(commit_sha),
+        json_string(build_profile),
         json_string(shape),
         gpu.surfel_count(),
         width,
@@ -2374,6 +2380,8 @@ fn main() {
     if gpu_surfel_enabled {
         let gpu_json = run_gpu_surfel_comparison(
             &shape,
+            &commit_sha,
+            &build_profile,
             &result,
             render_width,
             render_height,
