@@ -454,3 +454,21 @@ The intermediate 0.08 level costs about 9–17× the 0.18 run and roughly halves
 The coverage measure remains finite and directed from the reference surface points to nearest surfel centers. It is not a formal Hausdorff bound and the current benchmark fixtures remain analytic convex primitives.
 
 **Validation update:** the user reports that the revised sweep script completed all 12 runs and produced its JSON files and CSV summary. The previously reported three test-binary counts (32, 24, 23) remain the latest test handback; a fresh `cargo check --all-targets` on the new sweep-script commit has not yet been reported.
+
+
+### 12.15 Projection-aware sampler configuration
+
+Added SamplerConfig::for_screen_error(max_leaf_diagonal_pixels, max_pixels_per_world_unit). It converts a projected leaf-diagonal budget into the world-space target_error used by the existing sampler, and rejects non-finite, non-positive, overflowed, or underflowed inputs. Two tests cover the conversion and invalid cases.
+
+The helper is deliberately renderer-independent: the caller must supply a conservative maximum projection scale over the complete object's depth range. It does not infer camera state, transforms, or bounds.
+
+Projection audit of the existing renderer:
+- CPU renderer: scale_factor = view_state.scale / (view_state.camera_z - view_state.ref_z), constant for all points in the frame.
+- WGPU projection shader: scale_factor = uniforms.scale / (uniforms.camera_z - positioned_pixel.z), depth-dependent for every point.
+- Both expand a Pixel by ceil(scale_factor * pixel.size_factor). The surfel adapter maps the support diameter (twice the surfel radius) to Pixel.size_factor.
+
+For positive scale and positive z_offset, accepted WGPU points satisfy camera_z - positioned_pixel.z >= z_offset. Therefore scale / z_offset is a conservative upper bound on projected pixels per world unit for the current WGPU projection path. The CPU path instead uses the fixed camera_z - ref_z denominator. These formulas are not equivalent; this is a pre-existing CPU/GPU projection difference and must remain an explicit qualification item. A single screen-space quality setting cannot be assumed to match both renderers until that difference is resolved or both paths receive projection-specific limits.
+
+For an object whose local coordinates map to world coordinates with scale s, the supplied maximum projection scale must include that transform (multiply the camera's pixel/world scale by the largest relevant world-units-per-local-unit factor). Rotation preserves this scale; non-uniform object scale requires a conservative maximum-axis factor. The screen-space helper itself only accepts the final pixels-per-world-unit bound.
+
+This is a configuration primitive only. No ViewState integration, automatic LOD selection, projected curvature estimator, or GPU surfel path has been added. The two new tests and all-target build need a fresh local validation.
