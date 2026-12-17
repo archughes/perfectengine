@@ -8,6 +8,7 @@ Command line arguments to be used:
 <ul>
     <li><b>gpu</b>: runs in GPU mode (enabled by default)</li>
     <li><b>cpu</b>: runs in CPU mode</li>
+    <li><b>gpu-info</b>: prints GPU adapter, driver, and device limits</li>
     <li><b>fullscreen</b>: runs in fullscreen mode</li>
     <li><b>framerate</b>: shows framerate in the command line</li>
     <li><b>w=[width]</b>: sets the width</li>
