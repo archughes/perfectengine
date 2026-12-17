@@ -227,12 +227,15 @@ fn readback_results(
 pub fn run_gpu_field_query_case(
     label: &str,
     field: &FieldProgram,
-    flat: &FlatFieldProgram,
     points: &[Vec3],
     warmups: usize,
     measured: usize,
 ) -> String {
     assert!(!points.is_empty() && measured > 0);
+    let compile_started = Instant::now();
+    let flat = field.compile();
+    let field_compile_ms = compile_started.elapsed().as_secs_f64() * 1000.0;
+    supports_gpu_field_query(&flat).expect("field exceeds GPU interpreter stack limits");
     assert!(
         flat.max_value_stack_depth() <= MAX_VALUE_STACK,
         "field needs a value stack deeper than the GPU kernel supports"
@@ -387,6 +390,7 @@ pub fn run_gpu_field_query_case(
             "\"instruction_storage_bytes\":{},",
             "\"max_value_stack_depth\":{},",
             "\"max_transform_stack_depth\":{},",
+            "\"field_compile_ms\":{:.6},",
             "\"pipeline_and_setup_ms\":{:.6},",
             "\"warmup_runs\":{},",
             "\"measured_runs\":{},",
@@ -411,6 +415,7 @@ pub fn run_gpu_field_query_case(
         flat.storage_bytes(),
         flat.max_value_stack_depth(),
         flat.max_transform_depth(),
+        field_compile_ms,
         pipeline_setup_ms,
         warmups,
         measured,
