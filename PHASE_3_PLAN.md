@@ -390,3 +390,23 @@ The next nominal tightening, 0.15 to 0.10, remains at depth 6. Coverage changes 
 Accordingly, the original data does not justify a general recommendation to use target 0.10 over 0.15. For these fixtures and this sampler configuration, 0.15 is a sensible provisional operating point; the depth-7/8 runs are needed to map the next quality/cost transitions rather than interpolating between nominal tolerances that share a depth.
 
 Updated `scripts/benchmark-geometry-sweep.ps1` defaults to `0.18, 0.15, 0.08, 0.04`, which should exercise depths 5, 6, 7, and 8 respectively under the current default bounds. Its summary now includes `MaximumLeafDiagonal` so the effective spatial scale is explicit. The updated script has not yet been executed locally.
+
+
+Original sweep measurements (all runs reported 100% of the 2,048 reference samples within their nominal target):
+
+| Shape | Target | Mean ms | Surfels | Coverage p95 | Coverage max |
+|---|---:|---:|---:|---:|---:|
+| Sphere | 0.30 | 20.25 | 1,470 | 0.06195 | 0.08106 |
+| Sphere | 0.20 | 21.77 | 1,710 | 0.06057 | 0.08267 |
+| Sphere | 0.15 | 75.35 | 5,958 | 0.03149 | 0.04168 |
+| Sphere | 0.10 | 82.94 | 6,918 | 0.03012 | 0.04041 |
+| Rounded box | 0.30 | 41.36 | 1,582 | 0.05690 | 0.07589 |
+| Rounded box | 0.20 | 35.26 | 1,604 | 0.05682 | 0.07589 |
+| Rounded box | 0.15 | 175.34 | 6,690 | 0.02853 | 0.03720 |
+| Rounded box | 0.10 | 190.05 | 6,516 | 0.02856 | 0.03729 |
+| Capsule | 0.30 | 12.06 | 538 | 0.06142 | 0.07866 |
+| Capsule | 0.20 | 10.77 | 650 | 0.05892 | 0.07462 |
+| Capsule | 0.15 | 38.69 | 2,058 | 0.03144 | 0.04200 |
+| Capsule | 0.10 | 37.19 | 2,358 | 0.03044 | 0.03947 |
+
+The timing anomalies in the coarse rounded-box and capsule pairs are small absolute differences and should be treated as run-to-run noise, not evidence that a tighter tolerance is intrinsically faster. The strong depth-5 to depth-6 increase is consistent across all three fixtures.
