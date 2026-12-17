@@ -16,6 +16,10 @@ mod gpu_query;
 #[path = "../geometry/mod.rs"]
 mod geometry;
 
+#[allow(dead_code)]
+#[path = "../helpers/mod.rs"]
+mod helpers;
+
 use geometry::{
     cache::{ProceduralGeometry, SurfelCacheState},
     implicit::{FieldProgram, Vec3},
@@ -990,7 +994,6 @@ fn run_render_comparison(
     field: &FieldProgram,
     result: &SamplingResult,
     bounds_extent: f32,
-    target_error: f32,
     width: u32,
     height: u32,
     pixels_per_world_unit: f32,
@@ -1053,7 +1056,6 @@ fn run_render_comparison(
         field,
         result,
         &reference_points,
-        target_error,
         width,
         height,
         pixels_per_world_unit,
@@ -1153,9 +1155,10 @@ fn render_surfel_with_timings(
     height: u32,
     warmups: usize,
     measured: usize,
+    normal_lighting: bool,
 ) -> (Vec<u8>, TimingStats, f64, usize) {
     let preparation_started = Instant::now();
-    let mut renderer = SurfelFrameRenderer::new(surfels, width, height, true);
+    let mut renderer = SurfelFrameRenderer::new(surfels, width, height, normal_lighting);
     let preparation_ms = preparation_started.elapsed().as_secs_f64() * 1000.0;
     let prepared_count = renderer.surfel_count();
 
@@ -1182,22 +1185,107 @@ struct NormalErrorMetrics {
     maximum_degrees: f64,
 }
 
+fn analytic_sphere_normal(center: Vec3, position: Vec3) -> Option<Vec3> {
+    (position - center).normalized()
+}
+
+fn analytic_rounded_box_normal(
+    center: Vec3,
+    half_extents: Vec3,
+    position: Vec3,
+) -> Option<Vec3> {
+    let local = position - center;
+    let q = local.abs() - half_extents;
+    let outside = q.max(Vec3::ZERO);
+    let outside_length = outside.length();
+    if outside_length > 1.0e-7 {
+        return Vec3::new(
+            local.x.signum() * outside.x / outside_length,
+            local.y.signum() * outside.y / outside_length,
+            local.z.signum() * outside.z / outside_length,
+        )
+        .normalized();
+    }
+
+    // Interior points use the active max(q) face derivative. The selected
+    // fixture's rounded surface is outside the core box, but keep the
+    // face fallback explicit for degenerate/zero-radius test cases.
+    let axis = if q.x >= q.y && q.x >= q.z {
+        Vec3::new(local.x.signum(), 0.0, 0.0)
+    } else if q.y >= q.z {
+        Vec3::new(0.0, local.y.signum(), 0.0)
+    } else {
+        Vec3::new(0.0, 0.0, local.z.signum())
+    };
+    axis.normalized()
+}
+
+fn analytic_capsule_normal(a: Vec3, b: Vec3, position: Vec3) -> Option<Vec3> {
+    let axis = b - a;
+    let denominator = axis.dot(axis);
+    let t = if denominator > f32::EPSILON {
+        ((position - a).dot(axis) / denominator).clamp(0.0, 1.0)
+    } else {
+        0.0
+    };
+    (position - (a + axis * t)).normalized()
+}
+
+/// Independent fixture gradient. The sampler uses FieldProgram::normal's
+/// finite differences; this reference uses closed-form primitive gradients.
+/// For the composite union, the sampled material identifies the active leaf.
+fn analytic_fixture_normal(
+    shape: &str,
+    position: Vec3,
+    material_id: u32,
+) -> Option<Vec3> {
+    match (shape, material_id) {
+        ("sphere", _) => analytic_sphere_normal(Vec3::ZERO, position),
+        ("rounded-box", _) => analytic_rounded_box_normal(
+            Vec3::ZERO,
+            Vec3::new(0.8, 0.65, 0.5),
+            position,
+        ),
+        ("capsule", _) => analytic_capsule_normal(
+            Vec3::new(0.0, -0.5, 0.0),
+            Vec3::new(0.0, 0.5, 0.0),
+            position,
+        ),
+        ("composite", 1) => analytic_sphere_normal(
+            Vec3::new(-0.25, 0.0, 0.0),
+            position,
+        ),
+        ("composite", 2) => analytic_rounded_box_normal(
+            Vec3::new(0.30, 0.0, 0.0),
+            Vec3::new(0.65, 0.60, 0.55),
+            position,
+        ),
+        ("composite", 3) => analytic_capsule_normal(
+            Vec3::new(0.0, -0.65, 0.0),
+            Vec3::new(0.0, 0.65, 0.0),
+            position,
+        ),
+        _ => None,
+    }
+}
+
 fn normal_error_metrics(
+    shape: &str,
     field: &FieldProgram,
     surfels: &[Surfel],
-    epsilon: f32,
 ) -> NormalErrorMetrics {
     let mut errors = Vec::with_capacity(surfels.len());
     for surfel in surfels {
-        if let Some(reference) = field
-            .normal(surfel.position, epsilon)
-            .expect("analytic normal query failed")
-        {
+        let material_id = field
+            .sample(surfel.position)
+            .expect("field material query failed")
+            .material_id;
+        if let Some(reference) = analytic_fixture_normal(shape, surfel.position, material_id) {
             let dot = surfel.normal.dot(reference).clamp(-1.0, 1.0);
             errors.push(f64::from(dot.acos().to_degrees()));
         }
     }
-    assert!(!errors.is_empty(), "fixture produced no comparable normals");
+    assert!(!errors.is_empty(), "fixture produced no comparable analytic normals");
     errors.sort_by(|a, b| a.partial_cmp(b).unwrap());
     NormalErrorMetrics {
         compared: errors.len(),
@@ -1209,19 +1297,17 @@ fn normal_error_metrics(
 }
 
 fn reference_render_surfels(
+    shape: &str,
     field: &FieldProgram,
     points: &[Vec3],
     pixels_per_world_unit: f32,
-    normal_epsilon: f32,
 ) -> Vec<RenderSurfel> {
     points
         .iter()
         .map(|point| {
             let sample = field.sample(*point).expect("reference field sample failed");
-            let normal = field
-                .normal(*point, normal_epsilon)
-                .expect("reference normal query failed")
-                .unwrap_or(Vec3::new(0.0, 0.0, 1.0));
+            let normal = analytic_fixture_normal(shape, *point, sample.material_id)
+                .expect("analytic fixture reference normal is undefined");
             let color = crate::geometry::demo::material_color(sample.material_id);
             RenderSurfel {
                 position: SurfelVec3::new(point.x, point.y, point.z),
@@ -1258,6 +1344,17 @@ fn cpu_bytes_to_rgba(bytes: &[u8]) -> Vec<u8> {
         rgba.extend_from_slice(&[pixel[1], pixel[2], pixel[3], pixel[0]]);
     }
     rgba
+}
+
+
+fn cpu_bytes_to_surfel_order(bytes: &[u8]) -> Vec<u8> {
+    assert_eq!(bytes.len() % 4, 0);
+    let mut converted = Vec::with_capacity(bytes.len());
+    for pixel in bytes.chunks_exact(4) {
+        // CPU output is A,R,G,B; surfel output is A,B,G,R.
+        converted.extend_from_slice(&[pixel[0], pixel[3], pixel[2], pixel[1]]);
+    }
+    converted
 }
 
 fn surfel_bytes_to_rgba(bytes: &[u8]) -> Vec<u8> {
@@ -1409,7 +1506,6 @@ fn run_oriented_surfel_qualification(
     field: &FieldProgram,
     result: &SamplingResult,
     reference_points: &[Vec3],
-    target_error: f32,
     width: u32,
     height: u32,
     pixels_per_world_unit: f32,
@@ -1417,33 +1513,35 @@ fn run_oriented_surfel_qualification(
     measured: usize,
     output_directory: &PathBuf,
 ) -> String {
-    let normal_epsilon = (target_error * 0.01).max(1.0e-5);
-    let normal_error = normal_error_metrics(field, &result.surfels, normal_epsilon);
+    let normal_error = normal_error_metrics(shape, field, &result.surfels);
     let candidate_surfels = sampled_render_surfels(result);
     let reference_surfels = reference_render_surfels(
+        shape,
         field,
         reference_points,
         pixels_per_world_unit,
-        normal_epsilon,
     );
     let legacy_pixels = result.to_pixels(1, crate::geometry::demo::material_color);
-    let light = Light {
-        x: 2.5,
-        y: 1.8,
-        z: 3.2,
-        intensity: 3.5,
-    };
-
     let views = [
-        ("front", (0.0, 0.0, 0.0)),
-        ("three-quarter", (0.35, 0.62, 0.12)),
-        ("grazing", (1.28, 0.18, 0.0)),
-        ("rotated", (-0.58, 0.92, 0.24)),
+        ("front-key", (0.0, 0.0, 0.0), (2.5, 1.8, 3.2)),
+        ("three-quarter-key", (0.35, 0.62, 0.12), (2.5, 1.8, 3.2)),
+        ("grazing-key", (1.28, 0.18, 0.0), (2.5, 1.8, 3.2)),
+        ("rotated-key", (-0.58, 0.92, 0.24), (2.5, 1.8, 3.2)),
+        ("front-side", (0.0, 0.0, 0.0), (-2.5, 1.0, 2.0)),
+        ("three-quarter-side", (0.35, 0.62, 0.12), (-2.5, 1.0, 2.0)),
+        ("grazing-side", (1.28, 0.18, 0.0), (-2.5, 1.0, 2.0)),
+        ("rotated-side", (-0.58, 0.92, 0.24), (-2.5, 1.0, 2.0)),
     ];
     let mut entries = Vec::with_capacity(views.len());
 
-    for (view_name, angles) in views {
+    for (view_name, angles, light_position) in views {
         let view = qualification_view(angles, pixels_per_world_unit);
+        let light = Light {
+            x: light_position.0,
+            y: light_position.1,
+            z: light_position.2,
+            intensity: 3.5,
+        };
         let mut reference_renderer =
             SurfelFrameRenderer::new(&reference_surfels, width, height, true);
         let reference_frame = reference_renderer.render(&view, &light).to_vec();
@@ -1457,26 +1555,48 @@ fn run_oriented_surfel_qualification(
                 height,
                 warmups,
                 measured,
+                true,
             );
         let (legacy_frame, legacy_timing) =
             render_with_timings(&legacy_pixels, &view, &light, width, height, warmups, measured);
 
         let difference = compare_rendered_frames(&reference_frame, &candidate_frame)
             .expect("analytic reference and candidate frame sizes must match");
-        let shading_error = mean_shading_byte_error(&reference_frame, &candidate_frame);
         let contour_error = symmetric_contour_distance(
             &reference_frame,
             &candidate_frame,
             width,
             height,
         )
-        .expect("both renders must produce a non-empty silhouette contour");
+        .expect("both reference and candidate must have non-empty contours");
+        let shading_error = mean_shading_byte_error(&reference_frame, &candidate_frame);
         let false_hole_fraction = 1.0 - difference.reference_recall;
+
+        // Compare the legacy Pixel output to the exact same analytic reference,
+        // after normalizing its channel order to the surfel buffer convention.
+        let legacy_comparison_frame = cpu_bytes_to_surfel_order(&legacy_frame);
+        let legacy_difference = compare_rendered_frames(
+            &reference_frame,
+            &legacy_comparison_frame,
+        )
+        .expect("analytic reference and legacy frame sizes must match");
+        let legacy_contour_error = symmetric_contour_distance(
+            &reference_frame,
+            &legacy_comparison_frame,
+            width,
+            height,
+        )
+        .expect("both reference and legacy renderer must have non-empty contours");
+        let legacy_shading_error =
+            mean_shading_byte_error(&reference_frame, &legacy_comparison_frame);
+        let legacy_false_hole_fraction = 1.0 - legacy_difference.reference_recall;
 
         let reference_path = output_directory.join(format!("{shape}-{view_name}-analytic-reference.png"));
         let candidate_path = output_directory.join(format!("{shape}-{view_name}-oriented-surfel.png"));
         let legacy_path = output_directory.join(format!("{shape}-{view_name}-legacy-pixel.png"));
         let difference_path = output_directory.join(format!("{shape}-{view_name}-difference.png"));
+        let legacy_difference_path =
+            output_directory.join(format!("{shape}-{view_name}-legacy-difference.png"));
         save_rgba_png(
             &reference_path,
             width,
@@ -1501,6 +1621,12 @@ fn run_oriented_surfel_qualification(
             height,
             &difference_visualization(&reference_frame, &candidate_frame),
         );
+        save_rgba_png(
+            &legacy_difference_path,
+            width,
+            height,
+            &difference_visualization(&reference_frame, &legacy_comparison_frame),
+        );
 
         let speed_ratio = if candidate_timing.mean_ms > 0.0 {
             legacy_timing.mean_ms / candidate_timing.mean_ms
@@ -1516,6 +1642,8 @@ fn run_oriented_surfel_qualification(
                 "{{",
                 "\"view\":{},",
                 "\"object_rotation_radians\":[{:.6},{:.6},{:.6}],",
+                "\"light_position\":[{:.6},{:.6},{:.6}],",
+                "\"light_intensity\":3.5,",
                 "\"reference_surfels\":{},",
                 "\"candidate_surfels\":{},",
                 "\"prepared_candidate_surfels\":{},",
@@ -1527,6 +1655,12 @@ fn run_oriented_surfel_qualification(
                 "\"false_hole_fraction_inside_reference\":{:.8},",
                 "\"symmetric_contour_distance_pixels\":{{\"mean\":{:.6},\"p95\":{:.6},\"max\":{:.6}}},",
                 "\"mean_shading_byte_error_on_overlap\":{:.8},",
+                "\"legacy_mask_iou\":{:.8},",
+                "\"legacy_reference_recall\":{:.8},",
+                "\"legacy_precision\":{:.8},",
+                "\"legacy_false_hole_fraction_inside_reference\":{:.8},",
+                "\"legacy_symmetric_contour_distance_pixels\":{{\"mean\":{:.6},\"p95\":{:.6},\"max\":{:.6}}},",
+                "\"legacy_mean_shading_byte_error_on_overlap\":{:.8},",
                 "\"candidate_preparation_ms\":{:.6},",
                 "\"legacy_cpu_frame_ms\":{{\"mean\":{:.6},\"median\":{:.6},\"p95\":{:.6},\"max\":{:.6}}},",
                 "\"oriented_surfel_cpu_frame_ms\":{{\"mean\":{:.6},\"median\":{:.6},\"p95\":{:.6},\"max\":{:.6}}},",
@@ -1534,11 +1668,13 @@ fn run_oriented_surfel_qualification(
                 "\"reference_png\":{},",
                 "\"candidate_png\":{},",
                 "\"legacy_png\":{},",
-                "\"difference_png\":{}",
+                "\"difference_png\":{},",
+                "\"legacy_difference_png\":{}",
                 "}}"
             ),
             json_string(view_name),
             angles.0, angles.1, angles.2,
+            light_position.0, light_position.1, light_position.2,
             reference_surfels.len(),
             candidate_surfels.len(),
             prepared_count,
@@ -1552,6 +1688,14 @@ fn run_oriented_surfel_qualification(
             contour_error.p95_pixels,
             contour_error.maximum_pixels,
             shading_error,
+            legacy_difference.mask_iou,
+            legacy_difference.reference_recall,
+            legacy_difference.candidate_precision,
+            legacy_false_hole_fraction,
+            legacy_contour_error.mean_pixels,
+            legacy_contour_error.p95_pixels,
+            legacy_contour_error.maximum_pixels,
+            legacy_shading_error,
             preparation_ms,
             legacy_timing.mean_ms,
             legacy_timing.median_ms,
@@ -1566,6 +1710,7 @@ fn run_oriented_surfel_qualification(
             json_string(&candidate_path.to_string_lossy()),
             json_string(&legacy_path.to_string_lossy()),
             json_string(&difference_path.to_string_lossy()),
+            json_string(&legacy_difference_path.to_string_lossy()),
         ));
     }
 
@@ -1590,9 +1735,179 @@ fn run_oriented_surfel_qualification(
     )
 }
 
+
+fn run_teapot_parity(
+    commit_sha: &str,
+    build_profile: &str,
+    output_directory: &str,
+    width: u32,
+    height: u32,
+    warmups: usize,
+    measured: usize,
+) -> String {
+    // These loaders are the exact asset paths used by the interactive CPU
+    // teapot and teapot-surfel application modes.
+    let (legacy_pixels, legacy_count) = async_std::task::block_on(
+        helpers::model_helper::load_msh_file_with_texture(2),
+    );
+    let (surfels, surfel_count) = async_std::task::block_on(
+        helpers::model_helper::load_msh_file_as_surfels(2),
+    );
+    assert_eq!(legacy_count, surfel_count, "teapot source node counts differ");
+    assert_eq!(legacy_pixels.len(), surfels.len(), "teapot pixel/surfel array lengths differ");
+
+    // Match the application defaults from main.rs, including the legacy
+    // mesh's initial X rotation and texture assignment performed by the loader.
+    let view = ViewState {
+        angle_x: 0.0,
+        angle_y: 0.0,
+        angle_z: 25.0,
+        c_angle_x: 0.0,
+        c_angle_y: 0.0,
+        c_angle_z: 0.0,
+        l_angle_x: 0.0,
+        l_angle_y: 0.0,
+        l_angle_z: 0.0,
+        camera_x: 0.0,
+        camera_y: 0.0,
+        camera_z: 700.0,
+        ref_x: 0.0,
+        ref_y: 0.0,
+        ref_z: 0.0,
+        z_offset: 50.0,
+        scale: 1000.0,
+    };
+    let light = Light {
+        x: 0.0,
+        y: 0.0,
+        z: 700.0,
+        intensity: 500.0,
+    };
+
+    let (legacy_frame, legacy_timing) = render_with_timings(
+        &legacy_pixels,
+        &view,
+        &light,
+        width,
+        height,
+        warmups,
+        measured,
+    );
+    let (
+        surfel_frame,
+        surfel_timing,
+        surfel_preparation_ms,
+        prepared_surfel_count,
+    ) = render_surfel_with_timings(
+        &surfels,
+        &view,
+        &light,
+        width,
+        height,
+        warmups,
+        measured,
+        false,
+    );
+    assert_eq!(prepared_surfel_count, surfels.len(), "some teapot surfels were rejected during preparation");
+
+    let legacy_comparison_frame = cpu_bytes_to_surfel_order(&legacy_frame);
+    let difference = compare_rendered_frames(&legacy_comparison_frame, &surfel_frame)
+        .expect("teapot CPU Pixel and surfel output dimensions must match");
+    let contour = symmetric_contour_distance(
+        &legacy_comparison_frame,
+        &surfel_frame,
+        width,
+        height,
+    )
+    .expect("teapot comparison must produce non-empty silhouette contours");
+    let shading_error = mean_shading_byte_error(&legacy_comparison_frame, &surfel_frame);
+
+    let output = PathBuf::from(output_directory);
+    fs::create_dir_all(&output).expect("could not create teapot parity output directory");
+    let legacy_path = output.join("teapot-legacy-cpu.png");
+    let surfel_path = output.join("teapot-oriented-surfels.png");
+    let difference_path = output.join("teapot-parity-difference.png");
+    save_rgba_png(&legacy_path, width, height, &cpu_bytes_to_rgba(&legacy_frame));
+    save_rgba_png(&surfel_path, width, height, &surfel_bytes_to_rgba(&surfel_frame));
+    save_rgba_png(
+        &difference_path,
+        width,
+        height,
+        &difference_visualization(&legacy_comparison_frame, &surfel_frame),
+    );
+
+    let speed_ratio = if surfel_timing.mean_ms > 0.0 {
+        legacy_timing.mean_ms / surfel_timing.mean_ms
+    } else {
+        0.0
+    };
+    format!(
+        concat!(
+            "{{",
+            "\"benchmark\":\"teapot_legacy_lighting_parity\",",
+            "\"commit_sha\":{},",
+            "\"build_profile\":{},",
+            "\"width\":{},\"height\":{},",
+            "\"mesh_node_count\":{},",
+            "\"legacy_pixel_count\":{},",
+            "\"surfel_count\":{},",
+            "\"prepared_surfel_count\":{},",
+            "\"view\":{{\"object_rotation_radians\":[0.0,0.0,25.0],\"camera_position\":[0.0,0.0,700.0],\"scale\":1000.0,\"z_offset\":50.0}},",
+            "\"light\":{{\"position\":[0.0,0.0,700.0],\"intensity\":500.0}},",
+            "\"normal_lighting\":false,",
+            "\"mask_iou\":{:.8},",
+            "\"reference_recall\":{:.8},",
+            "\"candidate_precision\":{:.8},",
+            "\"mean_absolute_byte_error\":{:.8},",
+            "\"max_byte_error\":{},",
+            "\"different_bytes\":{},",
+            "\"symmetric_contour_distance_pixels\":{{\"mean\":{:.6},\"p95\":{:.6},\"max\":{:.6}}},",
+            "\"mean_shading_byte_error_on_overlap\":{:.8},",
+            "\"surfel_preparation_ms\":{:.6},",
+            "\"legacy_cpu_frame_ms\":{{\"mean\":{:.6},\"median\":{:.6},\"p95\":{:.6},\"max\":{:.6}}},",
+            "\"oriented_surfel_cpu_frame_ms\":{{\"mean\":{:.6},\"median\":{:.6},\"p95\":{:.6},\"max\":{:.6}}},",
+            "\"legacy_over_surfel_mean_frame_time_ratio\":{:.6},",
+            "\"legacy_png\":{},\"surfel_png\":{},\"difference_png\":{}",
+            "}}"
+        ),
+        json_string(commit_sha),
+        json_string(build_profile),
+        width,
+        height,
+        legacy_count,
+        legacy_pixels.len(),
+        surfels.len(),
+        prepared_surfel_count,
+        difference.mask_iou,
+        difference.reference_recall,
+        difference.candidate_precision,
+        difference.mean_absolute_byte_error,
+        difference.max_byte_error,
+        difference.different_bytes,
+        contour.mean_pixels,
+        contour.p95_pixels,
+        contour.maximum_pixels,
+        shading_error,
+        surfel_preparation_ms,
+        legacy_timing.mean_ms,
+        legacy_timing.median_ms,
+        legacy_timing.p95_ms,
+        legacy_timing.max_ms,
+        surfel_timing.mean_ms,
+        surfel_timing.median_ms,
+        surfel_timing.p95_ms,
+        surfel_timing.max_ms,
+        speed_ratio,
+        json_string(&legacy_path.to_string_lossy()),
+        json_string(&surfel_path.to_string_lossy()),
+        json_string(&difference_path.to_string_lossy()),
+    )
+}
+
 fn result_json(
     shape: &str,
     commit_sha: &str,
+    build_profile: &str,
     target_error: f32,
     warmups: usize,
     measured: usize,
@@ -1619,6 +1934,7 @@ fn result_json(
             "  \"schema_version\": 8,\n",
             "  \"benchmark\": \"renderer_qualification\",\n",
             "  \"commit_sha\": {},\n",
+            "  \"build_profile\": {},\n",
             "  \"shape\": \"{}\",\n",
             "  \"target_error\": {:.6},\n",
             "  \"warmup_runs\": {},\n",
@@ -1648,6 +1964,7 @@ fn result_json(
             "}}\n"
         ),
         json_string(commit_sha),
+        json_string(build_profile),
         shape,
         target_error,
         warmups,
@@ -1687,6 +2004,37 @@ fn main() {
     let args: Vec<String> = env::args().collect();
     let shape = argument(&args, "--shape", "sphere");
     let commit_sha = argument(&args, "--commit-sha", "unknown");
+    let build_profile = argument(&args, "--build-profile", "unknown");
+    if args.iter().any(|value| value == "--teapot-parity") {
+        let output_directory = argument(
+            &args,
+            "--teapot-parity-output",
+            "results/phase7/quality/teapot",
+        );
+        let output_json = argument(
+            &args,
+            "--teapot-parity-json",
+            "results/phase7/quality/teapot-parity.json",
+        );
+        let warmups = positive_usize(&args, "--teapot-parity-warmup-frames", 5);
+        let measured = positive_usize(&args, "--teapot-parity-measure-frames", 60);
+        let json = run_teapot_parity(
+            &commit_sha,
+            &build_profile,
+            &output_directory,
+            800,
+            600,
+            warmups,
+            measured,
+        );
+        let path = PathBuf::from(output_json);
+        if let Some(parent) = path.parent().filter(|parent| !parent.as_os_str().is_empty()) {
+            fs::create_dir_all(parent).expect("could not create teapot parity JSON directory");
+        }
+        fs::write(path, &json).expect("could not write teapot parity JSON");
+        print!("{json}");
+        return;
+    }
     let target_error = positive_f32(&args, "--target-error", 0.15);
     let extent = positive_f32(&args, "--bounds-extent", 1.5);
     let warmups = positive_usize(&args, "--warmup-runs", 1);
@@ -1829,7 +2177,6 @@ fn main() {
             &field,
             &result,
             extent,
-            target_error,
             render_width,
             render_height,
             render_pixels_per_unit,
@@ -1845,6 +2192,7 @@ fn main() {
     let json = result_json(
         &shape,
         &commit_sha,
+        &build_profile,
         target_error,
         warmups,
         measured,
@@ -1880,7 +2228,8 @@ mod tests {
         median, parse_positive_f32_list, parse_positive_usize_list, percentile_nearest_rank,
         reference_surface_points, run_field_query_case, run_sampled_sdf_case,
         run_cache_update_comparison, normal_error_metrics, cpu_bytes_to_rgba,
-        surfel_bytes_to_rgba, mean_shading_byte_error,
+        surfel_bytes_to_rgba, mean_shading_byte_error, cpu_bytes_to_surfel_order,
+        symmetric_contour_distance, analytic_fixture_normal,
     };
     use crate::geometry::{
         implicit::Vec3,
@@ -2085,11 +2434,28 @@ mod tests {
 
 
     #[test]
+    fn analytic_fixture_gradients_match_known_cardinal_directions() {
+        let cases = [
+            ("sphere", Vec3::new(1.0, 0.0, 0.0), 1),
+            ("rounded-box", Vec3::new(0.95, 0.0, 0.0), 2),
+            ("capsule", Vec3::new(0.4, 0.0, 0.0), 3),
+            ("composite", Vec3::new(0.5, 0.0, 0.0), 1),
+        ];
+        for (shape, position, material_id) in cases {
+            let normal = analytic_fixture_normal(shape, position, material_id)
+                .expect("fixture gradient should be defined");
+            assert!((normal.x - 1.0).abs() < 1.0e-5, "{shape}: {normal:?}");
+            assert!(normal.y.abs() < 1.0e-5, "{shape}: {normal:?}");
+            assert!(normal.z.abs() < 1.0e-5, "{shape}: {normal:?}");
+        }
+    }
+
+    #[test]
     fn analytic_normal_error_is_small_for_sphere_samples() {
         let field = build_field("sphere");
         let sampler = AdaptiveSurfelSampler::new(SamplerConfig::for_error(0.15)).unwrap();
         let sampled = sampler.sample(&field, bounds(1.5)).unwrap();
-        let metrics = normal_error_metrics(&field, &sampled.surfels, 0.0015);
+        let metrics = normal_error_metrics("sphere", &field, &sampled.surfels);
         assert!(metrics.compared > 0);
         assert!(metrics.mean_degrees < 2.0, "mean normal error: {}", metrics.mean_degrees);
         assert!(metrics.p95_degrees < 5.0, "p95 normal error: {}", metrics.p95_degrees);
@@ -2133,6 +2499,14 @@ mod tests {
         assert_eq!(metrics.mean_pixels, 0.0);
         assert_eq!(metrics.p95_pixels, 0.0);
         assert_eq!(metrics.maximum_pixels, 0.0);
+    }
+
+    #[test]
+    fn legacy_cpu_bytes_can_be_compared_in_surfel_channel_order() {
+        assert_eq!(
+            cpu_bytes_to_surfel_order(&[10, 20, 30, 40]),
+            vec![10, 40, 30, 20]
+        );
     }
 
     #[test]

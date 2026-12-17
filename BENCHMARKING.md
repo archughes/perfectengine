@@ -24,11 +24,11 @@ Run the complete local qualification on the target Windows machine:
 
     .\scripts\qualify-phase7.ps1
 
-The script runs cargo test --all-targets, builds the two benchmark binaries in release mode, and executes fixed sphere, rounded-box, capsule, and composite-union fixtures. Each geometry fixture uses a deterministic 65,536-point implicit-field reference, fixed front/three-quarter/grazing/rotated views, normal-based lighting, and a fixed warm-up/measurement window. It writes PNG captures and JSON results to the ignored results/phase7 directory.
+The script runs cargo test --all-targets, builds the two benchmark binaries in release mode, and executes fixed sphere, rounded-box, capsule, and composite-union fixtures. Each fixture uses a 65,536-point implicit-field render reference, a separate 2,048-point directed-coverage diagnostic, four fixed object orientations (front/three-quarter/grazing/rotated), and two fixed light positions (key and side), yielding eight view/light captures per shape. It writes PNG captures and JSON results to the ignored results/phase7 directory.
 
 The quality output reports:
 
-- Directed surface-to-sample distance and normal angular error against finite-difference field gradients.
+- Directed surface-to-sample distance and normal angular error against independent closed-form primitive gradients; the composite uses the active primitive identified by material attribution.
 - Silhouette IoU, reference recall, candidate precision, false-hole fraction, and symmetric contour distance.
 - Mean shading-byte error over pixels covered by both the dense reference and candidate.
 - Same-geometry CPU Pixel and CPU oriented-surfel frame timing (mean/median/p95/max); surfel preparation cost is reported separately.
@@ -39,6 +39,9 @@ The dense image reference is a high-density sample of the analytic implicit fiel
 The script then runs the legacy CPU/WGPU Pixel matrix at 10k, 100k, and 350k samples for two scene stress profiles and two resolutions. Use -SkipGpuMatrix only when isolating CPU image qualification; that does not satisfy the legacy WGPU baseline requirement.
 
 A consolidated REPORT.md is generated from the JSON files. Raw images, per-frame CSV data, environment metadata, and benchmark summaries remain local and are ignored by Git. Each quality JSON records the current commit SHA; the matrix environment file records commit, branch, OS, architecture, adapter, and benchmark settings.
+
+
+The full runner also produces a numerical teapot parity capture from the actual repository assets. It loads the same MSH nodes and texture data used by the application, compares the legacy CPU Pixel renderer with the CPU oriented-surfel renderer using legacy distance-only lighting, and reproduces the application's default 800x600 camera and light. The JSON records point counts, mask IoU, mean/max byte error, changed-byte count, symmetric contour distance, preparation time, CPU frame timings, and paths to the two renders and difference image. This is a compatibility measurement only; it is not an analytic quality reference or evidence that either renderer is better.
 
 ## Reading results
 

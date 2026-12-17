@@ -21,15 +21,16 @@ The geometry sampler's existing unit suite continues to cover CSG union, interse
 
 ## Reference and quality measurements
 
-For each convex/star-shaped render fixture, the benchmark builds a deterministic 65,536-point reference surface by radial bisection against the implicit field. Reference normals are evaluated from finite-difference field gradients. The reference surface and candidate sample set are both rendered through the production CPU oriented-surfel rasterizer, using a fixed normal-lighting model.
+For each convex/star-shaped render fixture, the benchmark builds a deterministic 65,536-point reference surface by radial bisection against the implicit field. Reference normals use independent closed-form gradients for each analytic primitive; the composite fixture selects the active primitive using the field's material attribution. The reference surface and candidate sample set are both rendered through the production CPU oriented-surfel rasterizer, using a fixed normal-lighting model.
 
-The four fixed object orientations are front, three-quarter, grazing, and rotated. The capture output includes:
+The qualification uses four fixed object orientations (front, three-quarter, grazing, rotated) under two fixed light positions (key and side), for eight view/light cases per fixture. The render reference uses 65,536 surface samples; the separate nearest-neighbor coverage diagnostic uses 2,048 reference points to bound its quadratic work. The capture output includes:
 
 - Directed reference-surface-to-nearest-surfel distance: mean, median, p95, maximum, fraction within target error, and maximum distance relative to target error.
 - Normal angular error against field-gradient normals: mean, median, p95, maximum.
 - Silhouette IoU, reference recall, candidate precision, false-hole fraction, and symmetric contour distance in pixels.
-- Mean absolute shading-byte error over pixels covered by both the dense reference and candidate.
-- Dense reference, candidate surfel, legacy Pixel, and difference PNG captures.
+- Mean absolute shading-byte error over pixels covered by both the dense reference and each renderer; the legacy Pixel value includes its distance-only lighting model and is not a geometry-only comparison.
+- Dense reference, candidate surfel, legacy Pixel, surfel-difference, and legacy-Pixel-difference PNG captures.
+- A separate teapot parity JSON and three PNGs from the actual application asset loaders, with IoU, byte-level image error, contour distance, preparation cost, and CPU frame timing.
 - Renderer preparation cost and per-frame timing summaries.
 
 The dense reference is a high-density sample of the independent implicit-field definition, but both reference and candidate are rasterized by the same CPU surfel renderer. Therefore the image metrics qualify sampling, support coverage, and normals; they do not independently prove that the surfel rasterizer is superior to another rasterization algorithm.
@@ -38,7 +39,7 @@ The dense reference is a high-density sample of the independent implicit-field d
 
 The off-screen SurfelFrameRenderer uses production surfel preparation and raster code, prepares surfels once, and reuses depth/color/frame buffers. The quality harness measures steady-state CPU frame time separately from constructor/preparation time.
 
-For the exact same sampled geometry, the legacy CPU Pixel renderer is measured using the calibrated legacy Pixel adapter. Each orientation reports mean, median, p95, and maximum frame times for both CPU paths.
+For the exact same sampled geometry, the legacy CPU Pixel renderer is measured using the calibrated legacy Pixel adapter. Each view/light case reports mean, median, p95, and maximum frame times for both CPU paths; surfel preparation is reported separately.
 
 The existing perfectengine-benchmark worker measures the legacy CPU and WGPU Pixel paths on identical synthetic datasets. The Phase 7 PowerShell runner uses 10k, 100k, and 350k samples, 800x600 and 1280x720 resolutions, and synthetic-sphere/high-overlap scenes. It records adapter, driver, backend, feature, limit, OS, architecture, branch, and commit metadata where available.
 
@@ -73,8 +74,9 @@ All raw outputs are written under results/phase7 and remain ignored by Git. The 
 - [x] Off-screen oriented-surfel render path reuses prepared surfels and framebuffer allocations.
 - [x] Deterministic captures and machine-readable quality/performance JSON.
 - [x] Silhouette IoU, precision/recall, false-hole fraction, symmetric contour distance, coverage, normal, and shading metrics.
-- [x] Four fixed views and normal-based lighting.
+- [x] Four fixed object orientations under two fixed light positions, yielding eight view/light cases per fixture.
 - [x] Same-geometry CPU Pixel versus CPU oriented-surfel frame timing; preparation is separate.
+- [x] Actual teapot MSH/texture parity capture with matching camera, light, and distance-only surfel lighting.
 - [x] Legacy CPU/WGPU synthetic benchmark matrix with hardware and commit metadata.
 - [x] Consolidated report generator and PowerShell runner.
 

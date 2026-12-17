@@ -44,11 +44,12 @@ foreach ($shape in $shapes) {
     $arguments = @(
         "--shape", $shape,
         "--commit-sha", $commitSha,
+        "--build-profile", "release",
         "--target-error", "0.15",
         "--bounds-extent", "1.5",
         "--warmup-runs", "2",
         "--measure-runs", "10",
-        "--reference-samples", "65536",
+        "--reference-samples", "2048",
         "--field-query-comparison",
         "--field-query-count", "65536",
         "--field-query-warmup-runs", "2",
@@ -68,12 +69,28 @@ foreach ($shape in $shapes) {
     Invoke-Checked $geometryBenchmark $arguments
 }
 
+$teapotOutput = Join-Path $qualityPath "teapot"
+$teapotJson = Join-Path $qualityPath "teapot-parity.json"
+New-Item -ItemType Directory -Force -Path $teapotOutput | Out-Null
+$teapotArguments = @(
+    "--teapot-parity",
+    "--commit-sha", $commitSha,
+    "--build-profile", "release",
+    "--teapot-parity-output", $teapotOutput,
+    "--teapot-parity-json", $teapotJson,
+    "--teapot-parity-warmup-frames", "5",
+    "--teapot-parity-measure-frames", "60"
+)
+Write-Host "Measuring teapot numerical parity..."
+Invoke-Checked $geometryBenchmark $teapotArguments
+
 if (-not $SkipGpuMatrix) {
     Write-Host "Running legacy CPU/WGPU benchmark matrix..."
     $matrixArguments = @(
         "scripts/run_benchmarks.py",
         "--binary", $benchmarkWorker,
         "--renderers", "cpu,gpu",
+        "--build-profile", "release",
         "--resolutions", "800x600,1280x720",
         "--sample-counts", "10000,100000,350000",
         "--scenes", "synthetic-sphere,high-overlap",

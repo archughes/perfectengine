@@ -56,6 +56,7 @@ def main():
     parser.add_argument("--scenes", default="synthetic-sphere,high-overlap")
     parser.add_argument("--warmup-frames", type=int, default=30)
     parser.add_argument("--measure-frames", type=int, default=120)
+    parser.add_argument("--build-profile", default="unknown")
     parser.add_argument("--output-dir", default="results/phase7/performance")
     args = parser.parse_args()
 
@@ -133,6 +134,7 @@ def main():
         "python": sys.version,
         "binary": str(binary),
         "runner_version": 2,
+        "build_profile": args.build_profile,
         "commit_sha": git_value(repo_root, "rev-parse", "HEAD"),
         "branch": git_value(repo_root, "branch", "--show-current"),
         "warmup_frames": args.warmup_frames,
