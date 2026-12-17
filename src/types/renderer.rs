@@ -24,6 +24,8 @@ pub trait Renderer<'a> {
     fn load_pixels(&mut self, new_pixels: Vec<Pixel>);
     fn resize(&mut self, width: u32, height: u32);
 
+    // Optional readback is consumed by the benchmark binary, not the interactive app.
+    #[allow(dead_code)]
     fn readback_rgba(&self) -> Option<&[u8]> {
         None
     }
