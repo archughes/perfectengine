@@ -213,7 +213,7 @@ cargo run --release -- renderer=surfel-cpu teapot
 
 The historical aliases remain available: `gpu`, `cpu`, `surfel-demo`, `gpu-surfel-demo`, `teapot`, and `teapot-surfel`. Do not combine `renderer=...` with the legacy `gpu` or `cpu` backend switch.
 
-If WGPU adapter/device creation or required limits fail, legacy WGPU falls back to legacy CPU Pixel, while native WGPU surfels fall back to the CPU oriented-surfel reference. The console reports the reason and fallback mode. The surfel path uses actual sampled normals for the field demo and element-derived normals for MSH teapot data; normal-free Pixel records are adapted as front-facing surfels.
+If WGPU adapter/device creation or required limits fail, legacy WGPU falls back to legacy CPU Pixel, while native WGPU surfels fall back to the CPU oriented-surfel reference. The console reports the reason and fallback mode. The surfel path uses actual sampled normals for the field demo and element-derived normals for MSH teapot data; normal-free Pixel records are adapted as front-facing surfels. All renderer modes retain the last valid target if a resize cannot allocate its replacement texture or exceeds adapter limits; transient zero-sized minimized-window events are ignored.
 
 Run the Phase 10 target build, tests, and four-mode render/resize/shutdown smoke suite:
 
