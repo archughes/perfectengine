@@ -961,8 +961,8 @@ mod tests {
         assert_eq!(offset_of!(ClearParams, _padding), 8);
         assert_eq!(TRANSFORMED_SURFEL_STRIDE, 6 * 16);
         assert_eq!(TRANSFORMED_SURFEL_STRIDE % 16, 0);
-        assert_eq!(size_of::<crate::types::uniforms::Uniforms>(), 24 * size_of::<f32>());
-        assert_eq!(offset_of!(crate::types::uniforms::Uniforms, z_offset), 23 * size_of::<f32>());
+        assert_eq!(size_of::<crate::types::uniforms::Uniforms>(), 23 * size_of::<f32>());
+        assert_eq!(offset_of!(crate::types::uniforms::Uniforms, z_offset), 22 * size_of::<f32>());
     }
 
     #[test]
