@@ -1,0 +1,148 @@
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RendererMode {
+    LegacyGpu,
+    LegacyCpu,
+    OrientedSurfelCpu,
+    OrientedSurfelGpu,
+}
+
+impl RendererMode {
+    pub fn parse(value: &str) -> Result<Self, String> {
+        match value {
+            "legacy-gpu" => Ok(Self::LegacyGpu),
+            "legacy-cpu" => Ok(Self::LegacyCpu),
+            "surfel-cpu" => Ok(Self::OrientedSurfelCpu),
+            "surfel-gpu" => Ok(Self::OrientedSurfelGpu),
+            _ => Err(format!(
+                "Unknown renderer '{value}'. Expected legacy-gpu, legacy-cpu, surfel-cpu, or surfel-gpu."
+            )),
+        }
+    }
+
+    pub fn uses_gpu(self) -> bool {
+        matches!(self, Self::LegacyGpu | Self::OrientedSurfelGpu)
+    }
+
+    pub fn uses_oriented_surfels(self) -> bool {
+        matches!(self, Self::OrientedSurfelCpu | Self::OrientedSurfelGpu)
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::LegacyGpu => "Legacy WGPU Pixel/WESL",
+            Self::LegacyCpu => "Legacy CPU Pixel",
+            Self::OrientedSurfelCpu => "CPU oriented surfels",
+            Self::OrientedSurfelGpu => "Native WGPU oriented surfels",
+        }
+    }
+}
+
+/// Resolves the explicit selector and compatibility aliases. The four-value
+/// renderer= selector takes precedence over historical scene aliases, while
+/// mixing it with the old gpu/cpu backend switches is rejected as ambiguous.
+pub fn parse_renderer_mode(args: &[String]) -> Result<RendererMode, String> {
+    let mut explicit = None;
+    let mut legacy_backend = None;
+    let mut scene_alias = None;
+    let mut has_field_demo = false;
+
+    for arg in args {
+        if let Some(value) = arg.strip_prefix("renderer=") {
+            if explicit.is_some() {
+                return Err("Specify renderer= only once.".to_string());
+            }
+            explicit = Some(RendererMode::parse(value)?);
+            continue;
+        }
+
+        match arg.as_str() {
+            "gpu" => {
+                if legacy_backend == Some(RendererMode::LegacyCpu) {
+                    return Err("Do not combine 'gpu' and 'cpu'.".to_string());
+                }
+                legacy_backend = Some(RendererMode::LegacyGpu);
+            }
+            "cpu" => {
+                if legacy_backend == Some(RendererMode::LegacyGpu) {
+                    return Err("Do not combine 'gpu' and 'cpu'.".to_string());
+                }
+                legacy_backend = Some(RendererMode::LegacyCpu);
+            }
+            "gpu-surfel-demo" => {
+                scene_alias = Some(RendererMode::OrientedSurfelGpu);
+                has_field_demo = true;
+            }
+            "teapot-surfel" => {
+                scene_alias = Some(RendererMode::OrientedSurfelCpu);
+            }
+            "surfel-demo" => has_field_demo = true,
+            _ => {}
+        }
+    }
+
+    if explicit.is_some() && legacy_backend.is_some() {
+        return Err("Use either renderer=... or the legacy 'gpu'/'cpu' switch, not both.".to_string());
+    }
+
+    Ok(explicit
+        .or(legacy_backend)
+        .or(scene_alias)
+        .unwrap_or(if has_field_demo {
+            RendererMode::OrientedSurfelCpu
+        } else {
+            RendererMode::LegacyGpu
+        }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{parse_renderer_mode, RendererMode};
+
+    fn args(values: &[&str]) -> Vec<String> {
+        values.iter().map(|value| (*value).to_string()).collect()
+    }
+
+    #[test]
+    fn all_four_modes_have_stable_explicit_names() {
+        assert_eq!(RendererMode::parse("legacy-gpu").unwrap(), RendererMode::LegacyGpu);
+        assert_eq!(RendererMode::parse("legacy-cpu").unwrap(), RendererMode::LegacyCpu);
+        assert_eq!(RendererMode::parse("surfel-cpu").unwrap(), RendererMode::OrientedSurfelCpu);
+        assert_eq!(RendererMode::parse("surfel-gpu").unwrap(), RendererMode::OrientedSurfelGpu);
+    }
+
+    #[test]
+    fn legacy_launch_defaults_to_legacy_wgpu() {
+        assert_eq!(parse_renderer_mode(&args(&[])).unwrap(), RendererMode::LegacyGpu);
+        assert_eq!(parse_renderer_mode(&args(&["gpu"])).unwrap(), RendererMode::LegacyGpu);
+        assert_eq!(parse_renderer_mode(&args(&["cpu"])).unwrap(), RendererMode::LegacyCpu);
+    }
+
+    #[test]
+    fn historical_surfel_aliases_keep_their_previous_renderer_choice() {
+        assert_eq!(parse_renderer_mode(&args(&["surfel-demo"])).unwrap(), RendererMode::OrientedSurfelCpu);
+        assert_eq!(parse_renderer_mode(&args(&["gpu-surfel-demo"])).unwrap(), RendererMode::OrientedSurfelGpu);
+        assert_eq!(parse_renderer_mode(&args(&["teapot-surfel"])).unwrap(), RendererMode::OrientedSurfelCpu);
+        assert_eq!(parse_renderer_mode(&args(&["gpu", "surfel-demo"])).unwrap(), RendererMode::LegacyGpu);
+        assert_eq!(parse_renderer_mode(&args(&["cpu", "surfel-demo"])).unwrap(), RendererMode::LegacyCpu);
+    }
+
+    #[test]
+    fn explicit_renderer_selection_is_independent_of_scene_aliases() {
+        assert_eq!(
+            parse_renderer_mode(&args(&["renderer=surfel-gpu", "surfel-demo"])).unwrap(),
+            RendererMode::OrientedSurfelGpu
+        );
+        assert_eq!(
+            parse_renderer_mode(&args(&["renderer=legacy-cpu", "gpu-surfel-demo"])).unwrap(),
+            RendererMode::LegacyCpu
+        );
+    }
+
+    #[test]
+    fn ambiguous_or_unknown_selection_is_rejected() {
+        assert!(parse_renderer_mode(&args(&["gpu", "cpu"])).is_err());
+        assert!(parse_renderer_mode(&args(&["renderer=surfel-cpu", "gpu"])).is_err());
+        assert!(parse_renderer_mode(&args(&["renderer=surfel-cpu", "renderer=legacy-gpu"])).is_err());
+        assert!(parse_renderer_mode(&args(&["renderer=not-a-renderer"])).is_err());
+    }
+}
