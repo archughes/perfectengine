@@ -300,6 +300,8 @@ fn render_prepared_surfel_frame_into(
             canvas_width as f32,
             canvas_height as f32,
         );
+        let center_x = center.0 as f32 + 0.5;
+        let center_y = center.1 as f32 + 0.5;
 
         let lit_color = shade_surfel(world_position, world_normal, surfel.color, light);
 
@@ -363,7 +365,6 @@ fn render_prepared_surfel_frame_into(
             continue;
         }
 
-        let lit_color = shade_surfel(world_position, world_normal, surfel.color, light);
         let line_length_sq = major_length_sq.max(1.0e-8);
 
         for y in min_y..=max_y {
