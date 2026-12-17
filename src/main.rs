@@ -349,7 +349,7 @@ async fn main() {
         create_renderer(renderer_mode, canvas, &texture_creator, &[], false).await
     };
 
-    println!("RENDERER MODE: {}", renderer_mode.label());
+    println!("REQUESTED RENDERER MODE: {}", renderer_mode.label());
 
     // The historical default scene retains its original geometry and ordering.
     // The surfel modes use element-derived teapot normals and adapt the cube's
