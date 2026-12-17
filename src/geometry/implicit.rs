@@ -111,6 +111,254 @@ pub struct FieldProgram {
     root: FieldNode,
 }
 
+/// Stable opcode values for the flattened implicit-field instruction stream.
+#[repr(u32)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FieldOpcode {
+    Sphere = 1,
+    RoundedBox = 2,
+    Capsule = 3,
+    Union = 4,
+    Intersection = 5,
+    Difference = 6,
+    TransformBegin = 7,
+    TransformEnd = 8,
+}
+
+impl FieldOpcode {
+    fn decode(value: u32) -> Option<Self> {
+        match value {
+            1 => Some(Self::Sphere),
+            2 => Some(Self::RoundedBox),
+            3 => Some(Self::Capsule),
+            4 => Some(Self::Union),
+            5 => Some(Self::Intersection),
+            6 => Some(Self::Difference),
+            7 => Some(Self::TransformBegin),
+            8 => Some(Self::TransformEnd),
+            _ => None,
+        }
+    }
+}
+
+/// A 64-byte, 16-byte-aligned instruction record matching a WGSL storage-buffer
+/// layout of two u32 header values, two reserved u32 values, and three vec4<f32>
+/// parameter blocks. Parameters unused by an opcode are zeroed.
+#[repr(C, align(16))]
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct FieldInstruction {
+    pub opcode: u32,
+    pub material_id: u32,
+    pub reserved: [u32; 2],
+    pub params: [[f32; 4]; 3],
+}
+
+// The layout consists only of integer and float arrays, with no implicit padding:
+// 16 bytes of header plus 48 bytes of parameters.
+unsafe impl bytemuck::Zeroable for FieldInstruction {}
+unsafe impl bytemuck::Pod for FieldInstruction {}
+
+impl FieldInstruction {
+    fn new(opcode: FieldOpcode, material_id: u32, params: [[f32; 4]; 3]) -> Self {
+        Self {
+            opcode: opcode as u32,
+            material_id,
+            reserved: [0; 2],
+            params,
+        }
+    }
+}
+
+/// Post-order field bytecode suitable for upload as a compact GPU storage buffer.
+/// The expression-tree FieldProgram remains the authoring and correctness model.
+#[derive(Clone, Debug)]
+pub struct FlatFieldProgram {
+    instructions: Vec<FieldInstruction>,
+    max_value_stack_depth: usize,
+    max_transform_depth: usize,
+}
+
+impl FlatFieldProgram {
+    fn new(instructions: Vec<FieldInstruction>) -> Self {
+        let mut value_stack_depth = 0usize;
+        let mut max_value_stack_depth = 0usize;
+        let mut transform_depth = 0usize;
+        let mut max_transform_depth = 0usize;
+
+        for instruction in &instructions {
+            match FieldOpcode::decode(instruction.opcode)
+                .expect("compiler emitted an unknown field opcode")
+            {
+                FieldOpcode::Sphere | FieldOpcode::RoundedBox | FieldOpcode::Capsule => {
+                    value_stack_depth += 1;
+                    max_value_stack_depth = max_value_stack_depth.max(value_stack_depth);
+                }
+                FieldOpcode::Union | FieldOpcode::Intersection | FieldOpcode::Difference => {
+                    debug_assert!(value_stack_depth >= 2);
+                    value_stack_depth -= 1;
+                }
+                FieldOpcode::TransformBegin => {
+                    transform_depth += 1;
+                    max_transform_depth = max_transform_depth.max(transform_depth);
+                }
+                FieldOpcode::TransformEnd => {
+                    debug_assert!(transform_depth > 0);
+                    transform_depth -= 1;
+                }
+            }
+        }
+
+        debug_assert_eq!(value_stack_depth, 1);
+        debug_assert_eq!(transform_depth, 0);
+        Self {
+            instructions,
+            max_value_stack_depth,
+            max_transform_depth,
+        }
+    }
+
+    pub fn instructions(&self) -> &[FieldInstruction] {
+        &self.instructions
+    }
+
+    pub fn instruction_count(&self) -> usize {
+        self.instructions.len()
+    }
+
+    pub fn max_value_stack_depth(&self) -> usize {
+        self.max_value_stack_depth
+    }
+
+    pub fn max_transform_depth(&self) -> usize {
+        self.max_transform_depth
+    }
+
+    pub fn storage_bytes(&self) -> usize {
+        self.instructions.len() * std::mem::size_of::<FieldInstruction>()
+    }
+
+    /// Returns the instruction records as bytes for a matching GPU storage buffer.
+    pub fn gpu_bytes(&self) -> &[u8] {
+        bytemuck::cast_slice(&self.instructions)
+    }
+
+    /// Evaluates the flattened program with stacks sized from compile-time analysis.
+    pub fn sample(&self, position: Vec3) -> Result<FieldSample, FieldError> {
+        if !position.is_finite() {
+            return Err(FieldError::NonFiniteQuery);
+        }
+
+        let mut local_position = position;
+        let mut values = Vec::with_capacity(self.max_value_stack_depth);
+        let mut transforms = Vec::with_capacity(self.max_transform_depth);
+
+        for instruction in &self.instructions {
+            let opcode = FieldOpcode::decode(instruction.opcode)
+                .expect("flat field program contains an invalid opcode");
+            let p0 = instruction.params[0];
+            let p1 = instruction.params[1];
+
+            match opcode {
+                FieldOpcode::Sphere => {
+                    let center = Vec3::new(p0[0], p0[1], p0[2]);
+                    values.push(FieldSample {
+                        value: (local_position - center).length() - p0[3],
+                        material_id: instruction.material_id,
+                        lipschitz_bound: 1.0,
+                        distance_quality: DistanceQuality::ExactSignedDistance,
+                    });
+                }
+                FieldOpcode::RoundedBox => {
+                    let center = Vec3::new(p0[0], p0[1], p0[2]);
+                    let half_extents = Vec3::new(p0[3], p1[0], p1[1]);
+                    let corner_radius = p1[2];
+                    let q = (local_position - center).abs() - half_extents;
+                    let outside = q.max(Vec3::ZERO).length();
+                    let inside = q.x.max(q.y.max(q.z)).min(0.0);
+                    values.push(FieldSample {
+                        value: outside + inside - corner_radius,
+                        material_id: instruction.material_id,
+                        lipschitz_bound: 1.0,
+                        distance_quality: DistanceQuality::ExactSignedDistance,
+                    });
+                }
+                FieldOpcode::Capsule => {
+                    let a = Vec3::new(p0[0], p0[1], p0[2]);
+                    let b = Vec3::new(p0[3], p1[0], p1[1]);
+                    let radius = p1[2];
+                    let pa = local_position - a;
+                    let ba = b - a;
+                    let denominator = ba.dot(ba);
+                    let h = if denominator > f32::EPSILON {
+                        (pa.dot(ba) / denominator).clamp(0.0, 1.0)
+                    } else {
+                        0.0
+                    };
+                    values.push(FieldSample {
+                        value: (pa - ba * h).length() - radius,
+                        material_id: instruction.material_id,
+                        lipschitz_bound: 1.0,
+                        distance_quality: DistanceQuality::ExactSignedDistance,
+                    });
+                }
+                FieldOpcode::Union => {
+                    let b = values.pop().expect("compiled union has a right operand");
+                    let a = values.pop().expect("compiled union has a left operand");
+                    let chosen = if a.value <= b.value { a } else { b };
+                    values.push(FieldSample {
+                        distance_quality: DistanceQuality::ApproximateSignedDistance,
+                        lipschitz_bound: a.lipschitz_bound.max(b.lipschitz_bound),
+                        ..chosen
+                    });
+                }
+                FieldOpcode::Intersection => {
+                    let b = values.pop().expect("compiled intersection has a right operand");
+                    let a = values.pop().expect("compiled intersection has a left operand");
+                    let chosen = if a.value >= b.value { a } else { b };
+                    values.push(FieldSample {
+                        distance_quality: DistanceQuality::ApproximateSignedDistance,
+                        lipschitz_bound: a.lipschitz_bound.max(b.lipschitz_bound),
+                        ..chosen
+                    });
+                }
+                FieldOpcode::Difference => {
+                    let b = values.pop().expect("compiled difference has a right operand");
+                    let a = values.pop().expect("compiled difference has a left operand");
+                    let cut_value = -b.value;
+                    let (value, material_id) = if cut_value > a.value {
+                        (cut_value, instruction.material_id)
+                    } else {
+                        (a.value, a.material_id)
+                    };
+                    values.push(FieldSample {
+                        value,
+                        material_id,
+                        lipschitz_bound: a.lipschitz_bound.max(b.lipschitz_bound),
+                        distance_quality: DistanceQuality::ApproximateSignedDistance,
+                    });
+                }
+                FieldOpcode::TransformBegin => {
+                    let translation = Vec3::new(p0[0], p0[1], p0[2]);
+                    let rotation = Vec3::new(p1[0], p1[1], p1[2]);
+                    let scale = p0[3];
+                    transforms.push((local_position, scale));
+                    local_position =
+                        inverse_rotate_euler(local_position - translation, rotation) / scale;
+                }
+                FieldOpcode::TransformEnd => {
+                    let (previous_position, scale) =
+                        transforms.pop().expect("compiled transform has a matching begin");
+                    let sample = values.last_mut().expect("transformed child produced a sample");
+                    sample.value *= scale;
+                    local_position = previous_position;
+                }
+            }
+        }
+
+        Ok(values.pop().expect("compiled field program produces one result"))
+    }
+}
+
 #[derive(Clone, Debug)]
 enum FieldNode {
     Sphere {
@@ -267,6 +515,14 @@ impl FieldProgram {
         Ok(self.root.sample(position))
     }
 
+    /// Compiles the expression tree into a flat post-order instruction stream.
+    /// Compile once and reuse the result for repeated CPU queries or GPU upload.
+    pub fn compile(&self) -> FlatFieldProgram {
+        let mut instructions = Vec::new();
+        self.root.append_instructions(&mut instructions);
+        FlatFieldProgram::new(instructions)
+    }
+
     /// Estimates the outward unit normal with central finite differences.
     pub fn normal(&self, position: Vec3, epsilon: f32) -> Result<Option<Vec3>, FieldError> {
         if !epsilon.is_finite() || epsilon <= 0.0 {
@@ -388,6 +644,96 @@ impl FieldNode {
                 let mut sample = child.sample(local);
                 sample.value *= *uniform_scale;
                 sample
+            }
+        }
+    }
+}
+
+
+impl FieldNode {
+    fn append_instructions(&self, instructions: &mut Vec<FieldInstruction>) {
+        match self {
+            Self::Sphere {
+                center,
+                radius,
+                material_id,
+            } => instructions.push(FieldInstruction::new(
+                FieldOpcode::Sphere,
+                *material_id,
+                [[center.x, center.y, center.z, *radius], [0.0; 4], [0.0; 4]],
+            )),
+            Self::RoundedBox {
+                center,
+                half_extents,
+                corner_radius,
+                material_id,
+            } => instructions.push(FieldInstruction::new(
+                FieldOpcode::RoundedBox,
+                *material_id,
+                [
+                    [center.x, center.y, center.z, half_extents.x],
+                    [half_extents.y, half_extents.z, *corner_radius, 0.0],
+                    [0.0; 4],
+                ],
+            )),
+            Self::Capsule {
+                a,
+                b,
+                radius,
+                material_id,
+            } => instructions.push(FieldInstruction::new(
+                FieldOpcode::Capsule,
+                *material_id,
+                [
+                    [a.x, a.y, a.z, b.x],
+                    [b.y, b.z, *radius, 0.0],
+                    [0.0; 4],
+                ],
+            )),
+            Self::Union(left, right) => {
+                left.append_instructions(instructions);
+                right.append_instructions(instructions);
+                instructions.push(FieldInstruction::new(FieldOpcode::Union, 0, [[0.0; 4]; 3]));
+            }
+            Self::Intersection(left, right) => {
+                left.append_instructions(instructions);
+                right.append_instructions(instructions);
+                instructions.push(FieldInstruction::new(FieldOpcode::Intersection, 0, [[0.0; 4]; 3]));
+            }
+            Self::Difference {
+                left,
+                right,
+                cut_material_id,
+            } => {
+                left.append_instructions(instructions);
+                right.append_instructions(instructions);
+                instructions.push(FieldInstruction::new(
+                    FieldOpcode::Difference,
+                    *cut_material_id,
+                    [[0.0; 4]; 3],
+                ));
+            }
+            Self::Transform {
+                child,
+                translation,
+                rotation_euler,
+                uniform_scale,
+            } => {
+                instructions.push(FieldInstruction::new(
+                    FieldOpcode::TransformBegin,
+                    0,
+                    [
+                        [translation.x, translation.y, translation.z, *uniform_scale],
+                        [rotation_euler.x, rotation_euler.y, rotation_euler.z, 0.0],
+                        [0.0; 4],
+                    ],
+                ));
+                child.append_instructions(instructions);
+                instructions.push(FieldInstruction::new(
+                    FieldOpcode::TransformEnd,
+                    0,
+                    [[0.0; 4]; 3],
+                ));
             }
         }
     }
@@ -529,6 +875,74 @@ mod tests {
             -1.0,
             1.0e-4,
         );
+    }
+
+    #[test]
+    fn flattened_program_matches_tree_evaluator_and_has_gpu_stable_layout() {
+        let sphere = FieldProgram::sphere(Vec3::new(-0.35, 0.0, 0.0), 0.9, 10).unwrap();
+        let rounded = FieldProgram::rounded_box(
+            Vec3::new(0.35, 0.0, 0.0),
+            Vec3::new(0.7, 0.55, 0.6),
+            0.12,
+            20,
+        )
+        .unwrap();
+        let capsule = FieldProgram::capsule(
+            Vec3::new(0.0, -0.65, 0.0),
+            Vec3::new(0.0, 0.65, 0.0),
+            0.28,
+            30,
+        )
+        .unwrap();
+        let tree = FieldProgram::difference(
+            FieldProgram::union(sphere, rounded),
+            capsule,
+            99,
+        )
+        .transformed(
+            Vec3::new(0.1, -0.2, 0.15),
+            Vec3::new(0.2, -0.35, 0.4),
+            1.25,
+        )
+        .unwrap()
+        .transformed(
+            Vec3::new(-0.15, 0.05, 0.0),
+            Vec3::new(-0.1, 0.0, 0.2),
+            0.8,
+        )
+        .unwrap();
+
+        let flat = tree.compile();
+        assert_eq!(flat.instruction_count(), 10);
+        assert_eq!(flat.max_value_stack_depth(), 2);
+        assert_eq!(flat.max_transform_depth(), 2);
+        assert_eq!(std::mem::size_of::<super::FieldInstruction>(), 64);
+        assert_eq!(std::mem::align_of::<super::FieldInstruction>(), 16);
+        assert_eq!(flat.storage_bytes(), flat.gpu_bytes().len());
+        assert_eq!(flat.gpu_bytes().len(), flat.instruction_count() * 64);
+
+        for x in -4..=4 {
+            for y in -3..=3 {
+                for z in -2..=2 {
+                    let point = Vec3::new(
+                        x as f32 * 0.25,
+                        y as f32 * 0.3,
+                        z as f32 * 0.35,
+                    );
+                    let expected = tree.sample(point).unwrap();
+                    let actual = flat.sample(point).unwrap();
+                    close(actual.value, expected.value, 2.0e-6);
+                    close(actual.lipschitz_bound, expected.lipschitz_bound, EPS);
+                    assert_eq!(actual.material_id, expected.material_id);
+                    assert_eq!(actual.distance_quality, expected.distance_quality);
+                }
+            }
+        }
+
+        assert!(matches!(
+            flat.sample(Vec3::new(f32::NAN, 0.0, 0.0)),
+            Err(FieldError::NonFiniteQuery)
+        ));
     }
 
     #[test]
