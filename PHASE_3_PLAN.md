@@ -283,7 +283,7 @@ For each reference point, the benchmark measures distance to the nearest generat
 Use `--reference-samples 2048` to set the reference resolution. Suggested quality sweep:
 
 ```powershell
-$errors = @(0.30, 0.20, 0.15, 0.10)
+$errors = @(0.18, 0.15, 0.08, 0.04)
 foreach ($error in $errors) {
     cargo run --release --bin geometry-benchmark -- --shape sphere --target-error $error --warmup-runs 2 --measure-runs 10 --reference-samples 2048 --output "results/local/sphere-$error.json"
     cargo run --release --bin geometry-benchmark -- --shape rounded-box --target-error $error --warmup-runs 2 --measure-runs 10 --reference-samples 2048 --output "results/local/box-$error.json"
@@ -359,3 +359,34 @@ Added `scripts/benchmark-geometry-sweep.ps1` for the next quality/cost compariso
 The script builds the release benchmark once, then runs the three fixtures at target errors 0.30, 0.20, 0.15, and 0.10 (12 runs total by default). It uses two warmups, ten measured runs, and 2,048 reference samples. It writes one JSON file per run plus `summary.csv` under `results/local/geometry-sweep`. The output directory is ignored by Git.
 
 Optional parameters allow changing the target-error list, fixture list, warmup/measurement counts, reference sample count, and output directory. The script has been added to the branch but has not yet been executed locally; verify the script itself as part of the next handback.
+
+
+### 12.13 User-reported quality-sweep results and octree threshold analysis
+
+The user executed the original 12-run sweep at target errors 0.30, 0.20, 0.15, and 0.10. All 12 benchmark runs completed and the script produced the JSON result set and `summary.csv`.
+
+The default sampling bounds are a 3 × 3 × 3 cube, whose root diagonal is `sqrt(27) = 5.1961524`. Eight-way octree subdivision halves the cell diagonal at each depth. The relevant retained-leaf diagonals are therefore:
+
+| Subdivision depth | Leaf diagonal |
+|---:|---:|
+| 5 | 0.16237976 |
+| 6 | 0.08118988 |
+| 7 | 0.04059494 |
+| 8 | 0.02029747 |
+
+Because subdivision stops when the cell diagonal is less than or equal to `target_error`, the original sweep exercised only two distinct cell-size levels:
+- `0.30` and `0.20` both stop at depth 5.
+- `0.15` and `0.10` both stop at depth 6.
+
+This explains the broad plateaus. The target also affects the deduplication bin width (`target_error * 0.25`), so surfel counts can still vary within a shared octree depth. Smaller nominal targets do not necessarily produce a strictly larger surfel count because the spatial-bin alignment and sample positions change.
+
+The important quality/cost transition is between depth 5 and depth 6. From target 0.20 to 0.15, coverage p95 improves by approximately 47–50% for the three fixtures, while generation time rises by roughly 3.5× for the sphere, 5.0× for the rounded box, and 3.6× for the capsule. This is a substantial quality improvement at a clear computational cost.
+
+The next nominal tightening, 0.15 to 0.10, remains at depth 6. Coverage changes little:
+- Sphere p95: 0.03149 to 0.03012; maximum: 0.04168 to 0.04041.
+- Rounded box p95: 0.02853 to 0.02856; maximum: 0.03720 to 0.03729 (effectively unchanged/slightly worse).
+- Capsule p95: 0.03144 to 0.03044; maximum: 0.04200 to 0.03947.
+
+Accordingly, the original data does not justify a general recommendation to use target 0.10 over 0.15. For these fixtures and this sampler configuration, 0.15 is a sensible provisional operating point; the depth-7/8 runs are needed to map the next quality/cost transitions rather than interpolating between nominal tolerances that share a depth.
+
+Updated `scripts/benchmark-geometry-sweep.ps1` defaults to `0.18, 0.15, 0.08, 0.04`, which should exercise depths 5, 6, 7, and 8 respectively under the current default bounds. Its summary now includes `MaximumLeafDiagonal` so the effective spatial scale is explicit. The updated script has not yet been executed locally.
