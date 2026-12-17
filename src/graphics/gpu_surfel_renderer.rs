@@ -287,7 +287,9 @@ impl GpuSurfelFrameRenderer {
             canvas_width,
             canvas_height,
             diagnostics,
-            frame_bytes: Vec::new(),
+            frame_bytes: Vec::with_capacity(
+                canvas_width as usize * canvas_height as usize * size_of::<u32>(),
+            ),
         };
         renderer.set_surfels(surfels);
         renderer
@@ -428,7 +430,8 @@ impl GpuSurfelFrameRenderer {
         match task::block_on(receiver.recv_async()) {
             Ok(Ok(())) => {
                 let mapped = slice.get_mapped_range();
-                self.frame_bytes = bytemuck::cast_slice(&mapped).to_vec();
+                self.frame_bytes.clear();
+                self.frame_bytes.extend_from_slice(bytemuck::cast_slice(&mapped));
                 drop(mapped);
                 self.frame_buffers.staging.unmap();
             }
@@ -472,6 +475,7 @@ impl GpuSurfelFrameRenderer {
             &self.clear_params,
         );
         self.frame_bytes.clear();
+        self.frame_bytes.reserve(width as usize * height as usize * size_of::<u32>());
         self.rebuild_batches();
         true
     }
