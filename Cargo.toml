@@ -21,3 +21,12 @@ version = "0.6.0"
 
 [build-dependencies]
 wesl = "0.6.0"
+
+# Keep Serde and its derive macro on a matching, non-yanked release.
+[dependencies.serde]
+version = "=1.0.230"
+features = ["derive"]
+
+[build-dependencies.serde]
+version = "=1.0.230"
+features = ["derive"]
