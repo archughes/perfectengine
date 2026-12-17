@@ -52,6 +52,33 @@ fn positive_usize(args: &[String], name: &str, default: usize) -> usize {
         .unwrap_or_else(|| panic!("{name} must be a positive integer"))
 }
 
+fn parse_positive_f32_list(value: &str) -> Result<Vec<f32>, String> {
+    let mut values = Vec::new();
+    for token in value.split(',') {
+        let parsed = token
+            .trim()
+            .parse::<f32>()
+            .map_err(|_| format!("invalid numeric value: {token}"))?;
+        if !parsed.is_finite() || parsed <= 0.0 {
+            return Err(format!("value must be finite and positive: {token}"));
+        }
+        if values.contains(&parsed) {
+            return Err(format!("duplicate value: {token}"));
+        }
+        values.push(parsed);
+    }
+    if values.is_empty() {
+        return Err("at least one value is required".to_string());
+    }
+    Ok(values)
+}
+
+fn positive_f32_list(args: &[String], name: &str, default: &str) -> Vec<f32> {
+    let value = argument(args, name, default);
+    parse_positive_f32_list(&value)
+        .unwrap_or_else(|error| panic!("{name}: {error}"))
+}
+
 fn build_field(shape: &str) -> FieldProgram {
     match shape {
         "sphere" => FieldProgram::sphere(Vec3::ZERO, 1.0, 1),
@@ -241,6 +268,22 @@ fn reference_pixels(points: &[Vec3], pixels_per_world_unit: f32) -> Vec<Pixel> {
         .collect()
 }
 
+fn scale_pixel_footprints(pixels: &[Pixel], scale: f32) -> Vec<Pixel> {
+    assert!(
+        scale.is_finite() && scale > 0.0,
+        "footprint scale must be finite and positive"
+    );
+    let mut scaled = pixels.to_vec();
+    for pixel in &mut scaled {
+        pixel.size_factor *= scale;
+        assert!(
+            pixel.size_factor.is_finite() && pixel.size_factor > 0.0,
+            "scaled pixel footprint must remain finite and positive"
+        );
+    }
+    scaled
+}
+
 fn render_with_timings(
     pixels: &[Pixel],
     view: &ViewState,
@@ -378,12 +421,14 @@ fn run_render_comparison(
     reference_sample_count: usize,
     warmups: usize,
     measured: usize,
+    footprint_scales: &[f32],
     output_directory: &str,
 ) -> String {
     let reference_points =
         reference_surface_points(field, bounds_extent, reference_sample_count);
     let reference = reference_pixels(&reference_points, pixels_per_world_unit);
-    let candidate = result.to_pixels(1, |_| [1.0, 1.0, 1.0, 1.0]);
+    let candidate_base = result.to_pixels(1, |_| [1.0, 1.0, 1.0, 1.0]);
+    assert!(!footprint_scales.is_empty(), "at least one footprint scale is required");
 
     // This exactly matches the current CPU renderer's constant projection scale.
     let camera_z = 20.0;
@@ -415,20 +460,68 @@ fn run_render_comparison(
 
     let (reference_frame, reference_timing) =
         render_with_timings(&reference, &view, &light, width, height, warmups, measured);
-    let (candidate_frame, candidate_timing) =
-        render_with_timings(&candidate, &view, &light, width, height, warmups, measured);
-    let difference = compare_rendered_frames(&reference_frame, &candidate_frame)
-        .expect("rendered reference and candidate frames must have equal RGBA sizes");
 
     let output = PathBuf::from(output_directory);
     fs::create_dir_all(&output).expect("could not create render comparison directory");
     let reference_path = output.join(format!("{shape}-reference.png"));
-    let candidate_path = output.join(format!("{shape}-surfel.png"));
-    let difference_path = output.join(format!("{shape}-difference.png"));
     save_rgba_png(&reference_path, width, height, &reference_frame);
-    save_rgba_png(&candidate_path, width, height, &candidate_frame);
-    let diff_image = difference_visualization(&reference_frame, &candidate_frame);
-    save_rgba_png(&difference_path, width, height, &diff_image);
+    let reference_opaque_pixels = reference_frame
+        .chunks_exact(4)
+        .filter(|pixel| pixel[0] != 0)
+        .count();
+
+    let mut sweep_entries = Vec::with_capacity(footprint_scales.len());
+    for &footprint_scale in footprint_scales {
+        let candidate = scale_pixel_footprints(&candidate_base, footprint_scale);
+        let (candidate_frame, candidate_timing) =
+            render_with_timings(&candidate, &view, &light, width, height, warmups, measured);
+        let difference = compare_rendered_frames(&reference_frame, &candidate_frame)
+            .expect("rendered reference and candidate frames must have equal RGBA sizes");
+
+        let scale_tag = format!("{:.3}_{:08x}", footprint_scale, footprint_scale.to_bits())
+            .replace('.', "_");
+        let candidate_path = output.join(format!("{shape}-surfel-scale-{scale_tag}.png"));
+        let difference_path = output.join(format!("{shape}-difference-scale-{scale_tag}.png"));
+        save_rgba_png(&candidate_path, width, height, &candidate_frame);
+        let diff_image = difference_visualization(&reference_frame, &candidate_frame);
+        save_rgba_png(&difference_path, width, height, &diff_image);
+
+        sweep_entries.push(format!(
+            concat!(
+                "{{",
+                "\"footprint_scale\":{:.6},",
+                "\"surfel_render_ms\":{{\"mean\":{:.6},\"median\":{:.6},\"p95\":{:.6},\"max\":{:.6}}},",
+                "\"surfel_opaque_pixels\":{},",
+                "\"intersection_pixels\":{},",
+                "\"union_pixels\":{},",
+                "\"mask_iou\":{:.8},",
+                "\"reference_recall\":{:.8},",
+                "\"surfel_precision\":{:.8},",
+                "\"mean_absolute_byte_error\":{:.8},",
+                "\"max_byte_error\":{},",
+                "\"different_bytes\":{},",
+                "\"surfel_png\":{},",
+                "\"difference_png\":{}",
+                "}}"
+            ),
+            footprint_scale,
+            candidate_timing.mean_ms,
+            candidate_timing.median_ms,
+            candidate_timing.p95_ms,
+            candidate_timing.max_ms,
+            difference.candidate_opaque_pixels,
+            difference.intersection_pixels,
+            difference.union_pixels,
+            difference.mask_iou,
+            difference.reference_recall,
+            difference.candidate_precision,
+            difference.mean_absolute_byte_error,
+            difference.max_byte_error,
+            difference.different_bytes,
+            json_string(&candidate_path.to_string_lossy()),
+            json_string(&difference_path.to_string_lossy()),
+        ));
+    }
 
     format!(
         concat!(
@@ -438,20 +531,9 @@ fn run_render_comparison(
             "\"pixels_per_world_unit\":{:.6},",
             "\"reference_surface_samples\":{},",
             "\"reference_render_ms\":{{\"mean\":{:.6},\"median\":{:.6},\"p95\":{:.6},\"max\":{:.6}}},",
-            "\"surfel_render_ms\":{{\"mean\":{:.6},\"median\":{:.6},\"p95\":{:.6},\"max\":{:.6}}},",
             "\"reference_opaque_pixels\":{},",
-            "\"surfel_opaque_pixels\":{},",
-            "\"intersection_pixels\":{},",
-            "\"union_pixels\":{},",
-            "\"mask_iou\":{:.8},",
-            "\"reference_recall\":{:.8},",
-            "\"surfel_precision\":{:.8},",
-            "\"mean_absolute_byte_error\":{:.8},",
-            "\"max_byte_error\":{},",
-            "\"different_bytes\":{},",
-            "\"reference_png\":{},",
-            "\"surfel_png\":{},",
-            "\"difference_png\":{}",
+            "\"footprint_sweep\":[{}],",
+            "\"reference_png\":{}",
             "}}"
         ),
         width,
@@ -462,23 +544,9 @@ fn run_render_comparison(
         reference_timing.median_ms,
         reference_timing.p95_ms,
         reference_timing.max_ms,
-        candidate_timing.mean_ms,
-        candidate_timing.median_ms,
-        candidate_timing.p95_ms,
-        candidate_timing.max_ms,
-        difference.reference_opaque_pixels,
-        difference.candidate_opaque_pixels,
-        difference.intersection_pixels,
-        difference.union_pixels,
-        difference.mask_iou,
-        difference.reference_recall,
-        difference.candidate_precision,
-        difference.mean_absolute_byte_error,
-        difference.max_byte_error,
-        difference.different_bytes,
+        reference_opaque_pixels,
+        sweep_entries.join(","),
         json_string(&reference_path.to_string_lossy()),
-        json_string(&candidate_path.to_string_lossy()),
-        json_string(&difference_path.to_string_lossy()),
     )
 }
 
@@ -503,7 +571,7 @@ fn result_json(
     format!(
         concat!(
             "{{\n",
-            "  \"schema_version\": 3,\n",
+            "  \"schema_version\": 4,\n",
             "  \"benchmark\": \"adaptive_surfel_generation\",\n",
             "  \"shape\": \"{}\",\n",
             "  \"target_error\": {:.6},\n",
@@ -582,6 +650,8 @@ fn main() {
         positive_usize(&args, "--render-reference-samples", 65_536);
     let render_warmups = positive_usize(&args, "--render-warmup-frames", 1);
     let render_measured = positive_usize(&args, "--render-measure-frames", 3);
+    let render_footprint_scales =
+        positive_f32_list(&args, "--render-footprint-scales", "1.0");
     let render_output =
         argument(&args, "--render-output", "results/local/render-comparison");
 
@@ -632,6 +702,7 @@ fn main() {
             render_reference_samples,
             render_warmups,
             render_measured,
+            &render_footprint_scales,
             &render_output,
         )
     } else {
@@ -666,15 +737,15 @@ fn main() {
 #[cfg(test)]
 mod tests {
     use super::{
-        build_field, bounds, coverage_metrics, median, percentile_nearest_rank,
-        reference_surface_points,
+        build_field, bounds, coverage_metrics, median, parse_positive_f32_list,
+        percentile_nearest_rank, reference_surface_points,
     };
     use crate::geometry::{
         implicit::Vec3,
         sampling::{AdaptiveSurfelSampler, SamplerConfig, Surfel},
     };
     use crate::graphics::cpu_renderer::render_cpu_frame;
-    use crate::types::{light::Light, view_state::ViewState};
+    use crate::types::{light::Light, pixel::Pixel, view_state::ViewState};
 
     #[test]
     fn rendered_frame_comparison_reports_mask_overlap_and_byte_error() {
@@ -697,6 +768,34 @@ mod tests {
         assert_eq!(metrics.reference_recall, 0.5);
         assert_eq!(metrics.candidate_precision, 0.5);
         assert_eq!(metrics.different_bytes, 8);
+    }
+
+    #[test]
+    fn footprint_scale_list_parses_positive_unique_values() {
+        assert_eq!(
+            parse_positive_f32_list("0.5, 0.65,1.0").unwrap(),
+            vec![0.5, 0.65, 1.0]
+        );
+        assert!(parse_positive_f32_list("").is_err());
+        assert!(parse_positive_f32_list("0.5,NaN").is_err());
+        assert!(parse_positive_f32_list("0.5,0").is_err());
+        assert!(parse_positive_f32_list("0.5,0.5").is_err());
+    }
+
+    #[test]
+    fn scaled_footprints_change_only_pixel_size_factor() {
+        let source = [Pixel {
+            id: 4, x: 1.0, y: 2.0, z: 3.0,
+            r: 0.1, g: 0.2, b: 0.3, a: 0.4,
+            size_factor: 0.8,
+        }];
+        let scaled = super::scale_pixel_footprints(&source, 0.5);
+        assert_eq!(scaled.len(), 1);
+        assert_eq!(scaled[0].id, source[0].id);
+        assert_eq!((scaled[0].x, scaled[0].y, scaled[0].z), (1.0, 2.0, 3.0));
+        assert_eq!((scaled[0].r, scaled[0].g, scaled[0].b, scaled[0].a), (0.1, 0.2, 0.3, 0.4));
+        assert!((scaled[0].size_factor - 0.4).abs() < f32::EPSILON);
+        assert!((source[0].size_factor - 0.8).abs() < f32::EPSILON);
     }
 
     #[test]
