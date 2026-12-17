@@ -21,7 +21,7 @@ if ($TargetError -le 0 -or [double]::IsNaN($TargetError) -or [double]::IsInfinit
 if ($WarmupRuns -lt 1 -or $MeasureRuns -lt 1) {
     throw "WarmupRuns and MeasureRuns must be positive."
 }
-if ($SdfQueryCount -lt 1 -or $SdfQueryWarmupRuns -lt 0 -or $SdfQueryMeasureRuns -lt 1) {
+if ($SdfQueryCount -lt 1 -or $SdfQueryWarmupRuns -lt 1 -or $SdfQueryMeasureRuns -lt 1) {
     throw "SDF query count/measurement settings are invalid."
 }
 if ($CacheUpdateMeasureRuns -lt 1) {
