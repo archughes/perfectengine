@@ -53,7 +53,7 @@ Publish a concise comparison table containing:
 
 ## Acceptance criteria
 
-- [ ] All three renderer paths remain independently selectable.
+- [ ] Legacy CPU Pixel, legacy WGPU Pixel, CPU oriented-surfel, and native WGPU oriented-surfel modes remain independently selectable.
 - [ ] Existing legacy launch behavior is preserved.
 - [ ] Fallback behavior is deterministic and tested.
 - [ ] The full build, test, and interactive smoke suite passes.

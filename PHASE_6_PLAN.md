@@ -1,4 +1,4 @@
-# Phase 6 — Renderer Integration and Optimization
+# Phase 6 — Renderer Integration Checkpoint
 
 ## Scope
 
