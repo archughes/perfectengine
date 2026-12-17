@@ -126,10 +126,12 @@ def main():
     lines += ["", "## Capacity and lifecycle smoke checks", ""]
     if smoke and "_error" not in smoke:
         adapter = smoke.get("adapter", {})
+        budget = smoke.get("surfel_budget")
+        budget_text = f"{budget:,}" if isinstance(budget, int) else "n/a"
         lines += [
             f"- Adapter: {adapter.get('name', 'n/a')} ({adapter.get('backend', 'n/a')}; {adapter.get('driver', 'n/a')})",
             f"- Empty scene transparent: {smoke.get('empty_scene_transparent')}",
-            f"- Surfel budget: {smoke.get('surfel_budget', 'n/a'):,}",
+            f"- Surfel budget: {budget_text}",
             f"- Repeated frame deterministic: {smoke.get('repeated_frame_deterministic')}",
             f"- Visible pixels at 350k: {smoke.get('nontransparent_pixels', 'n/a')}",
             f"- Resize to 640x480: {smoke.get('resize_640x480_passed')}",
@@ -152,6 +154,10 @@ def main():
         lines += ["## Artifact errors", ""] + [f"- {error}" for error in errors] + [""]
     if len(records) != 4:
         lines += [f"**Incomplete:** found {len(records)} fixture JSON files; four are required.", ""]
+    if all_views != 32:
+        lines += [f"**Incomplete:** found {all_views} view comparisons; 32 are required.", ""]
+    if smoke is None:
+        lines += ["**Incomplete:** capacity smoke JSON is missing.", ""]
 
     output.parent.mkdir(parents=True, exist_ok=True)
     output.write_text("\n".join(lines), encoding="utf-8")
