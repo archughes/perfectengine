@@ -272,17 +272,29 @@ impl Renderer<'_> for SurfelRenderer<'_> {
     }
 
     fn resize(&mut self, width: u32, height: u32) {
-        self.canvas_width = width;
-        self.canvas_height = height;
+        if width == 0 || height == 0 {
+            return;
+        }
+        let texture = match self.texture_creator.create_texture_streaming(
+            PixelFormatEnum::RGBA8888,
+            width,
+            height,
+        ) {
+            Ok(texture) => texture,
+            Err(error) => {
+                eprintln!("Ignoring CPU surfel resize to {}x{}: {error}", width, height);
+                return;
+            }
+        };
+
         let pixel_count = width as usize * height as usize;
         self.depth_buffer.resize(pixel_count, f32::NEG_INFINITY);
         self.color_buffer.resize(pixel_count, [0; 4]);
         self.frame_rgba.clear();
         self.frame_rgba.reserve(pixel_count.saturating_mul(4));
-        self.texture = self
-            .texture_creator
-            .create_texture_streaming(PixelFormatEnum::RGBA8888, width, height)
-            .unwrap();
+        self.texture = texture;
+        self.canvas_width = width;
+        self.canvas_height = height;
     }
 }
 
