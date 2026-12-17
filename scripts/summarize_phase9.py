@@ -200,7 +200,14 @@ def matrix_section(grouped, errors, run_count):
         "Buffer footprints are source-layout estimates, not driver-reported resident-memory telemetry.",
         "",
     ]
-    if high_deltas:
+    if len(high_deltas) < 2 or paired_configs < 12:
+        lines += [
+            "### Predeclared performance gate",
+            "",
+            f"Inconclusive: the gate requires at least two paired repeat runs and all 12 core configurations; found {len(high_deltas)} high-load repeat(s) and {paired_configs}/12 paired configurations.",
+            "",
+        ]
+    else:
         high_delta = median(high_deltas)
         regressions = [
             item for item in deltas_by_config
@@ -221,13 +228,6 @@ def matrix_section(grouped, errors, run_count):
             for scene, samples, width, height, delta in regressions:
                 lines.append(f"- {scene}, {samples:,} samples, {width}x{height}: {fmt(delta, 2)}% p95 change.")
             lines.append("")
-    else:
-        lines += [
-            "### Predeclared performance gate",
-            "",
-            "Inconclusive: high-overlap, 350,000 samples, 1280x720 paired results are missing.",
-            "",
-        ]
     if errors:
         lines += ["### Matrix errors / unsupported configurations", ""]
         lines.extend(f"- {entry}" for entry in errors)
