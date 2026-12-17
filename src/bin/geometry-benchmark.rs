@@ -1364,6 +1364,7 @@ fn main() {
         &field_query_comparison,
         &gpu_field_query_comparison,
         &sampled_sdf_comparison,
+        &cache_update_comparison,
         &render_comparison,
     );
 
@@ -1383,10 +1384,10 @@ mod tests {
         build_field, bounds, composite_query_field, coverage_metrics, field_query_points,
         median, parse_positive_f32_list, parse_positive_usize_list, percentile_nearest_rank,
         reference_surface_points, run_field_query_case, run_sampled_sdf_case,
+        run_cache_update_comparison,
     };
     use crate::geometry::{
         implicit::Vec3,
-        cache::{ProceduralGeometry, SurfelCacheState},
         sampled_sdf::SampledSdf,
         sampling::{AdaptiveSurfelSampler, SamplerConfig, Surfel},
     };
