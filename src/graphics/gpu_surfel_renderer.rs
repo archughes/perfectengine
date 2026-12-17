@@ -248,6 +248,7 @@ impl GpuSurfelFrameRenderer {
 
         assert!(
             limits.max_compute_workgroup_size_x >= WORKGROUP_SIZE as u32
+                && limits.max_compute_workgroup_size_y >= CLEAR_WORKGROUP_SIZE
                 && limits.max_compute_invocations_per_workgroup >= WORKGROUP_SIZE as u32,
             "Adapter does not support the native surfel renderer's 64-thread workgroup",
         );
