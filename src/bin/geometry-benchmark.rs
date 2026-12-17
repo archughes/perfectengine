@@ -625,7 +625,7 @@ fn run_sampled_sdf_case(
             "\"sampled_grid_speedup_vs_tree\":{:.6},",
             "\"query_checksum_delta\":{:.10},",
             "\"interpolation_error\":{{\"mean_absolute\":{:.10},\"rms\":{:.10},\"p95_absolute\":{:.10},\"max_absolute\":{:.10}}}",
-            "}"
+            "}}"
         ),
         json_string(label),
         resolution,
