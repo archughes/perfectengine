@@ -688,6 +688,8 @@ fn build_batches(
     surfels: &[GpuSurfel],
     batch_capacity: usize,
 ) -> Vec<SurfelBatch> {
+    assert!(batch_capacity > 0, "native surfel batch capacity must be non-zero");
+    assert!(surfels.len() <= u32::MAX as usize, "native GPU surfel index space exceeds u32");
     let mut batches = Vec::with_capacity(surfels.len().div_ceil(batch_capacity));
     for (batch_number, chunk) in surfels.chunks(batch_capacity).enumerate() {
         let base_index = batch_number * batch_capacity;
@@ -810,15 +812,14 @@ fn framebuffer_fits_limits(
 }
 
 async fn request_device(adapter: &wgpu::Adapter) -> (wgpu::Device, wgpu::Queue) {
+    // Request only capabilities the selected adapter actually advertises.
+    // Individual buffer, texture, and dispatch sizes are still checked below.
+    let required_limits = adapter.limits();
     adapter
         .request_device(&wgpu::DeviceDescriptor {
             label: Some("Native Oriented-Surfel Device"),
             required_features: wgpu::Features::default(),
-            required_limits: wgpu::Limits {
-                max_texture_dimension_1d: 4096,
-                max_texture_dimension_2d: 4096,
-                ..wgpu::Limits::default()
-            },
+            required_limits, 
             memory_hints: wgpu::MemoryHints::Performance,
             trace: wgpu::Trace::Off,
         })
