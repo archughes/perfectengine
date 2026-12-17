@@ -26,6 +26,7 @@ const FRAME_DURATION: Duration = Duration::from_millis(1000 / FPS as u64);
 async fn main() {
     let mut gpu_enabled = true;
     let mut framerate_log = false;
+    let mut gpu_info = false;
     let mut fullscreen = false;
     let mut width: Option<u32> = None;
     let mut height: Option<u32> = None;
@@ -40,6 +41,7 @@ async fn main() {
                 "gpu" => gpu_enabled = true,
                 "cpu" => gpu_enabled = false,
                 "framerate" => framerate_log = true,
+                "gpu-info" => gpu_info = true,
                 "fullscreen" => fullscreen = true,
                 _ if width_regex.is_match(arg) => {
                     if let Some(caps) = width_regex.captures(arg) {
@@ -51,7 +53,7 @@ async fn main() {
                         height = caps.get(1).map(|m| m.as_str().parse().unwrap());
                     }
                 }
-                _ => panic!("Invalid argument: {}. Please use 'framerate', 'fullscreen', 'w={{}}', or 'h={{}}'.", arg),
+                _ => panic!("Invalid argument: {}. Please use 'gpu', 'cpu', 'gpu-info', 'framerate', 'fullscreen', 'w={{}}', or 'h={{}}'.", arg),
             }
         }
     }
@@ -85,6 +87,29 @@ async fn main() {
     } else {
         Box::new(CpuRenderer::new(canvas, &texture_creator))
     };
+
+    // Adapter metadata is intentionally opt-in so normal startup stays quiet.
+    if gpu_info {
+        match renderer.diagnostics() {
+            Some(info) => {
+                println!("GPU ADAPTER: {}", info.adapter_name);
+                println!("Backend: {}", info.backend);
+                println!("Device type: {}", info.device_type);
+                println!("Driver: {}", info.driver);
+                println!("Driver info: {}", info.driver_info);
+                println!("Vendor/device: {:#06x}/{:#06x}", info.vendor_id, info.device_id);
+                println!("Max 2D texture dimension: {}", info.max_texture_dimension_2d);
+                println!("Max storage binding: {} bytes", info.max_storage_buffer_binding_size);
+                println!("Max buffer: {} bytes", info.max_buffer_size);
+                println!("Max compute workgroups/dimension: {}", info.max_compute_workgroups_per_dimension);
+                println!("Max compute workgroup X: {}", info.max_compute_workgroup_size_x);
+                println!("Max compute invocations/workgroup: {}", info.max_compute_invocations_per_workgroup);
+                println!("Enabled features: {}", info.enabled_features);
+                println!("Timestamp queries: {}", info.adapter_supports_timestamp_queries);
+            }
+            None => println!("GPU adapter diagnostics are unavailable for the CPU renderer."),
+        }
+    }
 
     let mut pixel_count = 0;
     let (pixels, count) = helpers::test_helper::generate_cube_pixels(1, 1000000, 23.0);

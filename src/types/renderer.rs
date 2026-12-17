@@ -22,8 +22,12 @@ pub struct RendererDiagnostics {
 pub trait Renderer<'a> {
     fn render(&mut self, view_state: &ViewState, light: &Light);
     fn load_pixels(&mut self, new_pixels: Vec<Pixel>);
+    // The interactive app calls resize; the standalone benchmark has no window event loop.
+    #[allow(dead_code)]
     fn resize(&mut self, width: u32, height: u32);
 
+    // Optional readback is consumed by the benchmark binary, not the interactive app.
+    #[allow(dead_code)]
     fn readback_rgba(&self) -> Option<&[u8]> {
         None
     }
