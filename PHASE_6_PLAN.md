@@ -13,6 +13,7 @@ The objective is to move the Phase 3 implicit-field and adaptive-surfel architec
 - SurfelRenderer is a direct CPU reference renderer. It projects each surfel tangent frame into a screen-space ellipse, uses depth testing, preserves material color, and applies diffuse lighting from the surfel normal.
 - The same geometry can be sent through the existing WGPU Pixel renderer using the calibrated Phase 3 compatibility adapter. That adapter deliberately drops normals and retains the old square-splat behavior.
 - The default application and its legacy Pixel/Gmsh scene remain unchanged.
+- A teapot comparison mode loads the original `mesh_output.msh` node set for both the legacy Pixel view (`teapot`) and direct oriented-surfel view (`teapot-surfel`); the surfel path derives normals from the MSH surface elements.
 - No claim is made that the current WGPU path is an oriented-surfel renderer.
 
 ## Validation status
@@ -41,7 +42,8 @@ Check the following:
 - The direct CPU surfel path opens and displays all three material groups and the cutout, with no missing geometry or persistent artifacts.
 - Dragging the left mouse button rotates the scene; camera and light controls still function.
 - Resizing the window preserves the expected projection and updates the texture dimensions.
-- The WGPU compatibility path produces the same sampled geometry with the expected legacy square-splat appearance.
+- The WGPU compatibility path produces the same sampled geometry with the expected legacy square-splat appearance; it is not a native oriented-surfel implementation.
+- The original teapot and teapot-surfel modes use the same MSH nodes, point count, initial mesh rotation, camera, and source texture colors; compare silhouette, coverage, and grazing-angle behavior.
 - The legacy default path still loads the cube and Gmsh asset.
 - Record startup sampling time, emitted surfel count, CPU frame time, and GPU compatibility frame time.
 

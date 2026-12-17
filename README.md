@@ -10,6 +10,8 @@ Command line arguments to be used:
     <li><b>cpu</b>: runs in CPU mode</li>
     <li><b>gpu-info</b>: prints GPU adapter, driver, and device limits</li>
     <li><b>surfel-demo</b>: runs the Phase 6 implicit-field and oriented-surfel demo</li>
+    <li><b>teapot</b>: renders only the original textured teapot through the legacy Pixel/WESL renderer</li>
+    <li><b>teapot-surfel</b>: renders the same MSH node set as oriented surfels</li>
     <li><b>fullscreen</b>: runs in fullscreen mode</li>
     <li><b>framerate</b>: shows framerate in the command line</li>
     <li><b>w=[width]</b>: sets the width</li>
@@ -92,7 +94,16 @@ cargo run --release -- gpu surfel-demo gpu-info framerate
 
 That compatibility route converts surfels through the calibrated Phase 3 Pixel adapter. It retains the existing screen-aligned square-splat behavior and discards normals; it is not the native WGPU oriented-surfel renderer.
 
-The legacy application remains available with the existing command:
+For a direct comparison against the original teapot render, launch:
+
+```powershell
+cargo run --release -- teapot
+cargo run --release -- teapot-surfel
+```
+
+Both modes read the same `mesh_output.msh`, preserve its node positions and point count, use the same initial mesh rotation and application camera, and keep the original texture colors. The surfel mode derives vertex normals from the MSH triangle/quad elements and replaces each screen-aligned square with an oriented disk.
+
+The original full application remains available with the existing command:
 
 ```powershell
 cargo run --release -- gpu
