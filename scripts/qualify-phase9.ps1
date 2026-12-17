@@ -162,6 +162,8 @@ Write-Host "Profiling per-batch vs grouped passes at 350,000 surfels..."
     "--gpu-surfel-capacity-smoke",
     "--commit-sha", $commitSha,
     "--build-profile", "release",
+    "--gpu-surfel-smoke-warmup-frames", "$WarmupFrames",
+    "--gpu-surfel-smoke-measure-frames", "$MeasureFrames",
     "--gpu-surfel-smoke-output", $capacityJson
 )
 if ($LASTEXITCODE -ne 0) {
