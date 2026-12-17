@@ -14,6 +14,7 @@ The objective is to move the Phase 3 implicit-field and adaptive-surfel architec
 - The same geometry can be sent through the existing WGPU Pixel renderer using the calibrated Phase 3 compatibility adapter. That adapter deliberately drops normals and retains the old square-splat behavior.
 - The default application and its legacy Pixel/Gmsh scene remain unchanged.
 - A teapot comparison mode loads the original `mesh_output.msh` node set for both the legacy Pixel view (`teapot`) and direct oriented-surfel view (`teapot-surfel`); the surfel path derives normals from the MSH surface elements.
+- The teapot surfel renderer collapses subpixel-radius disks to a crisp one-pixel sample and caches normal/tangent frames at load time; larger footprints retain oriented-disk rasterization.
 - No claim is made that the current WGPU path is an oriented-surfel renderer.
 
 ## Validation status

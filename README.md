@@ -101,7 +101,7 @@ cargo run --release -- teapot
 cargo run --release -- teapot-surfel
 ```
 
-Both modes read the same `mesh_output.msh`, preserve its node positions and point count, use the same initial mesh rotation and application camera, and keep the original texture colors. The surfel mode derives vertex normals from the MSH triangle/quad elements and replaces each screen-aligned square with an oriented disk.
+Both modes read the same `mesh_output.msh`, preserve its node positions and point count, use the same initial mesh rotation and application camera, and keep the original texture colors. The surfel mode derives vertex normals from the MSH triangle/quad elements. At the default camera distance, subpixel surfels render as crisp one-pixel samples; when zoomed enough to resolve their area, they render as oriented disks. Tangent frames are prepared once at load time rather than rebuilt every frame.
 
 The original full application remains available with the existing command:
 
