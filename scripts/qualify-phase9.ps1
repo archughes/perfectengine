@@ -24,9 +24,39 @@ if ($WarmupFrames -lt 0 -or $MeasureFrames -lt 2 -or $RepeatRuns -lt 2) {
     throw "Use non-negative warmups, at least two measured frames, and at least two repeat runs."
 }
 
-$commitSha = (& git rev-parse HEAD).Trim()
-if ($LASTEXITCODE -ne 0 -or [string]::IsNullOrWhiteSpace($commitSha)) {
-    throw "Could not determine the current commit SHA."
+$commitOutput = & git rev-parse HEAD
+if ($LASTEXITCODE -ne 0) {
+    throw "Could not determine the current commit SHA (git rev-parse failed)."
+}
+$commitSha = [string]($commitOutput | Select-Object -First 1)
+if ([string]::IsNullOrWhiteSpace($commitSha)) {
+    throw "Could not determine the current commit SHA (git returned no output)."
+}
+$commitSha = $commitSha.Trim()
+
+$branchOutput = & git branch --show-current
+if ($LASTEXITCODE -ne 0) {
+    throw "Could not determine the current Git branch."
+}
+$branchName = [string]($branchOutput | Select-Object -First 1)
+if ([string]::IsNullOrWhiteSpace($branchName)) {
+    $branchName = "unknown"
+} else {
+    $branchName = $branchName.Trim()
+}
+
+# RuntimeInformation is unavailable or incomplete on some Windows PowerShell
+# / .NET Framework installations; use safe fallbacks instead of chaining a
+# method call directly onto a nullable static property.
+$osDescription = [string][System.Environment]::OSVersion.VersionString
+$architecture = if ([Environment]::Is64BitOperatingSystem) { "64-bit" } else { "32-bit" }
+try {
+    $runtimeArchitecture = [string][System.Runtime.InteropServices.RuntimeInformation]::OSArchitecture
+    if (-not [string]::IsNullOrWhiteSpace($runtimeArchitecture)) {
+        $architecture = $runtimeArchitecture
+    }
+} catch {
+    # Keep the Environment-based fallback.
 }
 
 $outputPath = Join-Path $repoRoot $OutputRoot
@@ -37,10 +67,10 @@ New-Item -ItemType Directory -Force -Path $matrixPath | Out-Null
 
 $environment = [ordered]@{
     commit_sha = $commitSha
-    branch = (& git branch --show-current).Trim()
+    branch = $branchName
     build_profile = "release"
-    os = [System.Runtime.InteropServices.RuntimeInformation]::OSDescription
-    architecture = [System.Runtime.InteropServices.RuntimeInformation]::OSArchitecture.ToString()
+    os = $osDescription
+    architecture = $architecture
     processor_count = [Environment]::ProcessorCount
     warmup_frames = $WarmupFrames
     measured_frames = $MeasureFrames
