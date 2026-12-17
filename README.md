@@ -177,3 +177,15 @@ Run the Phase 8 parity and lifecycle qualification on Windows with:
 ```
 
 The runner compares native WGPU frames with the CPU oriented-surfel renderer on the four Phase 7 analytic fixtures and checks an empty scene, a 350,000-surfel batched scene, repeat-frame determinism, and resize. It writes a compact report and local captures under `results/phase8`. GPU frame times include blocking readback and are not device execution timestamps. See `PHASE_8_PLAN.md` for scope and evidence limits.
+
+## Phase 9 renderer optimization
+
+Phase 9 uses GPU timestamp queries (when supported), a per-batch vs grouped-dispatch A/B, analytic fixture and teapot parity captures, and a repeated same-input hidden-window matrix comparing CPU Pixel, legacy WGPU Pixel, and native WGPU surfels.
+
+Run the full Windows suite:
+
+```powershell
+.\\scripts\\qualify-phase9.ps1
+```
+
+Defaults are 30 warmup frames, 120 measured frames, and two matrix repetitions. It records the 350,000-sample high-overlap 1280x720 p95 gate and checks other representative configurations for regressions. Use `-Skip1080p` only to omit the optional 1920x1080 window matrix; `-SkipWindowMatrix` produces partial profiles and cannot pass the Phase 9 performance gate. Results remain local under `results/phase9`; see `PHASE_9_PLAN.md` and `BENCHMARKING.md`. No default-renderer change is made in Phase 9.
