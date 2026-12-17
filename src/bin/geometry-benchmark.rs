@@ -105,6 +105,8 @@ fn result_json(
     timings: &[f64],
     result: &SamplingResult,
     surfel_bytes: usize,
+    legacy_pixel_count: usize,
+    legacy_pixel_bytes: usize,
 ) -> String {
     let mut sorted = timings.to_vec();
     sorted.sort_by(|a, b| a.partial_cmp(b).unwrap());
@@ -140,6 +142,9 @@ fn result_json(
         result.surfels.len(),
         size_of::<Surfel>(),
         surfel_bytes,
+        legacy_pixel_count,
+        size_of::<crate::types::pixel::Pixel>(),
+        legacy_pixel_bytes,
         result.visited_cells,
         result.rejected_cells,
         result.leaf_cells,
@@ -178,6 +183,9 @@ fn main() {
 
     let result = final_result.expect("at least one measured run is required");
     let allocation_bytes = result.surfels.capacity() * size_of::<Surfel>();
+    let legacy_pixels = result.to_pixels(1, |_| [0.8, 0.8, 0.8, 1.0]);
+    let legacy_pixel_allocation_bytes = legacy_pixels.capacity()
+        * size_of::<crate::types::pixel::Pixel>();
     let json = result_json(
         &shape,
         target_error,
@@ -186,6 +194,8 @@ fn main() {
         &timings,
         &result,
         allocation_bytes,
+        legacy_pixels.len(),
+        legacy_pixel_allocation_bytes,
     );
 
     if !output.is_empty() {
