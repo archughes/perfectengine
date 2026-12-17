@@ -1,92 +1,98 @@
 # Phase 8 — Native WGPU Oriented-Surfel Renderer
 
-**Status:** Planned  
-**Dependency:** Phase 7 qualification suite and frozen acceptance thresholds  
-**Suggested branch:** `phase/08-wgpu-surfel-renderer`
+**Status:** Implementation and local qualification harness committed; target-adapter execution pending  
+**Dependency:** Phase 7 first-run qualification baseline  
+**Branch:** `phase/08-wgpu-surfel-renderer`
 
 ## Goal
 
-Implement a true WGPU oriented-surfel renderer. It must consume surfel data directly; converting surfels to legacy `Pixel` records is not a native implementation.
+Implement an opt-in native WGPU oriented-surfel renderer. It consumes the sampled surfel representation directly; the native scene path does not convert through legacy `Pixel` records.
 
-The CPU `SurfelRenderer` remains the reference implementation. The existing WGPU Pixel renderer remains the legacy baseline and fallback.
+The CPU `SurfelRenderer` remains the image reference. The existing WGPU Pixel renderer remains the legacy baseline and fallback. The default application renderer is unchanged.
 
-## Work
+## Implemented in source
 
-### 1. GPU data model
+### GPU data model
 
-Define a documented, alignment-safe GPU surfel representation containing the data required by the renderer:
+- `GpuSurfel` is an explicit 80-byte, 16-byte-aligned storage record: position/radius, normal, radius-scaled tangent, radius-scaled bitangent, and color.
+- Layout tests assert field offsets, alignment, total stride, and uniform parameter layouts.
+- Static surfel buffers are uploaded once per geometry revision. Per-frame changes update the shared view/light uniform buffer.
+- Invalid/non-finite positions, radii, normals, and colors are rejected during preparation.
 
-- Object-space position.
-- Surface normal and tangent-frame information (or enough information to construct a stable frame).
-- Support radius / footprint.
-- Material or color data.
-- Any explicit validity or stable tie-break identifier required by the pipeline.
+### Compute pipeline
 
-Add CPU-side layout tests for field offsets, alignment, and total stride. Avoid implicit assumptions about Rust struct layout matching WGSL/WESL storage layout.
+The native renderer has independent WESL stages for:
 
-Upload static geometry once and update only camera, object, and light state per frame unless the geometry itself changes.
+1. Framebuffer clear.
+2. Surfel object/camera transform and tangent-frame projection.
+3. Oriented ellipse/line footprint depth accumulation.
+4. Stable ownership selection.
+5. Color and normal-based lighting resolve.
 
-### 2. Native compute pipeline
+Coverage handles subpixel points, ellipse support, edge-on line support, and framebuffer clipping. Depth uses an order-preserving float key; exact equal-depth overlaps select the lowest global surfel index in a separate pass. Signed zero is canonicalized to match the CPU renderer's equality behavior. Color writes happen only after deterministic ownership is resolved.
 
-Build a WGPU path with separate, testable stages for:
+Large geometry is split into adapter-safe batches. Framebuffer storage, workgroup, and clear-dispatch limits are checked before allocation. Empty input, invalid surfels, resize, and reuse of frame allocations are covered by source tests and the capacity smoke runner. Timestamp-query support is reported but not required.
 
-- Transforming surfel centers and orientation data.
-- Projecting oriented tangent frames into screen-space footprints.
-- Rasterizing ellipse/disk coverage with bounded pixel work.
-- Resolving depth and color deterministically.
-- Applying material color and normal-based lighting.
-- Producing the output texture consumed by the SDL application.
+### Application paths
 
-The implementation must handle subpixel footprints, grazing/edge-on surfels, clipping, overlapping samples, resize, and empty/invalid input. Define deterministic depth tie-breaking; do not rely on nondeterministic atomics to choose color for equal-depth samples.
-
-The exact dispatch strategy is an implementation choice, but avoid a design that serially loops through every surfel for every output pixel unless Phase 7 measurements justify it.
-
-### 3. Resource and adapter behavior
-
-- Validate storage-buffer, workgroup, texture, and dispatch limits before allocation/dispatch.
-- Batch large surfel sets when required by adapter limits.
-- Keep allocations persistent across frames where dimensions and capacities are unchanged.
-- Support adapters without timestamp-query support; report that stage timing is unavailable rather than fabricating it.
-- Preserve a working CPU reference and legacy WGPU renderer.
-
-### 4. Application access
-
-Add an explicit opt-in launch mode for the native WGPU surfel path (provisionally `gpu-surfel-demo`). Keep these paths distinct:
+The following routes are separate and remain selectable:
 
 - `surfel-demo`: CPU oriented-surfel reference.
-- `gpu surfel-demo`: legacy WGPU Pixel compatibility path.
-- `gpu-surfel-demo`: native WGPU oriented-surfel path.
+- `gpu surfel-demo`: legacy WGPU Pixel adapter.
+- `gpu-surfel-demo`: native WGPU oriented-surfel pipeline.
 - `gpu`: unchanged legacy default application.
 
-The exact argument spelling may be adjusted to fit the existing parser, but the three renderer paths must remain unambiguous.
+The native application scene builds `RenderSurfel` values from the sampler and passes them directly to the GPU renderer.
 
-## Validation
+## Qualification harness
 
-- Unit-test GPU data layout, projection math, footprint bounds, clipping, and depth tie-breaking.
-- Compare deterministic GPU output against CPU reference output for the Phase 7 fixture matrix, using the frozen tolerances.
-- Validate normal response under changing light directions and object/camera rotations.
-- Validate empty scene, max-budget scene, resize, repeated frames, and device-limit rejection.
-- Run on the target GTX 650 setup and at least one newer WGPU adapter if available.
-- Record adapter and driver information with every GPU validation result.
+Run from Windows PowerShell at the repository root:
 
-## Acceptance criteria
+```powershell
+git switch phase/08-wgpu-surfel-renderer
+git pull --ff-only
+.\scripts\qualify-phase8.ps1
+```
 
-- [ ] No conversion through legacy `Pixel` structures in the native surfel path.
-- [ ] GPU data layout is explicitly tested.
-- [ ] Oriented footprint, depth, color, and normal lighting work on the GPU.
-- [ ] CPU/GPU output stays within Phase 7 frozen tolerances.
-- [ ] Device limits and large-buffer batching are handled safely.
-- [ ] Legacy GPU and CPU paths remain available.
-- [ ] Native GPU path passes the application smoke tests on the target adapter.
-- [ ] No default-renderer change occurs in this phase.
+The runner performs `cargo test --all-targets`, builds the application and geometry benchmark in release mode, then compares native WGPU output with the CPU oriented-surfel renderer for the four Phase 7 analytic fixtures. Each fixture uses the same geometry, four orientations, two light positions, 512x512 output, two warmups, and ten measured frames. It records IoU, recall/precision, byte and overlapping-shading errors, contour distance, CPU timing, GPU timing, adapter and driver metadata, and PNG captures.
+
+A separate lifecycle check covers an empty scene, 350,000 surfels (requiring multiple batches on common adapters), deterministic repeated frames, and resize to 640x480. Unit tests check resource limits and data layouts. Outputs are summarized under `results/phase8/REPORT.md`; all raw JSON and images remain local under the ignored `results/phase8/quality` directory.
+
+The GPU frame timing includes compute submission and blocking buffer readback. It is host wall time, not a GPU execution timestamp, and excludes SDL presentation. The CPU timing is off-screen and also excludes presentation. These numbers are for diagnosis only; Phase 9 owns performance optimization.
+
+## Phase 7 baseline and tolerances
+
+Phase 7's first target-Windows run passed its test/build workflow and completed its four fixture captures, teapot parity capture, and 24-record legacy CPU/WGPU matrix without configuration errors. The user elected not to repeat the run or upload the PNG collection. Therefore the first-run metrics are the available baseline, but run-to-run variance, visual review, and GTX 650 adapter identity were not independently verified.
+
+Phase 8 must not describe thresholds as statistically frozen. Its CPU/GPU parity report records the measured error distributions; numerical acceptance limits will be finalized from the target-adapter results. No GPU speedup is claimed by this correctness phase.
+
+## Source acceptance
+
+- [x] Native scene data reaches WGPU as oriented surfel records, without Pixel conversion.
+- [x] GPU record alignment and field offsets are tested.
+- [x] Transform, oriented coverage, depth, deterministic tie resolution, color, and normal lighting stages are implemented.
+- [x] Subpixel, edge-on, clipping, and equal-depth cases are represented in the shader pipeline.
+- [x] Adapter storage, buffer, texture, workgroup, dispatch, and batch limits are checked.
+- [x] CPU/GPU fixture comparison and 350k/lifecycle qualification runner are implemented.
+- [x] CPU reference and legacy WGPU Pixel paths remain available; the default is unchanged.
+- [x] Explicit `gpu-surfel-demo` application mode is implemented.
+
+## Target execution still required
+
+- [ ] Windows `cargo test --all-targets` and release builds pass with WESL compilation.
+- [ ] All four CPU/GPU fixture comparisons complete on the target adapter.
+- [ ] GPU output meets the numerical and visual tolerances selected from the observed parity data.
+- [ ] Empty, 350k multi-batch, deterministic repeat, and resize smoke checks pass on the target adapter.
+- [ ] `gpu-surfel-demo gpu-info` interactive application smoke test passes.
+- [ ] Adapter and driver identity are recorded; test a newer adapter too when one is available.
 
 ## Out of scope
 
 - Performance tuning beyond correctness-driven fixes.
-- Rewriting the legacy GPU renderer.
+- Rewriting the legacy Pixel renderer.
 - Removing the CPU reference renderer.
-- Automatically promoting the new renderer to default.
+- Changing the default renderer or automatically promoting native WGPU surfels.
 
 ## Exit deliverable
 
-A selectable native WGPU oriented-surfel renderer with correctness results against the CPU reference and Phase 7 fixtures. It may be slower than the legacy GPU renderer at this point; Phase 9 owns optimization and measured performance claims.
+A selectable native WGPU oriented-surfel renderer, with target-adapter correctness results against the CPU reference and the Phase 7 fixture set. Phase 9 owns optimization and any measured performance claims.
