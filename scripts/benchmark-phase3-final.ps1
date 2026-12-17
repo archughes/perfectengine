@@ -27,10 +27,12 @@ if ($SdfQueryCount -lt 1 -or $SdfQueryWarmupRuns -lt 1 -or $SdfQueryMeasureRuns 
 if ($CacheUpdateMeasureRuns -lt 1) {
     throw "CacheUpdateMeasureRuns must be positive."
 }
-if ($Shapes.Count -eq 0 -or @($Shapes | Where-Object { $_ -notin @("sphere", "rounded-box", "capsule") }).Count -gt 0) {
+$invalidShapes = @($Shapes | Where-Object { $_ -notin @("sphere", "rounded-box", "capsule") })
+if ($Shapes.Count -eq 0 -or $invalidShapes.Count -gt 0) {
     throw "Shapes may contain only sphere, rounded-box, and capsule."
 }
-if ($SdfResolutions.Count -eq 0 -or @($SdfResolutions | Where-Object { $_ -lt 2 }).Count -gt 0) {
+$invalidResolutions = @($SdfResolutions | Where-Object { $_ -lt 2 })
+if ($SdfResolutions.Count -eq 0 -or $invalidResolutions.Count -gt 0) {
     throw "SdfResolutions must contain integers >= 2."
 }
 if (@($SdfResolutions | Select-Object -Unique).Count -ne $SdfResolutions.Count) {
@@ -81,7 +83,7 @@ try {
             "--output", $jsonPath
         )
 
-        $output = & $benchmarkPath @benchmarkArgs 2>&1
+        $output = & $benchmarkPath @benchmarkArgs
         if ($LASTEXITCODE -ne 0) {
             throw "Benchmark failed for $shape (exit code $LASTEXITCODE): $($output -join [Environment]::NewLine)"
         }
