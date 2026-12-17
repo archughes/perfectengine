@@ -138,6 +138,7 @@ def native_section(records):
 
 
 def matrix_section(grouped, errors, run_count):
+    gate_passed = False
     lines = [
         "## Same-input hidden-window CPU / legacy WGPU / native WGPU matrix",
         "",
@@ -248,6 +249,7 @@ def matrix_section(grouped, errors, run_count):
             and not (item[0] == "high-overlap" and item[1] == 350000 and item[2] == 1280 and item[3] == 720)
             and item[4] is not None and item[4] < -5.0
         ]
+        gate_passed = high_delta is not None and high_delta >= 10.0 and not regressions
         lines += [
             "### Predeclared performance gate",
             "",
@@ -266,7 +268,7 @@ def matrix_section(grouped, errors, run_count):
         lines += ["### Matrix errors / unsupported configurations", ""]
         lines.extend(f"- {entry}" for entry in errors)
         lines.append("")
-    return lines
+    return lines, gate_passed
 
 
 def main():
@@ -296,7 +298,21 @@ def main():
         "",
     ]
     lines.extend(native_section(native))
-    lines.extend(matrix_section(grouped, matrix_errors, run_count))
+    matrix_lines, matrix_gate_passed = matrix_section(grouped, matrix_errors, run_count)
+    lines.extend(matrix_lines)
+
+    required_fixtures = {"sphere", "rounded-box", "capsule", "composite"}
+    required_resolutions = {(640, 480), (1280, 720)}
+    native_core = {
+        (record.get("shape"), record.get("width"), record.get("height")): record
+        for record in native
+    }
+    fixture_gaps = []
+    for fixture in sorted(required_fixtures):
+        for width, height in sorted(required_resolutions):
+            record = native_core.get((fixture, width, height))
+            if record is None or len(record.get("view_results", [])) != 8:
+                fixture_gaps.append(f"{fixture} at {width}x{height} (expected 8 view/light cases)")
 
     lines += ["## Native WGPU teapot profile", ""]
     if teapot is None:
@@ -355,6 +371,31 @@ def main():
     output.parent.mkdir(parents=True, exist_ok=True)
     output.write_text("\n".join(lines), encoding="utf-8")
     print(f"wrote {output}")
+
+    capacity_passed = (
+        capacity is not None
+        and capacity.get("outputs_identical") is True
+        and capacity.get("resize_640x480_passed") is True
+        and capacity.get("empty_scene_transparent") is True
+        and number(capacity.get("surfel_budget")) == 350000
+        and number(capacity.get("batch_count")) is not None
+        and capacity.get("batch_count", 0) > 1
+    )
+    teapot_passed = teapot is not None and number(teapot.get("surfel_count")) is not None
+    quality_passed = not fixture_gaps
+    overall_passed = matrix_gate_passed and quality_passed and teapot_passed and capacity_passed
+    if not overall_passed:
+        print("Phase 9 qualification gate: NOT PASSED")
+        if not matrix_gate_passed:
+            print("- Same-input performance matrix gate is failed or inconclusive.")
+        if fixture_gaps:
+            print("- Missing native fixture captures: " + "; ".join(fixture_gaps))
+        if not teapot_passed:
+            print("- Native WGPU teapot capture is missing or invalid.")
+        if not capacity_passed:
+            print("- 350k exact-output multi-batch A/B or lifecycle result is missing/failed.")
+        raise SystemExit(1)
+    print("Phase 9 qualification gate: PASS")
 
 
 if __name__ == "__main__":
