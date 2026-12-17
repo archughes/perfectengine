@@ -6,6 +6,7 @@ use sdl2::{
     video::{Window, WindowContext},
 };
 use std::mem::size_of;
+use wesl_core::include_wesl;
 use wgpu::{util::DeviceExt, Buffer};
 
 use crate::graphics::surfel_renderer::{RenderSurfel, SurfelVec3};
