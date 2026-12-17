@@ -1,5 +1,7 @@
 # Phase 2 — GPU correctness
 
+> **Integration status — 2026-12-17:** Phase 2 implementation was integrated into `main` in squash commit [`aef541e`](https://github.com/archughes/perfectengine/commit/aef541ed544afaaa2424245c2670dff584c3fd1a). The latest user-reported tests pass (10 game tests, 20 benchmark tests) and the interactive app starts on the GTX 650/Vulkan. See [PHASE_2_VALIDATION.md](PHASE_2_VALIDATION.md) for the still-open qualification items: merged-HEAD all-target check, fresh CPU JSON/CSV smoke, the full GPU sample-count matrix, and visual/semantic comparison. The implementation is integrated; the GPU result is not declared fully qualified.
+
 ## Goal
 Establish a trustworthy GPU execution path before performance tuning or new rendering representations. Preserve Phase 1 benchmark tooling and keep GPU results explicitly unqualified until validated on real hardware.
 
