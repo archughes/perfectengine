@@ -157,6 +157,7 @@ fn render_surfel_frame_into(
     let scale_factor = view_state.scale / (view_state.camera_z - view_state.ref_z);
     if !scale_factor.is_finite() || scale_factor == 0.0 {
         rgba.clear();
+        rgba.resize(pixel_count.saturating_mul(4), 0);
         return;
     }
 
