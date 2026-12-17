@@ -37,7 +37,7 @@ $failures = [System.Collections.Generic.List[string]]::new()
 foreach ($shape in @("sphere", "rounded-box", "capsule", "composite")) {
     $cpuJson = Join-Path $qualityPath "$shape.json"
     $gpuJson = Join-Path $qualityPath "$shape-gpu.json"
-    $images = Join-Path $qualityPath $shape
+    $images = Join-Path $qualityPath "$shape-gpu.images"
     New-Item -ItemType Directory -Force -Path $images | Out-Null
 
     $arguments = @(
