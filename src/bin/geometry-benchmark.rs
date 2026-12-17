@@ -28,6 +28,7 @@ use geometry::{
 };
 use graphics::cpu_renderer::render_cpu_frame;
 use graphics::surfel_renderer::{RenderSurfel, SurfelFrameRenderer, SurfelVec3};
+use graphics::gpu_surfel_renderer::GpuSurfelFrameRenderer;
 use types::{light::Light, pixel::Pixel, view_state::ViewState};
 use std::{
     env, fs,
@@ -1902,6 +1903,185 @@ fn run_teapot_parity(
     )
 }
 
+
+fn run_gpu_surfel_comparison(
+    shape: &str,
+    result: &SamplingResult,
+    width: u32,
+    height: u32,
+    pixels_per_world_unit: f32,
+    warmups: usize,
+    measured: usize,
+    output_directory: &str,
+) -> String {
+    assert!(width > 0 && height > 0 && measured > 0);
+    let surfels = sampled_render_surfels(result);
+    let mut cpu = SurfelFrameRenderer::new(&surfels, width, height, true);
+    let mut gpu = async_std::task::block_on(
+        GpuSurfelFrameRenderer::new(&surfels, width, height),
+    );
+    assert_eq!(cpu.surfel_count(), gpu.surfel_count(), "CPU/GPU prepared surfel counts differ");
+    let adapter = gpu.diagnostics();
+
+    let views = [
+        ("front-key", (0.0, 0.0, 0.0), (2.5, 1.8, 3.2)),
+        ("three-quarter-key", (0.35, 0.62, 0.12), (2.5, 1.8, 3.2)),
+        ("grazing-key", (1.28, 0.18, 0.0), (2.5, 1.8, 3.2)),
+        ("rotated-key", (-0.58, 0.92, 0.24), (2.5, 1.8, 3.2)),
+        ("front-side", (0.0, 0.0, 0.0), (-2.5, 1.0, 2.0)),
+        ("three-quarter-side", (0.35, 0.62, 0.12), (-2.5, 1.0, 2.0)),
+        ("grazing-side", (1.28, 0.18, 0.0), (-2.5, 1.0, 2.0)),
+        ("rotated-side", (-0.58, 0.92, 0.24), (-2.5, 1.0, 2.0)),
+    ];
+
+    let output = PathBuf::from(output_directory);
+    fs::create_dir_all(&output).expect("could not create GPU surfel output directory");
+    let mut view_entries = Vec::with_capacity(views.len());
+
+    for (view_name, angles, light_position) in views {
+        let view = qualification_view(angles, pixels_per_world_unit);
+        let light = Light {
+            x: light_position.0,
+            y: light_position.1,
+            z: light_position.2,
+            intensity: 3.5,
+        };
+
+        for _ in 0..warmups {
+            let _ = cpu.render(&view, &light);
+            let _ = gpu.render(&view, &light);
+        }
+
+        let mut cpu_timings = Vec::with_capacity(measured);
+        let mut gpu_timings = Vec::with_capacity(measured);
+        let mut cpu_frame = Vec::new();
+        let mut gpu_frame = Vec::new();
+
+        for run in 0..measured {
+            if run % 2 == 0 {
+                let started = Instant::now();
+                cpu_frame = cpu.render(&view, &light).to_vec();
+                cpu_timings.push(started.elapsed().as_secs_f64() * 1000.0);
+
+                let started = Instant::now();
+                gpu_frame = gpu.render(&view, &light).to_vec();
+                gpu_timings.push(started.elapsed().as_secs_f64() * 1000.0);
+            } else {
+                let started = Instant::now();
+                gpu_frame = gpu.render(&view, &light).to_vec();
+                gpu_timings.push(started.elapsed().as_secs_f64() * 1000.0);
+
+                let started = Instant::now();
+                cpu_frame = cpu.render(&view, &light).to_vec();
+                cpu_timings.push(started.elapsed().as_secs_f64() * 1000.0);
+            }
+        }
+
+        let difference = compare_rendered_frames(&cpu_frame, &gpu_frame)
+            .expect("CPU/GPU surfel frame dimensions must match");
+        let contour = symmetric_contour_distance(&cpu_frame, &gpu_frame, width, height)
+            .expect("CPU/GPU surfel output must contain non-empty contours");
+        let shading_error = mean_shading_byte_error(&cpu_frame, &gpu_frame);
+        let cpu_stats = summarize_timings(&cpu_timings);
+        let gpu_stats = summarize_timings(&gpu_timings);
+
+        let stem = format!("{shape}-{view_name}");
+        let cpu_path = output.join(format!("{stem}-cpu-reference.png"));
+        let gpu_path = output.join(format!("{stem}-gpu-native.png"));
+        let diff_path = output.join(format!("{stem}-difference.png"));
+        save_rgba_png(&cpu_path, width, height, &surfel_bytes_to_rgba(&cpu_frame));
+        save_rgba_png(&gpu_path, width, height, &surfel_bytes_to_rgba(&gpu_frame));
+        save_rgba_png(
+            &diff_path,
+            width,
+            height,
+            &difference_visualization(&cpu_frame, &gpu_frame),
+        );
+
+        view_entries.push(format!(
+            concat!(
+                "{{",
+                "\"view\":{},",
+                "\"cpu_frame_ms\":{{\"mean\":{:.6},\"median\":{:.6},\"p95\":{:.6},\"max\":{:.6}}},",
+                "\"gpu_frame_ms_including_readback\":{{\"mean\":{:.6},\"median\":{:.6},\"p95\":{:.6},\"max\":{:.6}}},",
+                "\"mask_iou\":{:.8},",
+                "\"cpu_reference_recall\":{:.8},",
+                "\"gpu_precision\":{:.8},",
+                "\"mean_absolute_byte_error\":{:.8},",
+                "\"max_byte_error\":{},",
+                "\"different_bytes\":{},",
+                "\"mean_shading_byte_error_on_overlap\":{:.8},",
+                "\"symmetric_contour_distance_pixels\":{{\"mean\":{:.6},\"p95\":{:.6},\"max\":{:.6}}},",
+                "\"cpu_png\":{},\"gpu_png\":{},\"difference_png\":{}",
+                "}}"
+            ),
+            json_string(view_name),
+            cpu_stats.mean_ms,
+            cpu_stats.median_ms,
+            cpu_stats.p95_ms,
+            cpu_stats.max_ms,
+            gpu_stats.mean_ms,
+            gpu_stats.median_ms,
+            gpu_stats.p95_ms,
+            gpu_stats.max_ms,
+            difference.mask_iou,
+            difference.reference_recall,
+            difference.candidate_precision,
+            difference.mean_absolute_byte_error,
+            difference.max_byte_error,
+            difference.different_bytes,
+            shading_error,
+            contour.mean_pixels,
+            contour.p95_pixels,
+            contour.maximum_pixels,
+            json_string(&cpu_path.to_string_lossy()),
+            json_string(&gpu_path.to_string_lossy()),
+            json_string(&diff_path.to_string_lossy()),
+        ));
+    }
+
+    format!(
+        concat!(
+            "{{",
+            "\"schema_version\":1,",
+            "\"benchmark\":\"native_wgpu_oriented_surfel_cpu_parity\",",
+            "\"shape\":{},",
+            "\"surfel_count\":{},",
+            "\"width\":{},\"height\":{},",
+            "\"warmup_frames\":{},\"measured_frames\":{},",
+            "\"adapter\":{{\"name\":{},\"backend\":{},\"device_type\":{},\"driver\":{},\"driver_info\":{},",
+            "\"vendor_id\":{},\"device_id\":{},\"max_storage_buffer_binding_size\":{},",
+            "\"max_buffer_size\":{},\"max_compute_workgroups_per_dimension\":{},",
+            "\"max_compute_workgroup_size_x\":{},\"max_compute_invocations_per_workgroup\":{},",
+            "\"enabled_features\":{},\"timestamp_queries_supported\":{}}},",
+            "\"gpu_timing_note\":\"GPU frame time includes compute submission and blocking readback; it is not a GPU execution timestamp. CPU frame time excludes SDL presentation.\",",
+            "\"view_results\":[{}]",
+            "}}"
+        ),
+        json_string(shape),
+        gpu.surfel_count(),
+        width,
+        height,
+        warmups,
+        measured,
+        json_string(&adapter.adapter_name),
+        json_string(&adapter.backend),
+        json_string(&adapter.device_type),
+        json_string(&adapter.driver),
+        json_string(&adapter.driver_info),
+        adapter.vendor_id,
+        adapter.device_id,
+        adapter.max_storage_buffer_binding_size,
+        adapter.max_buffer_size,
+        adapter.max_compute_workgroups_per_dimension,
+        adapter.max_compute_workgroup_size_x,
+        adapter.max_compute_invocations_per_workgroup,
+        json_string(&adapter.enabled_features),
+        adapter.adapter_supports_timestamp_queries,
+        view_entries.join(","),
+    )
+}
+
 fn result_json(
     shape: &str,
     commit_sha: &str,
@@ -2044,6 +2224,10 @@ fn main() {
     );
     let output = argument(&args, "--output", "");
     let render_enabled = args.iter().any(|value| value == "--render-comparison");
+    let gpu_surfel_enabled = args.iter().any(|value| value == "--gpu-surfel-comparison");
+    let gpu_surfel_output = argument(&args, "--gpu-surfel-output", "");
+    let gpu_surfel_warmups = positive_usize(&args, "--gpu-surfel-warmup-frames", 2);
+    let gpu_surfel_measured = positive_usize(&args, "--gpu-surfel-measure-frames", 10);
     let gpu_field_query_enabled =
         args.iter().any(|value| value == "--gpu-field-query-comparison");
     let gpu_field_query_count = positive_usize(&args, "--gpu-query-count", 65_536);
@@ -2187,6 +2371,33 @@ fn main() {
     } else {
         "null".to_string()
     };
+    if gpu_surfel_enabled {
+        let gpu_json = run_gpu_surfel_comparison(
+            &shape,
+            &result,
+            render_width,
+            render_height,
+            render_pixels_per_unit,
+            gpu_surfel_warmups,
+            gpu_surfel_measured,
+            if gpu_surfel_output.is_empty() {
+                "results/phase8/quality/gpu-surfel"
+            } else {
+                &gpu_surfel_output
+            },
+        );
+        if !gpu_surfel_output.is_empty() {
+            let path = PathBuf::from(&gpu_surfel_output);
+            if let Some(parent) = path.parent().filter(|parent| !parent.as_os_str().is_empty()) {
+                fs::create_dir_all(parent).expect("could not create GPU surfel JSON directory");
+            }
+            fs::write(&path, &gpu_json).expect("could not write GPU surfel comparison JSON");
+            println!("Native GPU surfel comparison: {}", path.display());
+        } else {
+            println!("{gpu_json}");
+        }
+    }
+
     let json = result_json(
         &shape,
         &commit_sha,
