@@ -210,6 +210,18 @@ impl GpuTimestampProfiler {
     }
 }
 
+fn compute_pass_timestamp_writes(
+    profiler: Option<&GpuTimestampProfiler>,
+    beginning: u32,
+    end: u32,
+) -> Option<wgpu::ComputePassTimestampWrites<'_>> {
+    profiler.map(|profiler| wgpu::ComputePassTimestampWrites {
+        query_set: &profiler.query_set,
+        beginning_of_pass_write_index: Some(beginning),
+        end_of_pass_write_index: Some(end),
+    })
+}
+
 pub struct GpuSurfelFrameRenderer {
     device: wgpu::Device,
     queue: wgpu::Queue,
@@ -438,13 +450,6 @@ impl GpuSurfelFrameRenderer {
             label: Some("Native Surfel Frame Encoder"),
         });
         let profiler = self.timestamp_profiler.as_ref();
-        let timestamp_writes = |beginning, end| {
-            profiler.map(|profiler| wgpu::ComputePassTimestampWrites {
-                query_set: &profiler.query_set,
-                beginning_of_pass_write_index: Some(beginning),
-                end_of_pass_write_index: Some(end),
-            })
-        };
 
         // One pass per stage batches all surfel dispatches together. The prior
         // implementation opened a separate compute pass for every batch,
@@ -452,7 +457,7 @@ impl GpuSurfelFrameRenderer {
         {
             let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
                 label: Some("Clear Surfel Frame"),
-                timestamp_writes: timestamp_writes(0, 1),
+                timestamp_writes: compute_pass_timestamp_writes(profiler, 0, 1),
             });
             pass.set_pipeline(&self.pipelines.clear);
             pass.set_bind_group(0, &self.clear_bind_group, &[]);
@@ -466,7 +471,7 @@ impl GpuSurfelFrameRenderer {
         {
             let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
                 label: Some("Transform Native Surfels"),
-                timestamp_writes: timestamp_writes(2, 3),
+                timestamp_writes: compute_pass_timestamp_writes(profiler, 2, 3),
             });
             pass.set_pipeline(&self.pipelines.transform);
             for batch in &self.batches {
@@ -479,7 +484,7 @@ impl GpuSurfelFrameRenderer {
         {
             let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
                 label: Some("Rasterize Native Surfel Depth"),
-                timestamp_writes: timestamp_writes(4, 5),
+                timestamp_writes: compute_pass_timestamp_writes(profiler, 4, 5),
             });
             pass.set_pipeline(&self.pipelines.depth);
             for batch in &self.batches {
@@ -492,7 +497,7 @@ impl GpuSurfelFrameRenderer {
         {
             let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
                 label: Some("Resolve Native Surfel Ownership"),
-                timestamp_writes: timestamp_writes(6, 7),
+                timestamp_writes: compute_pass_timestamp_writes(profiler, 6, 7),
             });
             pass.set_pipeline(&self.pipelines.owner);
             for batch in &self.batches {
@@ -506,7 +511,7 @@ impl GpuSurfelFrameRenderer {
         {
             let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
                 label: Some("Shade Native Surfel Pixels"),
-                timestamp_writes: timestamp_writes(8, 9),
+                timestamp_writes: compute_pass_timestamp_writes(profiler, 8, 9),
             });
             pass.set_pipeline(&self.pipelines.resolve);
             for batch in &self.batches {
