@@ -56,7 +56,7 @@ git pull --ff-only
 
 The runner performs `cargo test --all-targets`, builds the application and geometry benchmark in release mode, then compares native WGPU output with the CPU oriented-surfel renderer for the four Phase 7 analytic fixtures. Each fixture uses the same geometry, four orientations, two light positions, 512x512 output, two warmups, and ten measured frames. It records IoU, recall/precision, byte and overlapping-shading errors, contour distance, CPU timing, GPU timing, adapter and driver metadata, and PNG captures.
 
-A separate lifecycle check covers an empty scene, 350,000 surfels (requiring multiple batches on common adapters), deterministic repeated frames, and resize to 640x480. Unit tests check resource limits and data layouts. Outputs are summarized under `results/phase8/REPORT.md`; all raw JSON and images remain local under the ignored `results/phase8/quality` directory.
+A separate lifecycle check covers an empty scene, 350,000 surfels (the renderer's 65,536-record dispatch cap guarantees multiple batches), deterministic repeated frames, and resize to 640x480. It asserts that more than one batch was actually built and records the count. Unit tests check resource limits and data layouts. Outputs are summarized under `results/phase8/REPORT.md`; all raw JSON and images remain local under the ignored `results/phase8/quality` directory.
 
 The GPU frame timing includes compute submission and blocking buffer readback. It is host wall time, not a GPU execution timestamp, and excludes SDL presentation. The CPU timing is off-screen and also excludes presentation. These numbers are for diagnosis only; Phase 9 owns performance optimization.
 
