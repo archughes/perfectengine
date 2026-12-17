@@ -254,3 +254,20 @@ Six sampler tests are included:
 ### 12.5 Legacy Pixel comparison adapter
 
 Added `SamplingResult::to_pixels` as a deliberately narrow bridge to the existing point-splat renderer. Callers provide a material-ID-to-RGBA mapping; the adapter preserves object ID and sample positions, and maps the surfel diameter to the legacy `size_factor`. The current renderer has no normal or material system, so normals are not represented in the converted Pixel data. One adapter test checks the mapping. This enables controlled visual comparison without replacing or modifying the renderer.
+
+
+### 12.6 CPU geometry-generation benchmark
+
+Added a separate `geometry-benchmark` binary so field/surfel generation can be measured without creating an SDL window or involving CPU/GPU rendering. It supports the sphere, rounded-box, and capsule fixtures, warmup and measured runs, target-error control, and optional JSON output. The report includes generation-time mean/median/p95/max, surfel count and record/allocation bytes, equivalent legacy Pixel count and allocation bytes, a deterministic Pixel-adapter checksum, visited/rejected/leaf cell counts, maximum leaf diagonal, and measured surface residual.
+
+Example local runs:
+
+```powershell
+cargo run --release --bin geometry-benchmark -- --shape sphere --target-error 0.15 --warmup-runs 2 --measure-runs 10 --output results/local/surfel-sphere.json
+cargo run --release --bin geometry-benchmark -- --shape rounded-box --target-error 0.15 --warmup-runs 2 --measure-runs 10 --output results/local/surfel-box.json
+cargo run --release --bin geometry-benchmark -- --shape capsule --target-error 0.15 --warmup-runs 2 --measure-runs 10 --output results/local/surfel-capsule.json
+```
+
+The byte counts describe the surfel vector and converted Pixel vector only; they do not include allocator metadata, field-program storage, or temporary octree/traversal allocations. These results measure CPU generation and conversion, not render throughput or visual quality. Compare target-error sweeps and inspect rendered output before drawing performance conclusions.
+
+**Validation status:** benchmark source is committed but has not yet been compiled or run locally.
