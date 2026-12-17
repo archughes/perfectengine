@@ -18,6 +18,7 @@ mod geometry;
 
 use geometry::{
     implicit::{FieldProgram, Vec3},
+    sampled_sdf::SampledSdf,
     sampling::{Aabb, AdaptiveSurfelSampler, SamplerConfig, SamplingResult, Surfel},
 };
 use graphics::cpu_renderer::render_cpu_frame;
@@ -80,6 +81,33 @@ fn parse_positive_f32_list(value: &str) -> Result<Vec<f32>, String> {
 fn positive_f32_list(args: &[String], name: &str, default: &str) -> Vec<f32> {
     let value = argument(args, name, default);
     parse_positive_f32_list(&value)
+        .unwrap_or_else(|error| panic!("{name}: {error}"))
+}
+
+fn parse_positive_usize_list(value: &str) -> Result<Vec<usize>, String> {
+    let mut values = Vec::new();
+    for token in value.split(',') {
+        let parsed = token
+            .trim()
+            .parse::<usize>()
+            .map_err(|_| format!("invalid integer value: {token}"))?;
+        if parsed < 2 {
+            return Err(format!("resolution must be at least two: {token}"));
+        }
+        if values.contains(&parsed) {
+            return Err(format!("duplicate resolution: {token}"));
+        }
+        values.push(parsed);
+    }
+    if values.is_empty() {
+        return Err("at least one resolution is required".to_string());
+    }
+    Ok(values)
+}
+
+fn positive_usize_list(args: &[String], name: &str, default: &str) -> Vec<usize> {
+    let value = argument(args, name, default);
+    parse_positive_usize_list(&value)
         .unwrap_or_else(|error| panic!("{name}: {error}"))
 }
 
@@ -476,6 +504,192 @@ fn run_field_query_comparison(
     )
 }
 
+
+fn timed_scalar_field_queries(field: &FieldProgram, points: &[Vec3]) -> (f64, f64) {
+    let started = Instant::now();
+    let mut checksum = 0.0_f64;
+    for point in points {
+        let value = std::hint::black_box(
+            field.sample(std::hint::black_box(*point))
+                .expect("source field query failed")
+                .value,
+        );
+        checksum += f64::from(value);
+    }
+    (std::hint::black_box(checksum), started.elapsed().as_secs_f64() * 1000.0)
+}
+
+fn timed_sampled_grid_queries(grid: &SampledSdf, points: &[Vec3]) -> (f64, f64) {
+    let started = Instant::now();
+    let mut checksum = 0.0_f64;
+    for point in points {
+        let value = std::hint::black_box(
+            grid.sample(std::hint::black_box(*point))
+                .expect("query point fell outside sampled grid"),
+        );
+        checksum += f64::from(value);
+    }
+    (std::hint::black_box(checksum), started.elapsed().as_secs_f64() * 1000.0)
+}
+
+fn run_sampled_sdf_case(
+    label: &str,
+    field: &FieldProgram,
+    sample_bounds: Aabb,
+    resolution: usize,
+    points: &[Vec3],
+    warmups: usize,
+    measured: usize,
+) -> String {
+    assert!(resolution >= 2 && !points.is_empty() && measured > 0);
+
+    let build_started = Instant::now();
+    let grid = SampledSdf::build(field, sample_bounds, [resolution; 3])
+        .expect("sampled-SDF grid construction failed");
+    let build_ms = build_started.elapsed().as_secs_f64() * 1000.0;
+
+    let mut absolute_errors = Vec::with_capacity(points.len());
+    let mut squared_error_sum = 0.0_f64;
+    for point in points {
+        let reference = f64::from(
+            field.sample(*point).expect("source field query failed").value,
+        );
+        let sampled = f64::from(
+            grid.sample(*point).expect("query point fell outside sampled grid"),
+        );
+        let error = (sampled - reference).abs();
+        absolute_errors.push(error);
+        squared_error_sum += error * error;
+    }
+    absolute_errors.sort_by(|a, b| a.partial_cmp(b).unwrap());
+    let mean_absolute_error =
+        absolute_errors.iter().sum::<f64>() / absolute_errors.len() as f64;
+    let rms_error =
+        (squared_error_sum / absolute_errors.len() as f64).sqrt();
+    let p95_absolute_error = percentile_nearest_rank(&absolute_errors, 95);
+    let maximum_absolute_error = *absolute_errors.last().unwrap();
+
+    for _ in 0..warmups {
+        let _ = timed_scalar_field_queries(field, points);
+        let _ = timed_sampled_grid_queries(&grid, points);
+    }
+
+    let mut source_timings = Vec::with_capacity(measured);
+    let mut grid_timings = Vec::with_capacity(measured);
+    let mut source_checksum = 0.0_f64;
+    let mut grid_checksum = 0.0_f64;
+    for run in 0..measured {
+        if run % 2 == 0 {
+            let (checksum, elapsed) = timed_scalar_field_queries(field, points);
+            source_checksum = checksum;
+            source_timings.push(elapsed);
+            let (checksum, elapsed) = timed_sampled_grid_queries(&grid, points);
+            grid_checksum = checksum;
+            grid_timings.push(elapsed);
+        } else {
+            let (checksum, elapsed) = timed_sampled_grid_queries(&grid, points);
+            grid_checksum = checksum;
+            grid_timings.push(elapsed);
+            let (checksum, elapsed) = timed_scalar_field_queries(field, points);
+            source_checksum = checksum;
+            source_timings.push(elapsed);
+        }
+    }
+
+    let source_stats = summarize_timings(&source_timings);
+    let grid_stats = summarize_timings(&grid_timings);
+    let source_queries_per_second =
+        points.len() as f64 * 1000.0 / source_stats.mean_ms;
+    let grid_queries_per_second =
+        points.len() as f64 * 1000.0 / grid_stats.mean_ms;
+    let checksum_delta = (source_checksum - grid_checksum).abs();
+
+    format!(
+        concat!(
+            "{",
+            "\"fixture\":{},",
+            "\"resolution\":[{},{},{}],",
+            "\"grid_sample_count\":{},",
+            "\"grid_storage_bytes\":{},",
+            "\"grid_build_ms\":{:.6},",
+            "\"query_count\":{},",
+            "\"warmup_runs\":{},",
+            "\"measured_runs\":{},",
+            "\"source_tree_query_ms\":{{\"mean\":{:.6},\"median\":{:.6},\"p95\":{:.6},\"max\":{:.6}}},",
+            "\"sampled_grid_query_ms\":{{\"mean\":{:.6},\"median\":{:.6},\"p95\":{:.6},\"max\":{:.6}}},",
+            "\"source_tree_queries_per_second\":{:.2},",
+            "\"sampled_grid_queries_per_second\":{:.2},",
+            "\"query_checksum_delta\":{:.10},",
+            "\"interpolation_error\":{{\"mean_absolute\":{:.10},\"rms\":{:.10},\"p95_absolute\":{:.10},\"max_absolute\":{:.10}}}",
+            "}"
+        ),
+        json_string(label),
+        resolution,
+        resolution,
+        resolution,
+        grid.sample_count(),
+        grid.storage_bytes(),
+        build_ms,
+        points.len(),
+        warmups,
+        measured,
+        source_stats.mean_ms,
+        source_stats.median_ms,
+        source_stats.p95_ms,
+        source_stats.max_ms,
+        grid_stats.mean_ms,
+        grid_stats.median_ms,
+        grid_stats.p95_ms,
+        grid_stats.max_ms,
+        source_queries_per_second,
+        grid_queries_per_second,
+        checksum_delta,
+        mean_absolute_error,
+        rms_error,
+        p95_absolute_error,
+        maximum_absolute_error,
+    )
+}
+
+fn run_sampled_sdf_comparison(
+    primitive_label: &str,
+    primitive_field: &FieldProgram,
+    extent: f32,
+    resolutions: &[usize],
+    query_count: usize,
+    warmups: usize,
+    measured: usize,
+) -> String {
+    let points = field_query_points(query_count, extent);
+    let sample_bounds = bounds(extent);
+    let composite_field = composite_query_field();
+    let fixtures = [
+        (primitive_label, primitive_field),
+        ("composite-csg-transforms", &composite_field),
+    ];
+    let mut cases = Vec::with_capacity(fixtures.len() * resolutions.len());
+
+    for (label, field) in fixtures {
+        for resolution in resolutions {
+            cases.push(run_sampled_sdf_case(
+                label,
+                field,
+                sample_bounds,
+                *resolution,
+                &points,
+                warmups,
+                measured,
+            ));
+        }
+    }
+
+    format!(
+        r#"{{"query_distribution":"deterministic_low_discrepancy_volume","query_count":{},"cases":[{}]}}"#,
+        query_count,
+        cases.join(","),
+    )
+}
+
 fn reference_pixels(points: &[Vec3], pixels_per_world_unit: f32) -> Vec<Pixel> {
     let reference_size = 0.99 / pixels_per_world_unit;
     points
@@ -792,6 +1006,7 @@ fn result_json(
     legacy_pixel_checksum: f64,
     field_query_comparison: &str,
     gpu_field_query_comparison: &str,
+    sampled_sdf_comparison: &str,
     render_comparison: &str,
 ) -> String {
     let mut sorted = timings.to_vec();
@@ -800,7 +1015,7 @@ fn result_json(
     format!(
         concat!(
             "{{\n",
-            "  \"schema_version\": 6,\n",
+            "  \"schema_version\": 7,\n",
             "  \"benchmark\": \"adaptive_surfel_generation\",\n",
             "  \"shape\": \"{}\",\n",
             "  \"target_error\": {:.6},\n",
@@ -825,6 +1040,7 @@ fn result_json(
             "  \"coverage_max_distance_over_target_error\": {:.8},\n",
             "  \"field_query_comparison\": {},\n",
             "  \"gpu_field_query_comparison\": {},\n",
+            "  \"sampled_sdf_comparison\": {},\n",
             "  \"render_comparison\": {}\n",
             "}}\n"
         ),
@@ -857,6 +1073,7 @@ fn result_json(
         coverage.maximum_distance_over_target_error,
         field_query_comparison,
         gpu_field_query_comparison,
+        sampled_sdf_comparison,
         render_comparison,
     )
 }
@@ -880,6 +1097,11 @@ fn main() {
     let gpu_field_query_count = positive_usize(&args, "--gpu-query-count", 65_536);
     let gpu_field_query_warmups = positive_usize(&args, "--gpu-query-warmup-runs", 2);
     let gpu_field_query_measured = positive_usize(&args, "--gpu-query-measure-runs", 10);
+    let sampled_sdf_enabled = args.iter().any(|value| value == "--sampled-sdf-comparison");
+    let sampled_sdf_resolutions = positive_usize_list(&args, "--sdf-resolutions", "32,64,128");
+    let sampled_sdf_query_count = positive_usize(&args, "--sdf-query-count", 65_536);
+    let sampled_sdf_warmups = positive_usize(&args, "--sdf-query-warmup-runs", 2);
+    let sampled_sdf_measured = positive_usize(&args, "--sdf-query-measure-runs", 10);
     let field_query_enabled = args.iter().any(|value| value == "--field-query-comparison");
     let field_query_count = positive_usize(&args, "--field-query-count", 65_536);
     let field_query_warmups = positive_usize(&args, "--field-query-warmup-runs", 2);
@@ -969,6 +1191,19 @@ fn main() {
     } else {
         "null".to_string()
     };
+    let sampled_sdf_comparison = if sampled_sdf_enabled {
+        run_sampled_sdf_comparison(
+            &shape,
+            &field,
+            extent,
+            &sampled_sdf_resolutions,
+            sampled_sdf_query_count,
+            sampled_sdf_warmups,
+            sampled_sdf_measured,
+        )
+    } else {
+        "null".to_string()
+    };
     let render_comparison = if render_enabled {
         run_render_comparison(
             &shape,
@@ -1002,6 +1237,7 @@ fn main() {
         legacy_pixel_checksum,
         &field_query_comparison,
         &gpu_field_query_comparison,
+        &sampled_sdf_comparison,
         &render_comparison,
     );
 
@@ -1019,11 +1255,12 @@ fn main() {
 mod tests {
     use super::{
         build_field, bounds, composite_query_field, coverage_metrics, field_query_points,
-        median, parse_positive_f32_list, percentile_nearest_rank, reference_surface_points,
-        run_field_query_case,
+        median, parse_positive_f32_list, parse_positive_usize_list, percentile_nearest_rank,
+        reference_surface_points, run_field_query_case, run_sampled_sdf_case,
     };
     use crate::geometry::{
         implicit::Vec3,
+        sampled_sdf::SampledSdf,
         sampling::{AdaptiveSurfelSampler, SamplerConfig, Surfel},
     };
     use crate::graphics::cpu_renderer::render_cpu_frame;
@@ -1056,6 +1293,44 @@ mod tests {
         assert!(output.contains("\"checksums_match\":true"));
         assert!(output.contains("\"instruction_record_bytes\":64"));
         assert!(output.contains("\"instruction_count\":"));
+    }
+
+    #[test]
+    fn sampled_sdf_resolution_parser_rejects_invalid_and_duplicate_values() {
+        assert_eq!(
+            parse_positive_usize_list("16, 32,64").unwrap(),
+            vec![16, 32, 64]
+        );
+        assert!(parse_positive_usize_list("").is_err());
+        assert!(parse_positive_usize_list("1,8").is_err());
+        assert!(parse_positive_usize_list("16,16").is_err());
+        assert!(parse_positive_usize_list("16,NaN").is_err());
+    }
+
+    #[test]
+    fn sampled_sdf_benchmark_reports_storage_error_and_query_cost() {
+        let field = build_field("sphere");
+        let points = field_query_points(256, 1.5);
+        let output = run_sampled_sdf_case(
+            "test-sphere",
+            &field,
+            bounds(1.5),
+            16,
+            &points,
+            1,
+            2,
+        );
+        assert!(output.contains("\"resolution\":[16,16,16]"));
+        assert!(output.contains("\"grid_storage_bytes\":16384"));
+        assert!(output.contains("\"interpolation_error\":"));
+        assert!(output.contains("\"sampled_grid_query_ms\":"));
+    }
+
+    #[test]
+    fn sampled_sdf_reference_grid_matches_fixture_nodes() {
+        let field = build_field("sphere");
+        let grid = SampledSdf::build(&field, bounds(1.5), [9, 9, 9]).unwrap();
+        assert_eq!(grid.sample_count(), 729);
     }
 
     #[test]
