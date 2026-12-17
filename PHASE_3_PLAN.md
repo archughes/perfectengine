@@ -639,6 +639,25 @@ Example:
 cargo run --release --bin geometry-benchmark -- --shape sphere --target-error 0.15 --warmup-runs 2 --measure-runs 5 --gpu-field-query-comparison --gpu-query-count 65536 --gpu-query-warmup-runs 2 --gpu-query-measure-runs 10 --output results/local/field-query-gpu/sphere.json
 ```
 
-Repeat for `rounded-box` and `capsule`. `dispatch_wait_ms` is host-observed command-encoding/submission plus device-wait time, not a GPU timestamp-query measurement. Pipeline/setup and field compilation are reported separately; output readback and parity verification are outside the dispatch timing. GPU performance is not yet known. Runtime shader validation and sample parity must pass on the user's Vulkan adapter before evaluating the results.
+Repeat for `rounded-box` and `capsule`. `dispatch_wait_ms` is host-observed command-encoding/submission plus device-wait time, not a GPU timestamp-query measurement. Pipeline/setup and field compilation are reported separately; output readback and parity verification are outside the dispatch timing.
 
-Three GPU-benchmark unit tests cover the host record sizes, shader bindings/stack bounds, and explicit distance-quality encoding. Expected current geometry-benchmark test count is 40 (previously 37, plus three tests). A new `cargo check --all-targets` and all-target test run are required before the first local GPU execution.
+#### User-reported GPU qualification — GTX 650 / Vulkan
+
+The user reports that the latest `cargo check --all-targets` and all three test binaries are green, and completed the release GPU query benchmark on an NVIDIA GeForce GTX 650 using Vulkan. Each of the three primitive runs evaluated 65,536 deterministic low-discrepancy queries for both its selected primitive and the same 15-instruction composite CSG/transform fixture. Each case used two warmups and ten measured dispatches across 1,024 workgroups.
+
+| Selected fixture | Primitive mean dispatch + wait ms | Primitive M queries/s | Composite mean dispatch + wait ms | Composite M queries/s |
+|---|---:|---:|---:|---:|
+| Sphere | 1.07513 | 60.96 | 1.87894 | 34.88 |
+| Rounded box | 1.08372 | 60.47 | 1.70329 | 38.48 |
+| Capsule | 1.02952 | 63.66 | 1.79469 | 36.52 |
+
+Correctness results across all six cases:
+- All checksums matched the recursive CPU evaluator.
+- Maximum absolute field-value error was between 0.000000238 and 0.000000954.
+- Maximum Lipschitz-bound error was zero.
+- Material mismatches: zero.
+- Distance-quality mismatches: zero.
+
+Field compilation measured 0.0054–0.0086 ms. Pipeline/device setup was reported separately and varied from approximately 314 ms to 1,333 ms; it is not included in the dispatch timings above. These dispatch values remain host-observed command-encoding/submission plus device-wait timings, not GPU timestamp-query measurements.
+
+This qualifies the WESL kernel's runtime compilation, Vulkan execution, buffer layout, bounded stacks, and sample-by-sample semantics on the user's GTX 650. It is a functional prototype qualification, not a production integration or a cross-device performance claim. The production renderer remains unchanged, and the flat program is still not established as a CPU optimization.
