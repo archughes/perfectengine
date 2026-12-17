@@ -311,8 +311,16 @@ def main():
     for fixture in sorted(required_fixtures):
         for width, height in sorted(required_resolutions):
             record = native_core.get((fixture, width, height))
-            if record is None or len(record.get("view_results", [])) != 8:
-                fixture_gaps.append(f"{fixture} at {width}x{height} (expected 8 view/light cases)")
+            views = record.get("view_results", []) if record is not None else []
+            complete_views = len(views) == 8 and all(
+                all(
+                    number(view.get(field)) is not None
+                    for field in ("mask_iou", "cpu_reference_recall", "gpu_precision", "mean_absolute_byte_error")
+                )
+                for view in views
+            )
+            if not complete_views:
+                fixture_gaps.append(f"{fixture} at {width}x{height} (expected 8 complete view/light metric records)")
 
     lines += ["## Native WGPU teapot profile", ""]
     if teapot is None:
@@ -380,8 +388,19 @@ def main():
         and number(capacity.get("surfel_budget")) == 350000
         and number(capacity.get("batch_count")) is not None
         and capacity.get("batch_count", 0) > 1
+        and number(capacity.get("per_batch_passes", {}).get("wall_ms", {}).get("p95")) is not None
+        and number(capacity.get("grouped_passes", {}).get("wall_ms", {}).get("p95")) is not None
     )
-    teapot_passed = teapot is not None and number(teapot.get("surfel_count")) is not None
+    teapot_passed = (
+        teapot is not None
+        and number(teapot.get("surfel_count")) is not None
+        and all(
+            number(teapot.get(field)) is not None
+            for field in ("mask_iou", "cpu_reference_recall", "gpu_precision", "mean_absolute_byte_error")
+        )
+        and number(teapot.get("cpu_frame_ms", {}).get("p95")) is not None
+        and number(teapot.get("gpu_frame_ms_including_readback", {}).get("p95")) is not None
+    )
     quality_passed = not fixture_gaps
     overall_passed = matrix_gate_passed and quality_passed and teapot_passed and capacity_passed
     if not overall_passed:
