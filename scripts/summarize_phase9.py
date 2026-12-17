@@ -143,8 +143,8 @@ def matrix_section(grouped, errors, run_count):
         "",
         "Each mode receives the same deterministic Pixel input records, camera, light, resolution, hidden SDL window, texture update, and canvas presentation loop. Native surfels are created from those same Pixel positions/colors/sizes using a +Z tangent frame.",
         "",
-        "| Scene | Samples | Resolution | CPU p95 | Legacy GPU p95 | Native GPU p95 | Native vs legacy | Legacy work p95 | Native work p95 | Legacy present p95 | Native present p95 | Native init | Native gen | Native load | Native buffers B | Runs |",
-        "|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|",
+        "| Scene | Samples | Resolution | CPU p95 | Legacy GPU p95 | Native GPU p95 | Native vs legacy | Legacy work p95 | Native work p95 | Legacy present p95 | Native present p95 | Native init | Native gen | Native load | Native buffers B | Legacy frame input B | Native static upload B | Native frame input B | Runs |",
+        "|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|",
     ]
     config_keys = sorted({(key[1], key[2], key[3], key[4]) for key in grouped})
     deltas_by_config, high_deltas = [], []
@@ -197,15 +197,25 @@ def matrix_section(grouped, errors, run_count):
             for r in runs
         ])
         memory = median([native[r].get("estimated_gpu_buffer_bytes") for r in runs])
+        legacy_frame_input = median([
+            legacy[r].get("estimated_frame_input_upload_bytes_per_frame") for r in runs
+        ])
+        native_static_upload = median([
+            native[r].get("estimated_static_geometry_upload_bytes") for r in runs
+        ])
+        native_frame_input = median([
+            native[r].get("estimated_frame_input_upload_bytes_per_frame") for r in runs
+        ])
         lines.append(
             f"| {scene} | {samples:,} | {width}x{height} | {fmt(cpu_p95)} | "
             f"{fmt(legacy_p95)} | {fmt(native_p95)} | {fmt(delta, 2)}% | "
             f"{fmt(legacy_work)} | {fmt(native_work)} | {fmt(legacy_present)} | "
             f"{fmt(native_present)} | {fmt(native_init)} | {fmt(native_generation)} | "
-            f"{fmt(native_load)} | {fmt(memory, 0)} | {len(runs)} |"
+            f"{fmt(native_load)} | {fmt(memory, 0)} | {fmt(legacy_frame_input, 0)} | "
+            f"{fmt(native_static_upload, 0)} | {fmt(native_frame_input, 0)} | {len(runs)} |"
         )
     if not paired_configs:
-        lines.append("| No paired native/legacy window results | — | — | — | — | — | — | — | — | — | — | — | — | — | — | — |")
+        lines.append("| No paired native/legacy window results | — | — | — | — | — | — | — | — | — | — | — | — | — | — | — | — | — | — |")
     lines += [
         "",
         f"Window matrix runs discovered: {run_count}; paired configurations: {paired_configs}/{len(config_keys)}.",
