@@ -410,3 +410,47 @@ Original sweep measurements (all runs reported 100% of the 2,048 reference sampl
 | Capsule | 0.10 | 37.19 | 2,358 | 0.03044 | 0.03947 |
 
 The timing anomalies in the coarse rounded-box and capsule pairs are small absolute differences and should be treated as run-to-run noise, not evidence that a tighter tolerance is intrinsically faster. The strong depth-5 to depth-6 increase is consistent across all three fixtures.
+
+
+### 12.14 User-reported four-level quality/cost sweep
+
+The user executed the revised 12-run sweep at target errors `0.18, 0.15, 0.08, 0.04`. All runs completed successfully. Each target selected a distinct octree leaf diagonal, and all runs reported 100% of the 2,048 sampled reference points within the nominal target.
+
+| Shape | Target | Leaf diagonal | Mean generation ms | Surfels | Coverage p95 | Coverage max |
+|---|---:|---:|---:|---:|---:|---:|
+| Sphere | 0.18 | 0.16237976 | 21.85 | 1,674 | 0.06014 | 0.07826 |
+| Sphere | 0.15 | 0.08118988 | 81.89 | 5,958 | 0.03149 | 0.04168 |
+| Sphere | 0.08 | 0.04059494 | 317.15 | 23,634 | 0.01576 | 0.02495 |
+| Sphere | 0.04 | 0.02029747 | 1,368.99 | 94,110 | 0.00793 | 0.01138 |
+| Rounded box | 0.18 | 0.16237976 | 34.61 | 1,626 | 0.05675 | 0.07589 |
+| Rounded box | 0.15 | 0.08118988 | 189.82 | 6,690 | 0.02853 | 0.03720 |
+| Rounded box | 0.08 | 0.04059494 | 599.24 | 25,626 | 0.01438 | 0.02026 |
+| Rounded box | 0.04 | 0.02029747 | 2,197.47 | 101,840 | 0.00708 | 0.01014 |
+| Capsule | 0.18 | 0.16237976 | 10.89 | 640 | 0.05916 | 0.07462 |
+| Capsule | 0.15 | 0.08118988 | 45.43 | 2,058 | 0.03144 | 0.04200 |
+| Capsule | 0.08 | 0.04059494 | 198.45 | 8,130 | 0.01592 | 0.02144 |
+| Capsule | 0.04 | 0.02029747 | 808.67 | 34,198 | 0.00759 | 0.01022 |
+
+#### Scaling interpretation
+
+Each step halves the actual leaf diagonal. Across the three fixtures, coverage p95 also approximately halves at every step (ratios of successive p95 values range from 0.477 to 0.531). This is a highly regular quality response for these analytic fixtures.
+
+The generation-time multiplier for each successive level is:
+- Sphere: 3.75×, 3.87×, 4.32×.
+- Rounded box: 5.48×, 3.16×, 3.67×.
+- Capsule: 4.17×, 4.37×, 4.07×.
+
+The 0.04 target therefore costs roughly 37–63× the 0.18 run, depending on shape, while reducing p95 coverage distance by approximately 7.2–8.0×. The finest setting is useful as a high-quality reference, but its 0.8–2.2 second generation times and roughly 1.0–3.1 MiB of raw 32-byte surfel payload (count × record size, excluding vector spare capacity and all other allocations) make it a poor default for frequently regenerated geometry on the tested CPU.
+
+The intermediate 0.08 level costs about 9–17× the 0.18 run and roughly halves p95 coverage again. Whether that improvement is worth the cost depends on projected object size and pixel footprint; this benchmark does not yet model screen-space error or render quality.
+
+#### Provisional decision
+
+- Keep `0.15` as the current practical CPU prototype setting for ordinary objects pending visual tests.
+- Use `0.08` when closer surface fidelity is visibly needed and generation can be cached.
+- Retain `0.04` as a high-quality offline/reference setting rather than a general default.
+- Do not use these values as universal constants. A future sampler should derive its target from world-to-screen scale, projected surfel footprint, curvature, and a memory/time budget.
+
+The coverage measure remains finite and directed from the reference surface points to nearest surfel centers. It is not a formal Hausdorff bound and the current benchmark fixtures remain analytic convex primitives.
+
+**Validation update:** the user reports that the revised sweep script completed all 12 runs and produced its JSON files and CSV summary. The previously reported three test-binary counts (32, 24, 23) remain the latest test handback; a fresh `cargo check --all-targets` on the new sweep-script commit has not yet been reported.
