@@ -64,3 +64,19 @@ Run:
 The runner builds/tests the application and benchmark, then uses the same sampled surfel records in the CPU oriented-surfel renderer and native WGPU compute renderer across sphere, rounded-box, capsule, and composite fixtures. It records image-mask, contour, byte/shading, and timing metrics for four orientations and two light positions per fixture, along with adapter/driver metadata. It also checks empty input, a 350,000-surfel multi-batch workload, repeated-frame determinism, and resize.
 
 The GPU frame wall time includes submission and blocking readback, not just device execution. It is not directly comparable to a presentation-inclusive application frame time. The runner writes `results/phase8/REPORT.md` and local JSON/PNG artifacts; no automatic renderer winner or performance claim is produced.
+
+## Phase 9 native WGPU optimization profile
+
+Run the release-mode target qualification from Windows PowerShell:
+
+```powershell
+.\\scripts\\qualify-phase9.ps1
+```
+
+The runner first executes all-target tests and builds the app, geometry benchmark, and hidden-window benchmark worker. It then profiles CPU oriented-surfel vs native WGPU parity across the four analytic fixtures and three image sizes; adds 8x duplicated-sample overlap cases; profiles the repository MSH teapot; performs a 350k-surfel per-batch vs grouped-compute-pass A/B; and runs two same-input hidden-window matrices for CPU Pixel, legacy WGPU Pixel, and native WGPU surfels. The 1920x1080 hidden-window GPU matrix is enabled by default and can be omitted with `-Skip1080p` when isolating a supported-resolution issue.
+
+The native off-screen renderer records per-stage hardware GPU timestamps when `TIMESTAMP_QUERY` is supported. These are separate from host wall times. The hidden-window worker writes total render-call times, renderer work time, SDL texture upload/presentation-call time, startup, geometry generation, and renderer load separately. Its per-frame CSV is kept beside each JSON result.
+
+The predeclared gate requires at least two paired runs for all 12 core configurations and at least 10% lower p95 total render-call time than legacy WGPU Pixel on the high-overlap 350k 1280x720 workload. Any other core paired configuration regressing by more than 5% fails the regression gate. An incomplete matrix is reported as inconclusive, not passed. The benchmark reports an estimated buffer footprint from source layout, not actual driver resident-memory telemetry.
+
+The runner writes `results/phase9/REPORT.md`, per-run JSON, CSV, PNG captures, capacity A/B output, adapter details, and environment metadata. Generated `results/` content remains local-only. No timing win or renderer promotion is asserted until the target results meet the gates and image output is reviewed.
