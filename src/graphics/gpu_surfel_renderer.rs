@@ -212,13 +212,19 @@ impl GpuTimestampProfiler {
 
 fn compute_pass_timestamp_writes(
     profiler: Option<&GpuTimestampProfiler>,
-    beginning: u32,
-    end: u32,
+    beginning: Option<u32>,
+    end: Option<u32>,
 ) -> Option<wgpu::ComputePassTimestampWrites<'_>> {
-    profiler.map(|profiler| wgpu::ComputePassTimestampWrites {
-        query_set: &profiler.query_set,
-        beginning_of_pass_write_index: Some(beginning),
-        end_of_pass_write_index: Some(end),
+    profiler.and_then(|profiler| {
+        if beginning.is_none() && end.is_none() {
+            None
+        } else {
+            Some(wgpu::ComputePassTimestampWrites {
+                query_set: &profiler.query_set,
+                beginning_of_pass_write_index: beginning,
+                end_of_pass_write_index: end,
+            })
+        }
     })
 }
 
@@ -239,6 +245,7 @@ pub struct GpuSurfelFrameRenderer {
     frame_bytes: Vec<u8>,
     timestamp_profiler: Option<GpuTimestampProfiler>,
     last_stage_timings: Option<GpuStageTimings>,
+    group_batch_dispatches: bool,
 }
 
 impl GpuSurfelFrameRenderer {
@@ -247,7 +254,7 @@ impl GpuSurfelFrameRenderer {
         canvas_width: u32,
         canvas_height: u32,
     ) -> Self {
-        Self::new_with_profiling(surfels, canvas_width, canvas_height, false).await
+        Self::new_with_options(surfels, canvas_width, canvas_height, false, true).await
     }
 
     pub async fn new_profiled(
@@ -255,14 +262,23 @@ impl GpuSurfelFrameRenderer {
         canvas_width: u32,
         canvas_height: u32,
     ) -> Self {
-        Self::new_with_profiling(surfels, canvas_width, canvas_height, true).await
+        Self::new_with_options(surfels, canvas_width, canvas_height, true, true).await
     }
 
-    async fn new_with_profiling(
+    pub async fn new_profiled_per_batch(
+        surfels: &[RenderSurfel],
+        canvas_width: u32,
+        canvas_height: u32,
+    ) -> Self {
+        Self::new_with_options(surfels, canvas_width, canvas_height, true, false).await
+    }
+
+    async fn new_with_options(
         surfels: &[RenderSurfel],
         canvas_width: u32,
         canvas_height: u32,
         enable_timestamp_profiling: bool,
+        group_batch_dispatches: bool,
     ) -> Self {
         assert!(canvas_width > 0 && canvas_height > 0, "surfel render dimensions must be non-zero");
 
@@ -383,6 +399,7 @@ impl GpuSurfelFrameRenderer {
             ),
             timestamp_profiler,
             last_stage_timings: None,
+            group_batch_dispatches,
         };
         renderer.set_surfels(surfels);
         renderer
@@ -457,7 +474,7 @@ impl GpuSurfelFrameRenderer {
         {
             let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
                 label: Some("Clear Surfel Frame"),
-                timestamp_writes: compute_pass_timestamp_writes(profiler, 0, 1),
+                timestamp_writes: compute_pass_timestamp_writes(profiler, Some(0), Some(1)),
             });
             pass.set_pipeline(&self.pipelines.clear);
             pass.set_bind_group(0, &self.clear_bind_group, &[]);
@@ -468,57 +485,117 @@ impl GpuSurfelFrameRenderer {
             );
         }
 
-        {
+        if self.group_batch_dispatches || self.batches.is_empty() {
             let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
                 label: Some("Transform Native Surfels"),
-                timestamp_writes: compute_pass_timestamp_writes(profiler, 2, 3),
+                timestamp_writes: compute_pass_timestamp_writes(profiler, Some(2), Some(3)),
             });
             pass.set_pipeline(&self.pipelines.transform);
             for batch in &self.batches {
                 pass.set_bind_group(0, &batch.transform_bind_group, &[]);
                 pass.dispatch_workgroups(workgroups_for(batch.surfel_count), 1, 1);
             }
+        } else {
+            let batch_count = self.batches.len();
+            for (index, batch) in self.batches.iter().enumerate() {
+                let beginning = if index == 0 { Some(2) } else { None };
+                let end = if index + 1 == batch_count { Some(3) } else { None };
+                let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
+                    label: Some("Transform Native Surfels"),
+                    timestamp_writes: compute_pass_timestamp_writes(profiler, beginning, end),
+                });
+                pass.set_pipeline(&self.pipelines.transform);
+                pass.set_bind_group(0, &batch.transform_bind_group, &[]);
+                pass.dispatch_workgroups(workgroups_for(batch.surfel_count), 1, 1);
+            }
         }
 
+
+
         // Atomic max selects nearest depth independently of workgroup scheduling.
-        {
+        if self.group_batch_dispatches || self.batches.is_empty() {
             let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
                 label: Some("Rasterize Native Surfel Depth"),
-                timestamp_writes: compute_pass_timestamp_writes(profiler, 4, 5),
+                timestamp_writes: compute_pass_timestamp_writes(profiler, Some(4), Some(5)),
             });
             pass.set_pipeline(&self.pipelines.depth);
             for batch in &self.batches {
                 pass.set_bind_group(0, &batch.depth_bind_group, &[]);
                 pass.dispatch_workgroups(workgroups_for(batch.surfel_count), 1, 1);
             }
+        } else {
+            let batch_count = self.batches.len();
+            for (index, batch) in self.batches.iter().enumerate() {
+                let beginning = if index == 0 { Some(4) } else { None };
+                let end = if index + 1 == batch_count { Some(5) } else { None };
+                let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
+                    label: Some("Rasterize Native Surfel Depth"),
+                    timestamp_writes: compute_pass_timestamp_writes(profiler, beginning, end),
+                });
+                pass.set_pipeline(&self.pipelines.depth);
+                pass.set_bind_group(0, &batch.depth_bind_group, &[]);
+                pass.dispatch_workgroups(workgroups_for(batch.surfel_count), 1, 1);
+            }
         }
 
+
+
         // Resolve equal-depth ties to the lowest stable global surfel index.
-        {
+        if self.group_batch_dispatches || self.batches.is_empty() {
             let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
                 label: Some("Resolve Native Surfel Ownership"),
-                timestamp_writes: compute_pass_timestamp_writes(profiler, 6, 7),
+                timestamp_writes: compute_pass_timestamp_writes(profiler, Some(6), Some(7)),
             });
             pass.set_pipeline(&self.pipelines.owner);
             for batch in &self.batches {
                 pass.set_bind_group(0, &batch.owner_bind_group, &[]);
                 pass.dispatch_workgroups(workgroups_for(batch.surfel_count), 1, 1);
             }
+        } else {
+            let batch_count = self.batches.len();
+            for (index, batch) in self.batches.iter().enumerate() {
+                let beginning = if index == 0 { Some(6) } else { None };
+                let end = if index + 1 == batch_count { Some(7) } else { None };
+                let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
+                    label: Some("Resolve Native Surfel Ownership"),
+                    timestamp_writes: compute_pass_timestamp_writes(profiler, beginning, end),
+                });
+                pass.set_pipeline(&self.pipelines.owner);
+                pass.set_bind_group(0, &batch.owner_bind_group, &[]);
+                pass.dispatch_workgroups(workgroups_for(batch.surfel_count), 1, 1);
+            }
         }
+
+
 
         // Each pixel has exactly one winning global surfel index, so these
         // resolve writes are disjoint and do not require color atomics.
-        {
+        if self.group_batch_dispatches || self.batches.is_empty() {
             let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
                 label: Some("Shade Native Surfel Pixels"),
-                timestamp_writes: compute_pass_timestamp_writes(profiler, 8, 9),
+                timestamp_writes: compute_pass_timestamp_writes(profiler, Some(8), Some(9)),
             });
             pass.set_pipeline(&self.pipelines.resolve);
             for batch in &self.batches {
                 pass.set_bind_group(0, &batch.resolve_bind_group, &[]);
                 pass.dispatch_workgroups(workgroups_for(batch.surfel_count), 1, 1);
             }
+        } else {
+            let batch_count = self.batches.len();
+            for (index, batch) in self.batches.iter().enumerate() {
+                let beginning = if index == 0 { Some(8) } else { None };
+                let end = if index + 1 == batch_count { Some(9) } else { None };
+                let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
+                    label: Some("Shade Native Surfel Pixels"),
+                    timestamp_writes: compute_pass_timestamp_writes(profiler, beginning, end),
+                });
+                pass.set_pipeline(&self.pipelines.resolve);
+                pass.set_bind_group(0, &batch.resolve_bind_group, &[]);
+                pass.dispatch_workgroups(workgroups_for(batch.surfel_count), 1, 1);
+            }
         }
+
+
 
         if let Some(profiler) = profiler {
             encoder.resolve_query_set(
