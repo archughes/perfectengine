@@ -84,7 +84,7 @@ def main():
         min_recall = min((v.get("cpu_reference_recall", 0.0) for v in views), default=None)
         max_error = max((v.get("max_byte_error", 0) for v in views), default=None)
         max_contour = max(
-            (v.get("symmetric_contour_distance_pixels", {}).get("p95", 0.0) for v in views),
+            ((v.get("symmetric_contour_distance_pixels") or {}).get("p95", 0.0) for v in views),
             default=None,
         )
         cpu_p95 = (
@@ -112,7 +112,7 @@ def main():
     ]
     for record in records:
         for view in record.get("view_results", []):
-            contour = view.get("symmetric_contour_distance_pixels", {})
+            contour = view.get("symmetric_contour_distance_pixels") or {}
             cpu = view.get("cpu_frame_ms", {})
             gpu = view.get("gpu_frame_ms_including_readback", {})
             lines.append(
