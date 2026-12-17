@@ -26,6 +26,8 @@ pub struct GpuRenderer<'a> {
     device: wgpu::Device,
     queue: wgpu::Queue,
     canvas: sdl2::render::Canvas<sdl2::video::Window>,
+    // Used by resize in the interactive app; the benchmark target never resizes.
+    #[allow(dead_code)]
     texture_creator: &'a TextureCreator<WindowContext>,
     texture: sdl2::render::Texture<'a>,
     raytracing_compute_pipeline: wgpu::ComputePipeline,
