@@ -356,9 +356,9 @@ Added `scripts/benchmark-geometry-sweep.ps1` for the next quality/cost compariso
 .\scripts\benchmark-geometry-sweep.ps1
 ```
 
-The script builds the release benchmark once, then runs the three fixtures at target errors 0.30, 0.20, 0.15, and 0.10 (12 runs total by default). It uses two warmups, ten measured runs, and 2,048 reference samples. It writes one JSON file per run plus `summary.csv` under `results/local/geometry-sweep`. The output directory is ignored by Git.
+The script builds the release benchmark once, then runs the three fixtures at target errors 0.18, 0.15, 0.08, and 0.04 (12 runs total by default). It uses two warmups, ten measured runs, and 2,048 reference samples. It writes one JSON file per run plus `summary.csv` under `results/local/geometry-sweep`. The output directory is ignored by Git.
 
-Optional parameters allow changing the target-error list, fixture list, warmup/measurement counts, reference sample count, and output directory. The script has been added to the branch but has not yet been executed locally; verify the script itself as part of the next handback.
+Optional parameters allow changing the target-error list, fixture list, warmup/measurement counts, reference sample count, and output directory. The user successfully executed the revised script for all 12 runs; the measured results are recorded in section 12.14.
 
 
 ### 12.13 User-reported quality-sweep results and octree threshold analysis
