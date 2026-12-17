@@ -2184,11 +2184,119 @@ fn result_json(
     )
 }
 
+
+fn run_gpu_surfel_capacity_smoke(commit_sha: &str, build_profile: &str) -> String {
+    const WIDTH: u32 = 512;
+    const HEIGHT: u32 = 512;
+    const SURFEL_BUDGET: usize = 350_000;
+
+    let light = Light {
+        x: 0.0,
+        y: 0.0,
+        z: 4.0,
+        intensity: 3.0,
+    };
+    let view = qualification_view((0.0, 0.0, 0.0), 64.0);
+    let mut gpu = async_std::task::block_on(
+        GpuSurfelFrameRenderer::new(&[], WIDTH, HEIGHT),
+    );
+
+    let empty_frame = gpu.render(&view, &light).to_vec();
+    assert_eq!(empty_frame.len(), WIDTH as usize * HEIGHT as usize * 4);
+    assert!(empty_frame.iter().all(|byte| *byte == 0), "empty GPU scene was not transparent");
+
+    let points = field_query_points(SURFEL_BUDGET, 1.0);
+    let surfels: Vec<RenderSurfel> = points
+        .into_iter()
+        .map(|point| {
+            let position = SurfelVec3::new(point.x, point.y, point.z);
+            let normal = position
+                .normalized()
+                .unwrap_or_else(|| SurfelVec3::new(0.0, 0.0, 1.0));
+            RenderSurfel {
+                position,
+                normal,
+                radius: 0.005,
+                color: [0.72, 0.38, 0.91, 1.0],
+            }
+        })
+        .collect();
+    gpu.append_surfels(&surfels);
+    assert_eq!(gpu.surfel_count(), SURFEL_BUDGET);
+
+    let first = gpu.render(&view, &light).to_vec();
+    let second = gpu.render(&view, &light).to_vec();
+    assert_eq!(first, second, "repeated GPU frames were not deterministic");
+    let nontransparent_pixels = first.chunks_exact(4)
+        .filter(|pixel| pixel[0] != 0)
+        .count();
+    assert!(nontransparent_pixels > 0, "max-budget scene produced no visible pixels");
+
+    assert!(gpu.resize(640, 480), "supported framebuffer resize was rejected");
+    let resized = gpu.render(&view, &light).to_vec();
+    assert_eq!(resized.len(), 640 * 480 * 4);
+    assert!(
+        resized.chunks_exact(4).any(|pixel| pixel[0] != 0),
+        "resized max-budget frame produced no visible pixels"
+    );
+
+    let adapter = gpu.diagnostics();
+    format!(
+        concat!(
+            "{{",
+            "\"schema_version\":1,",
+            "\"benchmark\":\"native_wgpu_surfel_capacity_smoke\",",
+            "\"commit_sha\":{},\"build_profile\":{},",
+            "\"adapter\":{{\"name\":{},\"backend\":{},\"device_type\":{},\"driver\":{},\"driver_info\":{},",
+            "\"vendor_id\":{},\"device_id\":{},\"max_storage_buffer_binding_size\":{},",
+            "\"max_buffer_size\":{},\"max_compute_workgroups_per_dimension\":{},",
+            "\"timestamp_queries_supported\":{}}},",
+            "\"empty_scene_transparent\":true,",
+            "\"surfel_budget\":{},",
+            "\"repeated_frame_deterministic\":true,",
+            "\"nontransparent_pixels\":{},",
+            "\"resize_640x480_passed\":true",
+            "}}"
+        ),
+        json_string(commit_sha),
+        json_string(build_profile),
+        json_string(&adapter.adapter_name),
+        json_string(&adapter.backend),
+        json_string(&adapter.device_type),
+        json_string(&adapter.driver),
+        json_string(&adapter.driver_info),
+        adapter.vendor_id,
+        adapter.device_id,
+        adapter.max_storage_buffer_binding_size,
+        adapter.max_buffer_size,
+        adapter.max_compute_workgroups_per_dimension,
+        adapter.adapter_supports_timestamp_queries,
+        SURFEL_BUDGET,
+        nontransparent_pixels,
+    )
+}
+
 fn main() {
     let args: Vec<String> = env::args().collect();
     let shape = argument(&args, "--shape", "sphere");
     let commit_sha = argument(&args, "--commit-sha", "unknown");
     let build_profile = argument(&args, "--build-profile", "unknown");
+    if args.iter().any(|value| value == "--gpu-surfel-capacity-smoke") {
+        let json = run_gpu_surfel_capacity_smoke(&commit_sha, &build_profile);
+        let output = argument(
+            &args,
+            "--gpu-surfel-smoke-output",
+            "results/phase8/quality/capacity-smoke.json",
+        );
+        let path = PathBuf::from(output);
+        if let Some(parent) = path.parent().filter(|parent| !parent.as_os_str().is_empty()) {
+            fs::create_dir_all(parent).expect("could not create GPU surfel smoke output directory");
+        }
+        fs::write(&path, &json).expect("could not write GPU surfel smoke JSON");
+        println!("Native GPU surfel capacity smoke: {}", path.display());
+        print!("{json}");
+        return;
+    }
     if args.iter().any(|value| value == "--teapot-parity") {
         let output_directory = argument(
             &args,
