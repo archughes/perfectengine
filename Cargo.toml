@@ -30,3 +30,13 @@ features = ["derive"]
 [build-dependencies.serde]
 version = "=1.0.230"
 features = ["derive"]
+
+# Keep repeated optimized builds incremental; this trades additional target/ disk use
+# for faster rebuilds when Rust source changes.
+[profile.release]
+incremental = true
+
+# Explicitly document the development default used by cargo build/test.
+[profile.dev]
+incremental = true
+
