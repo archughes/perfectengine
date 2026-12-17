@@ -1,3 +1,4 @@
+use std::time::Instant;
 use async_std::task;
 use wesl_core::include_wesl;
 use sdl2::{pixels::PixelFormatEnum, render::TextureCreator, video::WindowContext};
@@ -42,6 +43,7 @@ pub struct GpuRenderer<'a> {
     frame_buffers: FrameBuffers,
     diagnostics: RendererDiagnostics,
     last_frame_rgba: Vec<u8>,
+    last_presentation_ms: f64,
 }
 
 impl GpuRenderer<'_> {
@@ -182,6 +184,7 @@ impl GpuRenderer<'_> {
             frame_buffers,
             diagnostics,
             last_frame_rgba: Vec::new(),
+            last_presentation_ms: 0.0,
         }
     }
 }
@@ -436,11 +439,13 @@ impl Renderer<'_> for GpuRenderer<'_> {
             }
         });
 
+        let presentation_started = Instant::now();
         self.texture.update(None, &pixel_data, self.canvas_width as usize * 4).unwrap();
         self.last_frame_rgba = pixel_data;
         self.canvas.clear();
         self.canvas.copy(&self.texture, None, None).unwrap();
         self.canvas.present();
+        self.last_presentation_ms = presentation_started.elapsed().as_secs_f64() * 1000.0;
     }
 
     fn load_pixels(&mut self, new_pixels: Vec<Pixel>) {
@@ -449,6 +454,10 @@ impl Renderer<'_> for GpuRenderer<'_> {
     
     fn readback_rgba(&self) -> Option<&[u8]> {
         Some(&self.last_frame_rgba)
+    }
+
+    fn last_presentation_time_ms(&self) -> Option<f64> {
+        Some(self.last_presentation_ms)
     }
 
     fn diagnostics(&self) -> Option<RendererDiagnostics> {
