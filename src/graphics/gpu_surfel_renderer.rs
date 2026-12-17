@@ -885,11 +885,22 @@ impl Renderer<'_> for GpuSurfelRenderer<'_> {
     }
 
     fn resize(&mut self, width: u32, height: u32) {
+        if width == 0 || height == 0 {
+            return;
+        }
+        let texture = match self.texture_creator.create_texture_streaming(
+            PixelFormatEnum::RGBA8888,
+            width,
+            height,
+        ) {
+            Ok(texture) => texture,
+            Err(error) => {
+                eprintln!("Ignoring resize to {}x{}: SDL texture creation failed: {error}", width, height);
+                return;
+            }
+        };
         if self.frame.resize(width, height) {
-            self.texture = self
-                .texture_creator
-                .create_texture_streaming(PixelFormatEnum::RGBA8888, width, height)
-                .expect("could not recreate SDL texture after native surfel resize");
+            self.texture = texture;
         } else {
             eprintln!(
                 "Ignoring resize to {}x{}: exceeds native surfel adapter limits; retaining the previous framebuffer.",
