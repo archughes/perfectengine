@@ -1904,6 +1904,189 @@ fn run_teapot_parity(
 }
 
 
+fn run_gpu_surfel_teapot_comparison(
+    commit_sha: &str,
+    build_profile: &str,
+    width: u32,
+    height: u32,
+    warmups: usize,
+    measured: usize,
+    output_directory: &str,
+) -> String {
+    assert!(width > 0 && height > 0 && measured > 0);
+    let (surfels, node_count) = async_std::task::block_on(
+        helpers::model_helper::load_msh_file_as_surfels(2),
+    );
+    assert_eq!(node_count, surfels.len(), "teapot MSH node and surfel counts differ");
+
+    let view = ViewState {
+        angle_x: 0.0,
+        angle_y: 0.0,
+        angle_z: 25.0,
+        c_angle_x: 0.0,
+        c_angle_y: 0.0,
+        c_angle_z: 0.0,
+        l_angle_x: 0.0,
+        l_angle_y: 0.0,
+        l_angle_z: 0.0,
+        camera_x: 0.0,
+        camera_y: 0.0,
+        camera_z: 700.0,
+        ref_x: 0.0,
+        ref_y: 0.0,
+        ref_z: 0.0,
+        z_offset: 50.0,
+        scale: 1000.0,
+    };
+    let light = Light {
+        x: 0.0,
+        y: 0.0,
+        z: 700.0,
+        intensity: 500.0,
+    };
+
+    let cpu_started = Instant::now();
+    let mut cpu = SurfelFrameRenderer::new(&surfels, width, height, true);
+    let cpu_preparation_ms = cpu_started.elapsed().as_secs_f64() * 1000.0;
+
+    let gpu_init_started = Instant::now();
+    let mut gpu = async_std::task::block_on(
+        GpuSurfelFrameRenderer::new_profiled(&[], width, height),
+    );
+    let gpu_initialization_ms = gpu_init_started.elapsed().as_secs_f64() * 1000.0;
+    let gpu_upload_started = Instant::now();
+    gpu.append_surfels(&surfels);
+    let gpu_upload_ms = gpu_upload_started.elapsed().as_secs_f64() * 1000.0;
+    assert_eq!(cpu.surfel_count(), gpu.surfel_count(), "teapot CPU/GPU surfel counts differ");
+
+    for _ in 0..warmups {
+        let _ = cpu.render(&view, &light);
+        let _ = gpu.render(&view, &light);
+    }
+
+    let mut cpu_timings = Vec::with_capacity(measured);
+    let mut gpu_timings = Vec::with_capacity(measured);
+    let mut stage_samples = Vec::with_capacity(measured);
+    let mut cpu_frame = Vec::new();
+    let mut gpu_frame = Vec::new();
+    for frame in 0..measured {
+        if frame % 2 == 0 {
+            let started = Instant::now();
+            cpu_frame = cpu.render(&view, &light).to_vec();
+            cpu_timings.push(started.elapsed().as_secs_f64() * 1000.0);
+
+            let started = Instant::now();
+            gpu_frame = gpu.render(&view, &light).to_vec();
+            gpu_timings.push(started.elapsed().as_secs_f64() * 1000.0);
+            if let Some(stages) = gpu.stage_timings() {
+                stage_samples.push(stages);
+            }
+        } else {
+            let started = Instant::now();
+            gpu_frame = gpu.render(&view, &light).to_vec();
+            gpu_timings.push(started.elapsed().as_secs_f64() * 1000.0);
+            if let Some(stages) = gpu.stage_timings() {
+                stage_samples.push(stages);
+            }
+
+            let started = Instant::now();
+            cpu_frame = cpu.render(&view, &light).to_vec();
+            cpu_timings.push(started.elapsed().as_secs_f64() * 1000.0);
+        }
+    }
+
+    let difference = compare_rendered_frames(&cpu_frame, &gpu_frame)
+        .expect("teapot CPU/GPU frames must have equal dimensions");
+    let contour_json = symmetric_contour_distance(&cpu_frame, &gpu_frame, width, height)
+        .map(|metrics| format!(
+            r#"{{"mean":{:.6},"p95":{:.6},"max":{:.6}}}"#,
+            metrics.mean_pixels, metrics.p95_pixels, metrics.maximum_pixels
+        ))
+        .unwrap_or_else(|| "null".to_string());
+    let shading_error = mean_shading_byte_error(&cpu_frame, &gpu_frame);
+    let cpu_stats = summarize_timings(&cpu_timings);
+    let gpu_stats = summarize_timings(&gpu_timings);
+    let adapter = gpu.diagnostics();
+
+    let output = PathBuf::from(output_directory);
+    fs::create_dir_all(&output).expect("could not create native GPU teapot output directory");
+    let cpu_path = output.join("teapot-cpu-surfel-reference.png");
+    let gpu_path = output.join("teapot-native-gpu-surfel.png");
+    let difference_path = output.join("teapot-native-gpu-difference.png");
+    save_rgba_png(&cpu_path, width, height, &surfel_bytes_to_rgba(&cpu_frame));
+    save_rgba_png(&gpu_path, width, height, &surfel_bytes_to_rgba(&gpu_frame));
+    save_rgba_png(
+        &difference_path,
+        width,
+        height,
+        &difference_visualization(&cpu_frame, &gpu_frame),
+    );
+
+    let gpu_buffer_estimate = gpu.surfel_count() * (80 + 96)
+        + width as usize * height as usize * 16;
+    format!(
+        concat!(
+            "{{",
+            "\"schema_version\":1,",
+            "\"benchmark\":\"native_wgpu_teapot_surfel\",",
+            "\"commit_sha\":{},\"build_profile\":{},",
+            "\"mesh_node_count\":{},\"surfel_count\":{},",
+            "\"width\":{},\"height\":{},",
+            "\"warmup_frames\":{},\"measured_frames\":{},",
+            "\"cpu_preparation_ms\":{:.6},",
+            "\"gpu_initialization_ms\":{:.6},\"gpu_upload_ms\":{:.6},",
+            "\"estimated_gpu_buffer_bytes\":{},",
+            "\"cpu_frame_ms\":{{\"mean\":{:.6},\"median\":{:.6},\"p95\":{:.6},\"max\":{:.6}}},",
+            "\"gpu_frame_ms_including_readback\":{{\"mean\":{:.6},\"median\":{:.6},\"p95\":{:.6},\"max\":{:.6}}},",
+            "\"gpu_compute_stage_ms\":{},",
+            "\"mask_iou\":{:.8},\"cpu_reference_recall\":{:.8},\"gpu_precision\":{:.8},",
+            "\"mean_absolute_byte_error\":{:.8},\"max_byte_error\":{},",
+            "\"mean_shading_byte_error_on_overlap\":{:.8},",
+            "\"symmetric_contour_distance_pixels\":{},",
+            "\"adapter\":{{\"name\":{},\"backend\":{},\"driver\":{},\"driver_info\":{},\"timestamp_queries_supported\":{}}},",
+            "\"cpu_png\":{},\"gpu_png\":{},\"difference_png\":{}",
+            "}}"
+        ),
+        json_string(commit_sha),
+        json_string(build_profile),
+        node_count,
+        gpu.surfel_count(),
+        width,
+        height,
+        warmups,
+        measured,
+        cpu_preparation_ms,
+        gpu_initialization_ms,
+        gpu_upload_ms,
+        gpu_buffer_estimate,
+        cpu_stats.mean_ms,
+        cpu_stats.median_ms,
+        cpu_stats.p95_ms,
+        cpu_stats.max_ms,
+        gpu_stats.mean_ms,
+        gpu_stats.median_ms,
+        gpu_stats.p95_ms,
+        gpu_stats.max_ms,
+        gpu_stage_timing_json(&stage_samples),
+        difference.mask_iou,
+        difference.reference_recall,
+        difference.candidate_precision,
+        difference.mean_absolute_byte_error,
+        difference.max_byte_error,
+        shading_error,
+        contour_json,
+        json_string(&adapter.adapter_name),
+        json_string(&adapter.backend),
+        json_string(&adapter.driver),
+        json_string(&adapter.driver_info),
+        adapter.adapter_supports_timestamp_queries,
+        json_string(&cpu_path.to_string_lossy()),
+        json_string(&gpu_path.to_string_lossy()),
+        json_string(&difference_path.to_string_lossy()),
+    )
+}
+
+
 fn gpu_stage_timing_json(samples: &[GpuStageTimings]) -> String {
     if samples.is_empty() {
         return "null".to_string();
