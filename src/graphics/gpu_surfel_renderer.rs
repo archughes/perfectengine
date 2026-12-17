@@ -76,8 +76,10 @@ impl GpuSurfel {
         } else {
             SurfelVec3::new(0.0, 1.0, 0.0)
         };
-        let tangent = cross(normal, helper)? * surfel.radius;
-        let bitangent = cross(normal, tangent * (1.0 / surfel.radius))? * surfel.radius;
+        let tangent_unit = cross(normal, helper)?;
+        let bitangent_unit = cross(normal, tangent_unit)?;
+        let tangent = tangent_unit * surfel.radius;
+        let bitangent = bitangent_unit * surfel.radius;
 
         Some(Self {
             position_radius: [
