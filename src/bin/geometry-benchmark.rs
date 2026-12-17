@@ -182,8 +182,8 @@ fn median(sorted: &[f64]) -> f64 {
 }
 
 /// Builds a deterministic, quasi-uniform reference point set by radial
-/// bisection from the fixture origin. The benchmark fixtures are convex and
-/// contain the origin, so each direction has one outward surface crossing.
+/// bisection from the fixture origin. The fixtures are star-shaped about the
+/// origin, so each direction has one outward surface crossing.
 fn reference_surface_points(
     field: &FieldProgram,
     bounds_extent: f32,
@@ -1340,21 +1340,19 @@ fn cpu_bytes_to_rgba(bytes: &[u8]) -> Vec<u8> {
     assert_eq!(bytes.len() % 4, 0);
     let mut rgba = Vec::with_capacity(bytes.len());
     for pixel in bytes.chunks_exact(4) {
-        // The legacy CPU rasterizer emits A,R,G,B bytes.
-        rgba.extend_from_slice(&[pixel[1], pixel[2], pixel[3], pixel[0]]);
+        // CPU and surfel renderers both emit SDL RGBA8888 bytes as A,B,G,R
+        // on little-endian targets. Convert those bytes to canonical PNG RGBA.
+        rgba.extend_from_slice(&[pixel[3], pixel[2], pixel[1], pixel[0]]);
     }
     rgba
 }
 
 
 fn cpu_bytes_to_surfel_order(bytes: &[u8]) -> Vec<u8> {
+    // Both production renderers write the same SDL RGBA8888 byte order:
+    // alpha, blue, green, red. Preserve bytes for apples-to-apples comparison.
     assert_eq!(bytes.len() % 4, 0);
-    let mut converted = Vec::with_capacity(bytes.len());
-    for pixel in bytes.chunks_exact(4) {
-        // CPU output is A,R,G,B; surfel output is A,B,G,R.
-        converted.extend_from_slice(&[pixel[0], pixel[3], pixel[2], pixel[1]]);
-    }
-    converted
+    bytes.to_vec()
 }
 
 fn surfel_bytes_to_rgba(bytes: &[u8]) -> Vec<u8> {
@@ -1572,8 +1570,8 @@ fn run_oriented_surfel_qualification(
         let shading_error = mean_shading_byte_error(&reference_frame, &candidate_frame);
         let false_hole_fraction = 1.0 - difference.reference_recall;
 
-        // Compare the legacy Pixel output to the exact same analytic reference,
-        // after normalizing its channel order to the surfel buffer convention.
+        // Compare the legacy Pixel output to the exact same analytic reference.
+        // Both production CPU paths use the same A,B,G,R SDL texture byte order.
         let legacy_comparison_frame = cpu_bytes_to_surfel_order(&legacy_frame);
         let legacy_difference = compare_rendered_frames(
             &reference_frame,
@@ -2504,14 +2502,14 @@ mod tests {
     #[test]
     fn legacy_cpu_bytes_can_be_compared_in_surfel_channel_order() {
         assert_eq!(
-            cpu_bytes_to_surfel_order(&[10, 20, 30, 40]),
+            cpu_bytes_to_surfel_order(&[10, 40, 30, 20]),
             vec![10, 40, 30, 20]
         );
     }
 
     #[test]
     fn frame_byte_order_conversion_produces_canonical_rgba() {
-        assert_eq!(cpu_bytes_to_rgba(&[10, 20, 30, 40]), vec![20, 30, 40, 10]);
+        assert_eq!(cpu_bytes_to_rgba(&[10, 40, 30, 20]), vec![20, 30, 40, 10]);
         assert_eq!(surfel_bytes_to_rgba(&[10, 40, 30, 20]), vec![20, 30, 40, 10]);
     }
 

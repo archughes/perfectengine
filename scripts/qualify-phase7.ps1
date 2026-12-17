@@ -84,6 +84,7 @@ $teapotArguments = @(
 Write-Host "Measuring teapot numerical parity..."
 Invoke-Checked $geometryBenchmark $teapotArguments
 
+$matrixExitCode = 0
 if (-not $SkipGpuMatrix) {
     Write-Host "Running legacy CPU/WGPU benchmark matrix..."
     $matrixArguments = @(
@@ -98,7 +99,8 @@ if (-not $SkipGpuMatrix) {
         "--measure-frames", "120",
         "--output-dir", $performancePath
     )
-    Invoke-Checked "python" $matrixArguments
+    & "python" @matrixArguments
+    $matrixExitCode = $LASTEXITCODE
 }
 
 $reportPath = Join-Path $outputPath "REPORT.md"
@@ -112,3 +114,6 @@ Invoke-Checked "python" $summaryArguments
 
 Write-Host "Phase 7 report: $reportPath"
 Write-Host "Raw results remain under: $outputPath"
+if ($matrixExitCode -ne 0) {
+    throw "One or more legacy CPU/WGPU matrix configurations failed (exit $matrixExitCode). The report and per-configuration error.json files were still written; review them before accepting the matrix."
+}
