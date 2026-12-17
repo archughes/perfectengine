@@ -55,7 +55,7 @@ A performance improvement is only established by the same-hardware hidden-window
 - Correctness gate: Phase 8 native GPU vs CPU oriented-surfel parity must continue to complete across the four analytic fixtures and all eight views per fixture; compare mask/contour/byte/shading metrics, do not loosen existing tolerances.
 - Device gate: no regression that prevents the 350k multi-batch path or its empty-scene, determinism, and resize checks on the GTX 650.
 
-The summary calls a missing or incomplete matrix **inconclusive**. A failed high-load target or a >5% regression is **not met**. A pass does not authorize changing the default renderer; Phase 10 owns that decision.
+The summary calls a missing or incomplete matrix **inconclusive** and returns a non-zero exit code unless the complete core matrix passes. It also fails closed when required analytic fixture views, the teapot capture, or the 350k exact-output A/B/lifecycle record are missing or incomplete. A failed high-load target or a >5% regression is **not met**. A pass does not authorize changing the default renderer; Phase 10 owns that decision.
 
 ## Interpretation limits
 
@@ -74,7 +74,7 @@ The summary calls a missing or incomplete matrix **inconclusive**. A failed high
 - [x] Add actual MSH teapot native WGPU profile and CPU-surfel parity capture.
 - [x] Extend the same-input hidden-window worker to CPU Pixel, legacy WGPU Pixel, and native WGPU surfel modes.
 - [x] Record initialization, geometry generation, renderer load, frame wall, renderer work, presentation, stage timings, adapter metadata, and approximate buffer footprint separately.
-- [x] Add repeatable release-mode runner and report summarizer with predeclared gates.
+- [x] Add repeatable release-mode runner and report summarizer with predeclared gates; failed/incomplete quality or performance evidence returns a non-zero exit code.
 - [ ] Target Windows `cargo test --all-targets` and release builds pass.
 - [ ] GTX 650/Vulkan analytic fixture, teapot, 350k A/B, and complete repeated matrix run successfully.
 - [ ] Review all output images and confirm quality remains acceptable without changing Phase 8 tolerances.
