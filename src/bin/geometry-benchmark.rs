@@ -2447,12 +2447,16 @@ fn benchmark_native_gpu_frames(
     (frame, summarize_timings(&wall_timings), stage_samples)
 }
 
-fn run_gpu_surfel_capacity_smoke(commit_sha: &str, build_profile: &str) -> String {
+fn run_gpu_surfel_capacity_smoke(
+    commit_sha: &str,
+    build_profile: &str,
+    warmup_frames: usize,
+    measured_frames: usize,
+) -> String {
     const WIDTH: u32 = 512;
     const HEIGHT: u32 = 512;
     const SURFEL_BUDGET: usize = 350_000;
-    const WARMUP_FRAMES: usize = 30;
-    const MEASURE_FRAMES: usize = 120;
+    assert!(measured_frames >= 2, "capacity A/B requires at least two measured frames");
 
     let light = Light {
         x: 0.0,
@@ -2492,7 +2496,7 @@ fn run_gpu_surfel_capacity_smoke(commit_sha: &str, build_profile: &str) -> Strin
     let per_batch_count = per_batch.batch_count();
     assert!(per_batch_count > 1, "350k-surfel smoke test did not exercise multi-batch dispatch");
     let (baseline_frame, baseline_wall, baseline_stages) = benchmark_native_gpu_frames(
-        &mut per_batch, &view, &light, WARMUP_FRAMES, MEASURE_FRAMES,
+        &mut per_batch, &view, &light, warmup_frames, measured_frames,
     );
     drop(per_batch);
 
@@ -2504,7 +2508,7 @@ fn run_gpu_surfel_capacity_smoke(commit_sha: &str, build_profile: &str) -> Strin
     let grouped_batch_count = grouped.batch_count();
     assert_eq!(grouped_batch_count, per_batch_count, "A/B paths must use identical batch partitioning");
     let (grouped_frame, grouped_wall, grouped_stages) = benchmark_native_gpu_frames(
-        &mut grouped, &view, &light, WARMUP_FRAMES, MEASURE_FRAMES,
+        &mut grouped, &view, &light, warmup_frames, measured_frames,
     );
     assert_eq!(
         baseline_frame, grouped_frame,
@@ -2565,8 +2569,8 @@ fn run_gpu_surfel_capacity_smoke(commit_sha: &str, build_profile: &str) -> Strin
         adapter.adapter_supports_timestamp_queries,
         SURFEL_BUDGET,
         grouped_batch_count,
-        WARMUP_FRAMES,
-        MEASURE_FRAMES,
+        warmup_frames,
+        measured_frames,
         baseline_wall.mean_ms,
         baseline_wall.median_ms,
         baseline_wall.p95_ms,
@@ -2588,7 +2592,9 @@ fn main() {
     let commit_sha = argument(&args, "--commit-sha", "unknown");
     let build_profile = argument(&args, "--build-profile", "unknown");
     if args.iter().any(|value| value == "--gpu-surfel-capacity-smoke") {
-        let json = run_gpu_surfel_capacity_smoke(&commit_sha, &build_profile);
+        let warmups = positive_usize(&args, "--gpu-surfel-smoke-warmup-frames", 30);
+        let measured = positive_usize(&args, "--gpu-surfel-smoke-measure-frames", 120);
+        let json = run_gpu_surfel_capacity_smoke(&commit_sha, &build_profile, warmups, measured);
         let output = argument(
             &args,
             "--gpu-surfel-smoke-output",
