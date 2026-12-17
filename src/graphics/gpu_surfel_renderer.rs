@@ -306,6 +306,10 @@ impl GpuSurfelFrameRenderer {
         self.surfels.len()
     }
 
+    pub fn batch_count(&self) -> usize {
+        self.batches.len()
+    }
+
     pub fn diagnostics(&self) -> RendererDiagnostics {
         self.diagnostics.clone()
     }
