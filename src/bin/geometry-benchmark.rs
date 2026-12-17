@@ -2486,6 +2486,15 @@ fn main() {
         "null".to_string()
     };
     if gpu_surfel_enabled {
+        let gpu_surfel_image_output = if gpu_surfel_output.is_empty() {
+            "results/phase8/quality/gpu-surfel".to_string()
+        } else {
+            // Keep PNG captures in a sibling directory, separate from the JSON file.
+            PathBuf::from(&gpu_surfel_output)
+                .with_extension("images")
+                .to_string_lossy()
+                .into_owned()
+        };
         let gpu_json = run_gpu_surfel_comparison(
             &shape,
             &commit_sha,
@@ -2496,15 +2505,7 @@ fn main() {
             render_pixels_per_unit,
             gpu_surfel_warmups,
             gpu_surfel_measured,
-            if gpu_surfel_output.is_empty() {
-                "results/phase8/quality/gpu-surfel"
-            } else {
-                // Keep PNG captures in a sibling directory, separate from the JSON file.
-                PathBuf::from(&gpu_surfel_output)
-                    .with_extension("images")
-                    .to_string_lossy()
-                    .as_ref()
-            },
+            &gpu_surfel_image_output,
         );
         if !gpu_surfel_output.is_empty() {
             let path = PathBuf::from(&gpu_surfel_output);
