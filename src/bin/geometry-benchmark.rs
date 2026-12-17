@@ -2499,7 +2499,11 @@ fn main() {
             if gpu_surfel_output.is_empty() {
                 "results/phase8/quality/gpu-surfel"
             } else {
-                &gpu_surfel_output
+                // Keep PNG captures in a sibling directory, separate from the JSON file.
+                PathBuf::from(&gpu_surfel_output)
+                    .with_extension("images")
+                    .to_string_lossy()
+                    .as_ref()
             },
         );
         if !gpu_surfel_output.is_empty() {
