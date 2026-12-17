@@ -81,9 +81,9 @@ WESL's build script registers the source modules used by each shader with Cargo.
 On Windows PowerShell, inspect and optionally remove this repository's generated build artifacts:
 
 ```powershell
-.\\scripts\\clean.ps1 -DryRun
-.\\scripts\\clean.ps1
+.\scripts\clean.ps1 -DryRun
+.\scripts\clean.ps1
 ```
 
-The script reports the size of `target/` and asks before deleting it. Use `.\\scripts\\clean.ps1 -Force` to skip the prompt. Cleaning removes compiled binaries, dependency build outputs, generated WESL artifacts, and incremental compiler caches for this repository. It does not delete source files, `Cargo.lock`, or the global Cargo download cache.
+The script reports the size of `target/` and asks before deleting it. Use `.\scripts\clean.ps1 -Force` to skip the prompt. Cleaning removes compiled binaries, dependency build outputs, generated WESL artifacts, and incremental compiler caches for this repository. It does not delete source files, `Cargo.lock`, or the global Cargo download cache.
 
