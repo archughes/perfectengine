@@ -29,7 +29,7 @@ The hidden-window benchmark worker can run three modes with the same determinist
 
 For each renderer/run, the worker separates initialization, geometry generation, renderer load/preparation, total render call time, renderer work (total less measured SDL upload/presentation calls), and SDL presentation-call time. It saves per-frame CSV and frame summary JSON. Native off-screen hardware stage timestamps are recorded separately by `geometry-benchmark`; do not combine stage time and host wall time into one metric.
 
-Memory output is a source-layout estimate, not driver resident-memory telemetry. Adapter identity, backend, driver, limits, enabled features, commit SHA, resolution, workload, and build profile are retained.
+Memory output is a source-layout estimate, not driver resident-memory telemetry. The worker also estimates static native geometry upload at load and per-frame input upload: the legacy Pixel path performs three full Pixel-batch writes per frame, while native surfels keep geometry resident and update the 24-f32 frame uniform. These byte counts are derived from the current source command stream. Adapter identity, backend, driver, limits, enabled features, commit SHA, resolution, workload, and build profile are retained.
 
 ## Qualification matrix
 
