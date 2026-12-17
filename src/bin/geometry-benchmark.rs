@@ -249,6 +249,229 @@ fn summarize_timings(timings: &[f64]) -> TimingStats {
     }
 }
 
+
+fn radical_inverse(mut index: u32, base: u32) -> f32 {
+    let reciprocal_base = 1.0_f32 / base as f32;
+    let mut factor = reciprocal_base;
+    let mut value = 0.0_f32;
+    while index > 0 {
+        value += (index % base) as f32 * factor;
+        index /= base;
+        factor *= reciprocal_base;
+    }
+    value
+}
+
+/// Deterministic low-discrepancy points spanning the full query volume.
+fn field_query_points(count: usize, extent: f32) -> Vec<Vec3> {
+    assert!(count > 0 && count <= u32::MAX as usize);
+    assert!(extent.is_finite() && extent > 0.0);
+    (0..count)
+        .map(|index| {
+            let index = index as u32 + 1;
+            Vec3::new(
+                (radical_inverse(index, 2) * 2.0 - 1.0) * extent,
+                (radical_inverse(index, 3) * 2.0 - 1.0) * extent,
+                (radical_inverse(index, 5) * 2.0 - 1.0) * extent,
+            )
+        })
+        .collect()
+}
+
+fn composite_query_field() -> FieldProgram {
+    let sphere = FieldProgram::sphere(Vec3::new(-0.38, 0.0, 0.0), 0.72, 11)
+        .unwrap()
+        .transformed(
+            Vec3::new(-0.08, 0.03, 0.0),
+            Vec3::new(0.1, -0.2, 0.15),
+            0.92,
+        )
+        .unwrap();
+    let rounded_box = FieldProgram::rounded_box(
+        Vec3::new(0.38, 0.0, 0.0),
+        Vec3::new(0.62, 0.56, 0.48),
+        0.12,
+        22,
+    )
+    .unwrap()
+    .transformed(
+        Vec3::new(0.04, -0.02, 0.08),
+        Vec3::new(-0.1, 0.18, 0.24),
+        1.08,
+    )
+    .unwrap();
+    let capsule = FieldProgram::capsule(
+        Vec3::new(0.0, -0.62, 0.0),
+        Vec3::new(0.0, 0.62, 0.0),
+        0.24,
+        33,
+    )
+    .unwrap()
+    .transformed(
+        Vec3::new(0.0, 0.0, -0.12),
+        Vec3::new(0.12, 0.0, -0.08),
+        0.88,
+    )
+    .unwrap();
+    let cutter = FieldProgram::sphere(Vec3::new(0.05, 0.0, 0.0), 0.34, 44)
+        .unwrap()
+        .transformed(
+            Vec3::new(0.0, 0.06, 0.0),
+            Vec3::new(0.0, 0.15, 0.0),
+            1.1,
+        )
+        .unwrap();
+
+    FieldProgram::difference(
+        FieldProgram::union(FieldProgram::union(sphere, rounded_box), capsule),
+        cutter,
+        99,
+    )
+}
+
+fn query_checksum(sample: crate::geometry::implicit::FieldSample) -> f64 {
+    f64::from(sample.value)
+        + f64::from(sample.material_id) * 0.0001
+        + f64::from(sample.lipschitz_bound) * 0.01
+}
+
+fn timed_tree_queries(field: &FieldProgram, points: &[Vec3]) -> (f64, f64) {
+    let started = Instant::now();
+    let mut checksum = 0.0_f64;
+    for point in points {
+        let sample = std::hint::black_box(
+            field.sample(std::hint::black_box(*point))
+                .expect("tree field query failed"),
+        );
+        checksum += query_checksum(sample);
+    }
+    (std::hint::black_box(checksum), started.elapsed().as_secs_f64() * 1000.0)
+}
+
+fn timed_flat_queries(
+    field: &crate::geometry::implicit::FlatFieldProgram,
+    workspace: &mut crate::geometry::implicit::FlatFieldWorkspace,
+    points: &[Vec3],
+) -> (f64, f64) {
+    let started = Instant::now();
+    let mut checksum = 0.0_f64;
+    for point in points {
+        let sample = std::hint::black_box(
+            field.sample_with_workspace(std::hint::black_box(*point), workspace)
+                .expect("flat field query failed"),
+        );
+        checksum += query_checksum(sample);
+    }
+    (std::hint::black_box(checksum), started.elapsed().as_secs_f64() * 1000.0)
+}
+
+fn run_field_query_case(
+    label: &str,
+    field: &FieldProgram,
+    points: &[Vec3],
+    warmups: usize,
+    measured: usize,
+) -> String {
+    assert!(!points.is_empty() && measured > 0);
+    let compile_started = Instant::now();
+    let flat = field.compile();
+    let compile_ms = compile_started.elapsed().as_secs_f64() * 1000.0;
+    let mut workspace = flat.create_workspace();
+
+    for _ in 0..warmups {
+        let (tree_checksum, _) = timed_tree_queries(field, points);
+        let (flat_checksum, _) = timed_flat_queries(&flat, &mut workspace, points);
+        assert!(
+            (tree_checksum - flat_checksum).abs() <= 1.0e-5 * tree_checksum.abs().max(1.0),
+            "tree and flat field query checksums differ during warmup"
+        );
+    }
+
+    let mut tree_timings = Vec::with_capacity(measured);
+    let mut flat_timings = Vec::with_capacity(measured);
+    let mut tree_checksum = 0.0;
+    let mut flat_checksum = 0.0;
+    for run in 0..measured {
+        if run % 2 == 0 {
+            let (checksum, elapsed) = timed_tree_queries(field, points);
+            tree_checksum = checksum;
+            tree_timings.push(elapsed);
+            let (checksum, elapsed) = timed_flat_queries(&flat, &mut workspace, points);
+            flat_checksum = checksum;
+            flat_timings.push(elapsed);
+        } else {
+            let (checksum, elapsed) = timed_flat_queries(&flat, &mut workspace, points);
+            flat_checksum = checksum;
+            flat_timings.push(elapsed);
+            let (checksum, elapsed) = timed_tree_queries(field, points);
+            tree_checksum = checksum;
+            tree_timings.push(elapsed);
+        }
+    }
+
+    let tree_stats = summarize_timings(&tree_timings);
+    let flat_stats = summarize_timings(&flat_timings);
+    let checksums_match = (tree_checksum - flat_checksum).abs()
+        <= 1.0e-5 * tree_checksum.abs().max(1.0);
+    let speedup = tree_stats.mean_ms / flat_stats.mean_ms;
+    let queries_per_second = points.len() as f64 * 1000.0 / flat_stats.mean_ms;
+
+    format!(
+        r#"{{"fixture":{},"query_count":{},"warmup_runs":{},"measured_runs":{},"compile_ms":{:.6},"instruction_count":{},"instruction_record_bytes":64,"instruction_storage_bytes":{},"max_value_stack_depth":{},"max_transform_stack_depth":{},"tree_query_ms":{{"mean":{:.6},"median":{:.6},"p95":{:.6},"max":{:.6}}},"flat_query_ms":{{"mean":{:.6},"median":{:.6},"p95":{:.6},"max":{:.6}}},"flat_queries_per_second":{:.2},"flat_speedup_vs_tree":{:.6},"checksums_match":{}}}"#,
+        json_string(label),
+        points.len(),
+        warmups,
+        measured,
+        compile_ms,
+        flat.instruction_count(),
+        flat.storage_bytes(),
+        flat.max_value_stack_depth(),
+        flat.max_transform_depth(),
+        tree_stats.mean_ms,
+        tree_stats.median_ms,
+        tree_stats.p95_ms,
+        tree_stats.max_ms,
+        flat_stats.mean_ms,
+        flat_stats.median_ms,
+        flat_stats.p95_ms,
+        flat_stats.max_ms,
+        queries_per_second,
+        speedup,
+        checksums_match,
+    )
+}
+
+fn run_field_query_comparison(
+    shape: &str,
+    primitive_field: &FieldProgram,
+    extent: f32,
+    query_count: usize,
+    warmups: usize,
+    measured: usize,
+) -> String {
+    let points = field_query_points(query_count, extent);
+    let primitive = run_field_query_case(
+        shape,
+        primitive_field,
+        &points,
+        warmups,
+        measured,
+    );
+    let composite_field = composite_query_field();
+    let composite = run_field_query_case(
+        "composite-csg-transforms",
+        &composite_field,
+        &points,
+        warmups,
+        measured,
+    );
+    format!(
+        r#"{{"query_distribution":"deterministic_low_discrepancy_volume","primitive":{},"composite":{}}}"#,
+        primitive,
+        composite,
+    )
+}
+
 fn reference_pixels(points: &[Vec3], pixels_per_world_unit: f32) -> Vec<Pixel> {
     let reference_size = 0.99 / pixels_per_world_unit;
     points
