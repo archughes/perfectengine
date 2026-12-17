@@ -1,6 +1,6 @@
 [CmdletBinding()]
 param(
-    [double[]]$TargetErrors = @(0.30, 0.20, 0.15, 0.10),
+    [double[]]$TargetErrors = @(0.18, 0.15, 0.08, 0.04),
     [string[]]$Shapes = @("sphere", "rounded-box", "capsule"),
     [int]$WarmupRuns = 2,
     [int]$MeasureRuns = 10,
@@ -93,6 +93,7 @@ try {
                 GenerationMedianMs = $metrics.generation_ms.median
                 GenerationP95Ms = $metrics.generation_ms.p95
                 SurfelCount = $metrics.surfel_count
+                MaximumLeafDiagonal = $metrics.maximum_leaf_diagonal
                 SurfelAllocationKiB = [Math]::Round($metrics.surfel_allocation_bytes / 1KB, 2)
                 CoverageMean = $metrics.coverage_distance.mean
                 CoverageP95 = $metrics.coverage_distance.p95
@@ -116,7 +117,7 @@ try {
     Write-Host "CSV summary:  $csvPath"
     $summaryRows |
         Sort-Object Shape, TargetError -Descending |
-        Format-Table Shape, TargetError, GenerationMeanMs, SurfelCount, CoverageP95, CoverageMax, WithinTargetPercent -AutoSize
+        Format-Table Shape, TargetError, MaximumLeafDiagonal, GenerationMeanMs, SurfelCount, CoverageP95, CoverageMax, WithinTargetPercent -AutoSize
 }
 finally {
     Pop-Location
