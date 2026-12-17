@@ -9,7 +9,8 @@ Command line arguments to be used:
     <li><b>gpu</b>: runs in GPU mode (enabled by default)</li>
     <li><b>cpu</b>: runs in CPU mode</li>
     <li><b>gpu-info</b>: prints GPU adapter, driver, and device limits</li>
-    <li><b>surfel-demo</b>: runs the Phase 6 implicit-field and oriented-surfel demo</li>
+    <li><b>surfel-demo</b>: runs the Phase 6 implicit-field and CPU oriented-surfel reference</li>
+    <li><b>gpu-surfel-demo</b>: runs the opt-in native WGPU oriented-surfel renderer</li>
     <li><b>teapot</b>: renders only the original textured teapot through the legacy Pixel/WESL renderer</li>
     <li><b>teapot-surfel</b>: renders the same MSH node set as oriented surfels</li>
     <li><b>fullscreen</b>: runs in fullscreen mode</li>
@@ -159,3 +160,20 @@ Run the deterministic image-quality and CPU/GPU baseline suite on the target Win
     .\scripts\qualify-phase7.ps1
 
 See PHASE_7_PLAN.md and BENCHMARKING.md for fixture coverage, metrics, local artifact paths, and interpretation. This phase measures and qualifies the CPU reference path; it does not implement native WGPU surfels or change the default renderer.
+
+
+## Phase 8 native WGPU oriented-surfels
+
+The native GPU path consumes oriented surfel records directly; it is separate from the legacy Pixel adapter and the CPU reference:
+
+```powershell
+cargo run --release -- gpu-surfel-demo gpu-info framerate
+```
+
+Run the Phase 8 parity and lifecycle qualification on Windows with:
+
+```powershell
+.\scripts\qualify-phase8.ps1
+```
+
+The runner compares native WGPU frames with the CPU oriented-surfel renderer on the four Phase 7 analytic fixtures and checks an empty scene, a 350,000-surfel batched scene, repeat-frame determinism, and resize. It writes a compact report and local captures under `results/phase8`. GPU frame times include blocking readback and are not device execution timestamps. See `PHASE_8_PLAN.md` for scope and evidence limits.
