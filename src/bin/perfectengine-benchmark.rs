@@ -135,7 +135,13 @@ async fn main(){
      "gpu-surfel"=>Box::new(GpuSurfelRenderer::new(canvas,&creator,&[]).await),
      _=>Box::new(CpuRenderer::new(canvas,&creator)),
  };
- let init_ms=started.elapsed().as_secs_f64()*1000.0;renderer.load_pixels(generate(&scene,count));
+ let init_ms=started.elapsed().as_secs_f64()*1000.0;
+ let generation_started=Instant::now();
+ let pixels=generate(&scene,count);
+ let geometry_generation_ms=generation_started.elapsed().as_secs_f64()*1000.0;
+ let load_started=Instant::now();
+ renderer.load_pixels(pixels);
+ let renderer_load_ms=load_started.elapsed().as_secs_f64()*1000.0;
  let view=ViewState{angle_x:0.0,angle_y:0.0,angle_z:0.0,c_angle_x:0.0,c_angle_y:0.0,c_angle_z:0.0,l_angle_x:0.0,l_angle_y:0.0,l_angle_z:0.0,camera_x:0.0,camera_y:0.0,camera_z:700.0,ref_x:0.0,ref_y:0.0,ref_z:0.0,z_offset:50.0,scale:1000.0};
  let light=Light{x:0.0,y:0.0,z:700.0,intensity:500.0};
  for _ in 0..warm{renderer.render(&view,&light);}
@@ -168,7 +174,7 @@ async fn main(){
          None => "null".to_string(),
      }
  } else { "null".to_string() };
- let json=format!("{{\n  \"schema_version\":1,\n  \"status\":\"{}\",\n  \"renderer\":{},\n  \"scene\":{},\n  \"samples\":{},\n  \"width\":{},\n  \"height\":{},\n  \"warmup_frames\":{},\n  \"measured_frames\":{},\n  \"initialization_ms\":{:.6},\n  \"frame_total_ms\":{{\"mean\":{:.6},\"median\":{:.6},\"p95\":{:.6},\"max\":{:.6}}},\n  \"gpu_adapter\":{},\n  \"cpu_gpu_comparison\":{},\n  \"gpu_compute_ms\":null,\n  \"gpu_compute_unavailable_reason\":\"frame worker records end-to-end host time; use geometry-benchmark GPU stage timestamps for native WGPU compute stages\",\n  \"frame_csv\":{}\n}}\n",status,json_string(&renderer_name),json_string(&scene),count,width,height,warm,measured,init_ms,mean,median,p95,max,gpu_adapter_json,frame_comparison_json,json_string(&csv_path.display().to_string()));
+ let json=format!("{{\n  \"schema_version\":1,\n  \"status\":\"{}\",\n  \"renderer\":{},\n  \"scene\":{},\n  \"samples\":{},\n  \"width\":{},\n  \"height\":{},\n  \"warmup_frames\":{},\n  \"measured_frames\":{},\n  \"initialization_ms\":{:.6},\n  \"geometry_generation_ms\":{:.6},\n  \"renderer_load_ms\":{:.6},\n  \"frame_total_ms\":{{\"mean\":{:.6},\"median\":{:.6},\"p95\":{:.6},\"max\":{:.6}}},\n  \"gpu_adapter\":{},\n  \"cpu_gpu_comparison\":{},\n  \"gpu_compute_ms\":null,\n  \"gpu_compute_unavailable_reason\":\"frame worker records end-to-end host time; use geometry-benchmark GPU stage timestamps for native WGPU compute stages\",\n  \"frame_csv\":{}\n}}\n",status,json_string(&renderer_name),json_string(&scene),count,width,height,warm,measured,init_ms,geometry_generation_ms,renderer_load_ms,mean,median,p95,max,gpu_adapter_json,frame_comparison_json,json_string(&csv_path.display().to_string()));
  fs::write(&output,json).expect("JSON write failed");
 }
 
