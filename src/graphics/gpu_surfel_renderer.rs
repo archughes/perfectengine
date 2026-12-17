@@ -756,7 +756,6 @@ fn create_batch_bind_groups(
             wgpu::BindGroupEntry { binding: 0, resource: uniforms.as_entire_binding() },
             wgpu::BindGroupEntry { binding: 1, resource: input.as_entire_binding() },
             wgpu::BindGroupEntry { binding: 2, resource: transformed.as_entire_binding() },
-            wgpu::BindGroupEntry { binding: 3, resource: params_buffer.as_entire_binding() },
         ],
     });
 
