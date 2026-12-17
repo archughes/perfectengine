@@ -837,7 +837,6 @@ fn result_json(
         size_of::<crate::types::pixel::Pixel>(),
         legacy_pixel_bytes,
         legacy_pixel_checksum,
-        field_query_comparison,
         result.visited_cells,
         result.rejected_cells,
         result.leaf_cells,
@@ -850,6 +849,7 @@ fn result_json(
         coverage.maximum_distance,
         coverage.within_target_error_fraction,
         coverage.maximum_distance_over_target_error,
+        field_query_comparison,
         render_comparison,
     )
 }
