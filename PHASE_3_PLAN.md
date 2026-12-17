@@ -704,7 +704,7 @@ The final user-side validation batch is consolidated into one entry point:
 
 ```powershell
 git pull --ff-only
-.\\scripts\\validate-phase3.ps1
+.\scripts\validate-phase3.ps1
 ```
 
 The validation script runs `cargo check --all-targets`, all three test binaries, then the release sampled-grid/cache-update comparison runner. Pass `-SkipBenchmarks` to run only the compile and test portion. The benchmark runner builds the release geometry benchmark once and covers sphere, rounded-box, and capsule. It saves one JSON file per fixture plus a consolidated CSV under `results/local/phase3-final`. The previous user-reported GTX 650 Vulkan field-query qualification and the earlier render-footprint calibration remain valid evidence for their respective revisions; the new baseline/cache code and expanded normal tests require this final-head validation.
