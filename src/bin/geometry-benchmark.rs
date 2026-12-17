@@ -2227,6 +2227,8 @@ fn run_gpu_surfel_capacity_smoke(commit_sha: &str, build_profile: &str) -> Strin
         .collect();
     gpu.append_surfels(&surfels);
     assert_eq!(gpu.surfel_count(), SURFEL_BUDGET);
+    let batch_count = gpu.batch_count();
+    assert!(batch_count > 1, "350k-surfel smoke test did not exercise multi-batch dispatch");
 
     let first = gpu.render(&view, &light).to_vec();
     let second = gpu.render(&view, &light).to_vec();
@@ -2257,6 +2259,7 @@ fn run_gpu_surfel_capacity_smoke(commit_sha: &str, build_profile: &str) -> Strin
             "\"timestamp_queries_supported\":{}}},",
             "\"empty_scene_transparent\":true,",
             "\"surfel_budget\":{},",
+            "\"batch_count\":{},",
             "\"repeated_frame_deterministic\":true,",
             "\"nontransparent_pixels\":{},",
             "\"resize_640x480_passed\":true",
@@ -2276,6 +2279,7 @@ fn run_gpu_surfel_capacity_smoke(commit_sha: &str, build_profile: &str) -> Strin
         adapter.max_compute_workgroups_per_dimension,
         adapter.adapter_supports_timestamp_queries,
         SURFEL_BUDGET,
+        batch_count,
         nontransparent_pixels,
     )
 }
