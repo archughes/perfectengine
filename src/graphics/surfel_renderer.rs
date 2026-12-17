@@ -289,6 +289,27 @@ fn render_surfel_frame_into(
         );
         let determinant = axis_u.0 * axis_v.1 - axis_u.1 * axis_v.0;
 
+        // Near edge-on disks can have a nonzero determinant but a subpixel
+        // minor axis. Pixel-center sampling then makes them blink or vanish
+        // with small changes in rotation. Use a stable one-pixel line support
+        // for these grazing-angle cases.
+        let covariance_xx = axis_u.0 * axis_u.0 + axis_v.0 * axis_v.0;
+        let covariance_xy = axis_u.0 * axis_u.1 + axis_v.0 * axis_v.1;
+        let covariance_yy = axis_u.1 * axis_u.1 + axis_v.1 * axis_v.1;
+        let trace = covariance_xx + covariance_yy;
+        let discriminant = ((covariance_xx - covariance_yy).powi(2)
+            + 4.0 * covariance_xy * covariance_xy)
+            .sqrt();
+        let major_length_sq = (0.5 * (trace + discriminant)).max(0.0);
+        let major_length = major_length_sq.sqrt();
+        let minor_radius = determinant.abs() / major_length.max(1.0e-8);
+        let use_line_support = determinant.abs() <= 1.0e-5 || minor_radius < 0.5;
+        let major_angle = 0.5 * (2.0 * covariance_xy).atan2(covariance_xx - covariance_yy);
+        let line_axis = (
+            major_angle.cos() * major_length,
+            major_angle.sin() * major_length,
+        );
+
         let extent_x = (axis_u.0.abs() + axis_v.0.abs())
             .max(0.5)
             .min(canvas_width as f32);
@@ -304,21 +325,13 @@ fn render_surfel_frame_into(
         }
 
         let lit_color = shade_surfel(world_position, world_normal, surfel.color, light);
-        let axis_u_length_sq = axis_u.0 * axis_u.0 + axis_u.1 * axis_u.1;
-        let axis_v_length_sq = axis_v.0 * axis_v.0 + axis_v.1 * axis_v.1;
-        let line_axis = if axis_u_length_sq >= axis_v_length_sq {
-            axis_u
-        } else {
-            axis_v
-        };
-        let line_length_sq =
-            (line_axis.0 * line_axis.0 + line_axis.1 * line_axis.1).max(1.0e-8);
+        let line_length_sq = major_length_sq.max(1.0e-8);
 
         for y in min_y..=max_y {
             for x in min_x..=max_x {
                 let dx = x as f32 + 0.5 - center_x;
                 let dy = y as f32 + 0.5 - center_y;
-                let inside = if determinant.abs() > 1.0e-5 {
+                let inside = if !use_line_support {
                     let u = (dx * axis_v.1 - dy * axis_v.0) / determinant;
                     let v = (axis_u.0 * dy - axis_u.1 * dx) / determinant;
                     u * u + v * v <= 1.0
@@ -516,6 +529,22 @@ mod tests {
         let occupied = occupied_pixels(&frame);
         assert!(occupied >= 2);
         assert!(occupied <= 8);
+    }
+
+    #[test]
+    fn near_edge_on_diagonal_surfel_keeps_subpixel_support() {
+        let normal = SurfelVec3::new(-0.5, 0.866_025, 0.01);
+        let frame = render_surfel_frame(
+            &[surfel(normal, 0.0)],
+            &view_state(),
+            &light(),
+            16,
+            16,
+        );
+        assert!(
+            occupied_pixels(&frame) > 1,
+            "near-edge-on surfel vanished because its projected minor radius was subpixel"
+        );
     }
 
     #[test]

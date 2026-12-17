@@ -200,7 +200,7 @@ async fn load_msh_vertex_normals() -> Vec<SurfelVec3> {
                 continue;
             }
 
-            let mut indices = [0usize; 4];
+            let mut indices = vec![0usize; corner_count];
             let mut valid = true;
             for corner in 0..corner_count {
                 match node_indices.get(&element.nodes[corner]) {

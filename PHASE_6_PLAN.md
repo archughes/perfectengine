@@ -32,6 +32,8 @@ Launch both field-generated application paths:
 
     cargo run --release -- surfel-demo
     cargo run --release -- gpu surfel-demo gpu-info framerate
+    cargo run --release -- teapot
+    cargo run --release -- teapot-surfel
 
 Also launch the unchanged legacy app:
 
@@ -40,6 +42,7 @@ Also launch the unchanged legacy app:
 Check the following:
 
 - The direct CPU surfel path opens and displays all three material groups and the cutout, with no missing geometry or persistent artifacts.
+- Near-edge-on surfels retain a one-pixel projected support instead of disappearing when their mathematical ellipse becomes subpixel.
 - Dragging the left mouse button rotates the scene; camera and light controls still function.
 - Resizing the window preserves the expected projection and updates the texture dimensions.
 - The WGPU compatibility path produces the same sampled geometry with the expected legacy square-splat appearance; it is not a native oriented-surfel implementation.
