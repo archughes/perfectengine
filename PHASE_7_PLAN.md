@@ -17,7 +17,7 @@ The geometry-benchmark target now includes deterministic image qualification for
 - Capsule.
 - Composite union of sphere, rounded box, and capsule (all contain the reference origin, so radial reference generation has one outward crossing per direction).
 
-The geometry sampler's existing unit suite continues to cover CSG union, intersection, and subtraction, including a thin subtractive shell. The original teapot remains the separately validated compatibility fixture; it is not used as an analytic reference.
+The geometry sampler's existing unit suite continues to cover CSG union, intersection, and subtraction, including a thin subtractive shell. The teapot is a separate compatibility fixture using the actual repository mesh and texture; it is not used as an analytic quality reference.
 
 ## Reference and quality measurements
 
@@ -57,9 +57,10 @@ This performs:
 
 1. cargo test --all-targets.
 2. Release builds of geometry-benchmark and perfectengine-benchmark.
-3. Quality and CPU frame-time capture for all four fixtures and four views.
-4. Legacy CPU/WGPU Pixel performance matrix.
-5. Consolidated results/phase7/REPORT.md.
+3. Quality and CPU frame-time capture for all four fixtures, four object orientations, and two light positions (eight cases per fixture).
+4. Numerical teapot parity capture using the actual MSH/texture assets, application camera/light defaults, and legacy distance-only lighting.
+5. Legacy CPU/WGPU Pixel performance matrix.
+6. Consolidated results/phase7/REPORT.md.
 
 Use -SkipGpuMatrix only for a CPU-only qualification iteration. It leaves the WGPU acceptance item pending.
 
@@ -73,7 +74,7 @@ All raw outputs are written under results/phase7 and remain ignored by Git. The 
 - [x] Existing sampler tests cover CSG union, intersection, subtraction, and thin-shell geometry.
 - [x] Off-screen oriented-surfel render path reuses prepared surfels and framebuffer allocations.
 - [x] Deterministic captures and machine-readable quality/performance JSON.
-- [x] Silhouette IoU, precision/recall, false-hole fraction, symmetric contour distance, coverage, normal, and shading metrics.
+- [x] Silhouette IoU, precision/recall, false-hole fraction, symmetric contour distance, coverage, normal, and shading metrics for both the oriented-surfel and legacy Pixel outputs.
 - [x] Four fixed object orientations under two fixed light positions, yielding eight view/light cases per fixture.
 - [x] Same-geometry CPU Pixel versus CPU oriented-surfel frame timing; preparation is separate.
 - [x] Actual teapot MSH/texture parity capture with matching camera, light, and distance-only surfel lighting.
@@ -85,7 +86,7 @@ All raw outputs are written under results/phase7 and remain ignored by Git. The 
 - [ ] cargo test --all-targets and release builds pass on Windows.
 - [ ] All four quality fixture runs complete and produce non-empty captures/results.
 - [ ] Legacy CPU and WGPU performance matrix completes on the GTX 650 target; adapter limitations/errors are documented.
-- [ ] Teapot pixel-difference tolerance is quantified from a deterministic capture (current observation is visual parity only).
+- [ ] Review the deterministic teapot parity capture and freeze a numerical tolerance for mask overlap, contour distance, and pixel error.
 - [ ] Run-to-run variance and baseline noise are reviewed.
 - [ ] Numerical, image-quality, and performance thresholds are frozen before Phase 8.
 - [ ] A concise report identifies demonstrated wins, regressions, and unproven claims.
