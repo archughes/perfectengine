@@ -147,7 +147,14 @@ def matrix_section(grouped, errors, run_count):
         "|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|",
     ]
     config_keys = sorted({(key[1], key[2], key[3], key[4]) for key in grouped})
-    deltas_by_config, high_deltas = [], []
+    core_configs = [
+        (scene, samples, width, height)
+        for scene in ("synthetic-sphere", "high-overlap")
+        for samples in (10000, 100000, 350000)
+        for width, height in ((640, 480), (1280, 720))
+    ]
+    core_config_set = set(core_configs)
+    deltas_by_config, high_deltas, invalid_core_metrics = [], [], []
     paired_configs = 0
     paired_run_counts = {}
     for scene, samples, width, height in config_keys:
@@ -164,6 +171,9 @@ def matrix_section(grouped, errors, run_count):
         deltas = [
             delta_percent(a, b) for a, b in zip(legacy_p95_runs, native_p95_runs)
         ]
+        key = (scene, samples, width, height)
+        if key in core_config_set and (len(deltas) < len(runs) or any(value is None for value in deltas)):
+            invalid_core_metrics.append(key)
         delta = median(deltas)
         deltas_by_config.append((scene, samples, width, height, delta))
         if scene == "high-overlap" and samples == 350000 and width == 1280 and height == 720:
@@ -222,25 +232,20 @@ def matrix_section(grouped, errors, run_count):
         "Buffer footprints are source-layout estimates, not driver-reported resident-memory telemetry.",
         "",
     ]
-    core_configs = [
-        (scene, samples, width, height)
-        for scene in ("synthetic-sphere", "high-overlap")
-        for samples in (10000, 100000, 350000)
-        for width, height in ((640, 480), (1280, 720))
-    ]
     complete_core = sum(1 for key in core_configs if paired_run_counts.get(key, 0) >= 2)
-    if len(high_deltas) < 2 or complete_core < len(core_configs):
+    if len(high_deltas) < 2 or complete_core < len(core_configs) or invalid_core_metrics:
         lines += [
             "### Predeclared performance gate",
             "",
-            f"Inconclusive: requires two paired repeat runs for all 12 core configurations; found {len(high_deltas)} high-load repeat(s) and {complete_core}/12 complete core configurations.",
+            f"Inconclusive: requires two paired repeat runs with valid p95 metrics for all 12 core configurations; found {len(high_deltas)} high-load repeat(s), {complete_core}/12 complete core configurations, and {len(invalid_core_metrics)} core configuration(s) with missing p95 values.",
             "",
         ]
     else:
         high_delta = median(high_deltas)
         regressions = [
             item for item in deltas_by_config
-            if not (item[0] == "high-overlap" and item[1] == 350000 and item[2] == 1280 and item[3] == 720)
+            if (item[0], item[1], item[2], item[3]) in core_config_set
+            and not (item[0] == "high-overlap" and item[1] == 350000 and item[2] == 1280 and item[3] == 720)
             and item[4] is not None and item[4] < -5.0
         ]
         lines += [
