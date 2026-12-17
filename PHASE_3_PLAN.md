@@ -562,10 +562,32 @@ The geometry benchmark's opt-in CPU render comparison now accepts a comma-separa
 cargo run --release --bin geometry-benchmark -- --shape sphere --target-error 0.15 --warmup-runs 2 --measure-runs 10 --render-comparison --render-footprint-scales 0.5,0.65,0.8,1.0 --render-output results/local/render-comparison/sphere-footprint --output results/local/render-comparison/sphere-footprint.json
 ```
 
-The reference render is generated once. Each candidate scale clones the legacy Pixel adapter output and multiplies only `Pixel.size_factor`; positions, colors, IDs, surfel locations, generation parameters, projection, depth, and lighting remain unchanged. The production adapter/default is not modified by this experiment.
+The reference render is generated once. Each candidate scale starts from an uncorrected diameter-to-`Pixel.size_factor` conversion and applies only the requested absolute footprint multiplier; positions, colors, IDs, surfel locations, generation parameters, projection, depth, and lighting remain unchanged. The benchmark deliberately bypasses the production default so the recorded sweep values remain absolute and reproducible.
 
 The schema-v4 `render_comparison` object contains a `footprint_sweep` array. Each entry reports the scale, CPU raster timing, opaque candidate pixels, intersection/union, mask IoU, reference recall, candidate precision, byte-error metrics, and candidate/difference PNG paths. One reference PNG is shared by all scales. Output filenames encode the scale and its f32 bit pattern to avoid collisions between nearby values.
 
 The scale parser rejects empty, non-finite, non-positive, and duplicate values. Tests cover parsing and verify that applying a footprint scale changes only `Pixel.size_factor`. Two tests were added to `geometry-benchmark`; expected local geometry-benchmark count is now 33, pending the user's next validation run.
 
-Run the same command for `rounded-box` and `capsule` before selecting any default. These results calibrate the legacy CPU square-splat rasterizer only; they do not validate GPU projection or oriented surfel shading. A scale that improves one fixture or resolution must not be generalized until tested at other projected sizes and shapes. The production `SamplingResult::to_pixels` mapping remains unchanged.
+User-reported results from sphere, rounded-box, and capsule at 512 × 512 and 64 pixels per world unit support a single provisional legacy-adapter default of **0.65**. It yields the strongest overall balance across the three fixtures: sphere IoU 94.25% (recall 99.24%, precision 94.93%), rounded-box IoU 91.52% (recall 99.90%, precision 91.60%), and capsule IoU 91.73% (recall 99.45%, precision 92.20%). Rounded-box alone favors 0.50, but using per-shape scales is not justified by three simple analytic fixtures.
+
+`SamplingResult::to_pixels` now applies `LEGACY_PIXEL_FOOTPRINT_SCALE = 0.65`. The explicit `to_pixels_with_footprint_scale` method supports validated overrides for tests and controlled comparisons. This is a provisional calibration for the legacy CPU square-splat path, not a correction for the WGPU renderer or a claim that a square footprint is equivalent to an oriented surfel disk. The benchmark continues to evaluate absolute scales from an uncorrected baseline.
+
+### 12.20 Calibrated legacy surfel footprint
+
+The three-fixture CPU render sweep supports **0.65** as the single provisional multiplier for the existing legacy `Pixel` adapter. The setting was selected for aggregate silhouette quality and recall rather than per-shape tuning. Rounded-box has a slightly better IoU at 0.50, but the higher 0.65 scale improves its recall to essentially complete coverage and provides better combined behavior on sphere and capsule.
+
+`SamplingResult::to_pixels` applies the public `LEGACY_PIXEL_FOOTPRINT_SCALE` constant. Callers that need a controlled comparison can use `to_pixels_with_footprint_scale`, which rejects non-finite and non-positive scales. The render benchmark explicitly requests an uncorrected scale-1.0 base before applying its absolute sweep values, so its historical `0.50/0.65/0.80/1.00` results retain their original meaning after the production default changes.
+
+This choice is deliberately limited to the legacy CPU square-splat adapter. It has not been validated against the WGPU projection path, different camera depths, or oriented-disk surfel shading. It should not be treated as a universal surfel footprint law.
+
+The benchmark's unused `RenderDifference::reference_opaque_pixels` member was removed; the reference count remains in the top-level render-comparison output and is still used to calculate recall.
+
+### 12.21 Flattened implicit-field instruction stream
+
+Added a compile-once `FieldProgram::compile()` path that lowers the recursive authoring tree into a post-order instruction stream. The first version covers sphere, rounded box, capsule, union, intersection, difference, and nested translation/rotation/uniform-scale transforms.
+
+Each record is a fixed **64-byte, 16-byte-aligned** structure: opcode, material ID, reserved words, and three `vec4<f32>`-compatible parameter blocks. The record has a direct byte view for a future WESL storage buffer. Opcode values are explicit and stable within this prototype. Compile-time analysis records the maximum value-stack and transform-stack depths; the CPU interpreter allocates to those bounds rather than growing stacks during each query.
+
+The expression tree remains the authoring and correctness reference. A new parity test samples a composed CSG field with nested transforms and compares value, material, distance-quality classification, and Lipschitz bound across a 315-point query grid. It also checks record size/alignment, byte length, stack depths, and non-finite query rejection.
+
+This is a CPU bytecode prototype and layout contract only. No WESL evaluator, shader-side stack implementation, GPU upload path, instruction serialization/versioning, or performance win has yet been established. Local compile/test validation is required before proceeding to a shader prototype.
