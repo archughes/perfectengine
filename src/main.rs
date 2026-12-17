@@ -53,8 +53,14 @@ async fn create_renderer<'a>(
     texture_creator: &'a TextureCreator<WindowContext>,
     initial_surfels: &[RenderSurfel],
     legacy_teapot_lighting: bool,
+    force_gpu_fallback: bool,
 ) -> Box<dyn Renderer<'a>> {
     match mode {
+        RendererMode::LegacyGpu if force_gpu_fallback => {
+            println!("RENDERER FALLBACK: forced smoke-test fallback.");
+            println!("RENDERER FALLBACK: using legacy CPU Pixel renderer.");
+            Box::new(CpuRenderer::new(canvas, texture_creator))
+        }
         RendererMode::LegacyCpu => Box::new(CpuRenderer::new(canvas, texture_creator)),
         RendererMode::LegacyGpu => {
             match GpuRenderer::try_new(canvas, texture_creator).await {
@@ -77,6 +83,16 @@ async fn create_renderer<'a>(
             initial_surfels,
             legacy_teapot_lighting,
         )),
+        RendererMode::OrientedSurfelGpu if force_gpu_fallback => {
+            println!("RENDERER FALLBACK: forced smoke-test fallback.");
+            println!("RENDERER FALLBACK: using CPU oriented-surfel reference renderer.");
+            Box::new(cpu_surfel_renderer(
+                canvas,
+                texture_creator,
+                initial_surfels,
+                legacy_teapot_lighting,
+            ))
+        }
         RendererMode::OrientedSurfelGpu => {
             match GpuSurfelRenderer::try_new(canvas, texture_creator, initial_surfels).await {
                 Ok(renderer) => Box::new(renderer),
@@ -163,6 +179,7 @@ async fn main() {
     let mut renderer_smoke = false;
     let mut smoke_test_frames: Option<u32> = None;
     let mut smoke_test_resize: Option<(u32, u32)> = None;
+    let mut force_gpu_fallback = false;
 
     let width_regex = Regex::new(r"^w=(\d+)$").unwrap();
     let height_regex = Regex::new(r"^h=(\d+)$").unwrap();
@@ -181,6 +198,7 @@ async fn main() {
             "gpu" | "cpu" => {}
             "surfel-demo" | "gpu-surfel-demo" => field_demo = true,
             "renderer-smoke" => renderer_smoke = true,
+            "force-gpu-fallback" => force_gpu_fallback = true,
             "teapot" => {
                 teapot_only = true;
                 plain_teapot_alias = true;
@@ -244,6 +262,9 @@ async fn main() {
     if smoke_test_resize.is_some() && smoke_test_frames.unwrap_or(0) < 2 {
         panic!("At least two smoke-test frames are required to render after resize.");
     }
+    if force_gpu_fallback && (!renderer_smoke || !renderer_mode.uses_gpu()) {
+        panic!("'force-gpu-fallback' is only valid for GPU renderer-smoke runs.");
+    }
 
     let sdl_context = sdl2::init().unwrap();
     let video_subsystem = sdl_context.video().unwrap();
@@ -292,10 +313,10 @@ async fn main() {
         let (pixels, surfels) = renderer_smoke_data();
         if renderer_mode.uses_oriented_surfels() {
             sample_count = surfels.len();
-            create_renderer(renderer_mode, canvas, &texture_creator, &surfels, false).await
+            create_renderer(renderer_mode, canvas, &texture_creator, &surfels, false, force_gpu_fallback).await
         } else {
             sample_count = pixels.len();
-            let mut renderer = create_renderer(renderer_mode, canvas, &texture_creator, &[], false).await;
+            let mut renderer = create_renderer(renderer_mode, canvas, &texture_creator, &[], false, force_gpu_fallback).await;
             renderer.load_pixels(pixels);
             renderer
         }
@@ -325,12 +346,12 @@ async fn main() {
             let surfels = field_scene_surfels(&scene);
             sample_count = surfels.len();
             println!("GEOMETRY PATH: adaptive field sampler -> oriented surfels");
-            create_renderer(renderer_mode, canvas, &texture_creator, &surfels, false).await
+            create_renderer(renderer_mode, canvas, &texture_creator, &surfels, false, force_gpu_fallback).await
         } else {
             let pixels = scene.to_legacy_pixels();
             sample_count = pixels.len();
             println!("GEOMETRY PATH: adaptive field sampler -> legacy Pixel records");
-            let mut renderer = create_renderer(renderer_mode, canvas, &texture_creator, &[], false).await;
+            let mut renderer = create_renderer(renderer_mode, canvas, &texture_creator, &[], false, force_gpu_fallback).await;
             renderer.load_pixels(pixels);
             renderer
         }
@@ -344,9 +365,10 @@ async fn main() {
             &texture_creator,
             &surfels,
             teapot_surfel_alias,
+            force_gpu_fallback,
         ).await
     } else {
-        create_renderer(renderer_mode, canvas, &texture_creator, &[], false).await
+        create_renderer(renderer_mode, canvas, &texture_creator, &[], false, force_gpu_fallback).await
     };
 
     println!("REQUESTED RENDERER MODE: {}", renderer_mode.label());
