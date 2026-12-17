@@ -143,8 +143,8 @@ def matrix_section(grouped, errors, run_count):
         "",
         "Each mode receives the same deterministic Pixel input records, camera, light, resolution, hidden SDL window, texture update, and canvas presentation loop. Native surfels are created from those same Pixel positions/colors/sizes using a +Z tangent frame.",
         "",
-        "| Scene | Samples | Resolution | Legacy WGPU p95 ms | Native surfel p95 ms | Native vs legacy | CPU p95 ms | Native/CPU MAE | Legacy/CPU MAE | Native buffer estimate B | Paired runs |",
-        "|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|",
+        "| Scene | Samples | Resolution | Legacy WGPU p95 ms | Native surfel p95 ms | Legacy present p95 ms | Native present p95 ms | Native vs legacy | CPU p95 ms | Native/CPU MAE | Legacy/CPU MAE | Native buffer estimate B | Paired runs |",
+        "|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|",
     ]
     config_keys = sorted({(key[1], key[2], key[3], key[4]) for key in grouped})
     deltas_by_config, high_deltas = [], []
@@ -168,6 +168,12 @@ def matrix_section(grouped, errors, run_count):
             high_deltas.extend(v for v in deltas if v is not None)
         legacy_p95 = median(legacy_p95_runs)
         native_p95 = median(native_p95_runs)
+        legacy_present = median([
+            (legacy[r].get("presentation_ms") or {}).get("p95") for r in runs
+        ])
+        native_present = median([
+            (native[r].get("presentation_ms") or {}).get("p95") for r in runs
+        ])
         cpu_p95 = median([
             cpu[r].get("frame_total_ms", {}).get("p95") for r in runs if r in cpu
         ])
@@ -182,8 +188,9 @@ def matrix_section(grouped, errors, run_count):
         memory = median([native[r].get("estimated_gpu_buffer_bytes") for r in runs])
         lines.append(
             f"| {scene} | {samples:,} | {width}x{height} | {fmt(legacy_p95)} | "
-            f"{fmt(native_p95)} | {fmt(delta, 2)}% | {fmt(cpu_p95)} | "
-            f"{fmt(native_mae, 4)} | {fmt(legacy_mae, 4)} | {fmt(memory, 0)} | {len(runs)} |"
+            f"{fmt(native_p95)} | {fmt(legacy_present)} | {fmt(native_present)} | "
+            f"{fmt(delta, 2)}% | {fmt(cpu_p95)} | {fmt(native_mae, 4)} | "
+            f"{fmt(legacy_mae, 4)} | {fmt(memory, 0)} | {len(runs)} |"
         )
     if not paired_configs:
         lines.append("| No paired native/legacy window results | — | — | — | — | — | — | — | — | — | — |")
