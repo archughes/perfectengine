@@ -2,6 +2,10 @@ use std::collections::BTreeSet;
 
 use super::implicit::{FieldError, FieldProgram, FieldSample, Vec3};
 
+/// Empirical footprint correction for the legacy square-splat renderer.
+/// Calibrated against sphere, rounded-box, and capsule CPU renders at 512×512.
+pub const LEGACY_PIXEL_FOOTPRINT_SCALE: f32 = 0.65;
+
 const EDGE_INDICES: [(usize, usize); 12] = [
     (0, 1), (2, 3), (4, 5), (6, 7),
     (0, 2), (1, 3), (4, 6), (5, 7),
@@ -193,11 +197,43 @@ impl SamplingResult {
     /// The legacy renderer has no normal or material system, so normals are
     /// intentionally discarded and callers provide the material-to-RGBA map.
     /// The surfel diameter becomes the legacy screen-space size multiplier.
-    pub fn to_pixels<F>(&self, object_id: u32, mut material_color: F) -> Vec<crate::types::pixel::Pixel>
+    /// Converts surfels using the calibrated default legacy square-splat footprint.
+    pub fn to_pixels<F>(
+        &self,
+        object_id: u32,
+        material_color: F,
+    ) -> Vec<crate::types::pixel::Pixel>
     where
         F: FnMut(u32) -> [f32; 4],
     {
-        self.surfels
+        self.to_pixels_with_footprint_scale(
+            object_id,
+            LEGACY_PIXEL_FOOTPRINT_SCALE,
+            material_color,
+        )
+        .expect("the built-in legacy footprint scale is valid")
+    }
+
+    /// Converts surfels with an explicit multiplier for controlled comparisons.
+    ///
+    /// A scale of 1.0 uses the uncorrected surfel diameter. The production adapter
+    /// uses the calibrated default because the legacy renderer rasterizes each
+    /// sample as a screen-aligned square rather than an oriented disk.
+    pub fn to_pixels_with_footprint_scale<F>(
+        &self,
+        object_id: u32,
+        footprint_scale: f32,
+        mut material_color: F,
+    ) -> Result<Vec<crate::types::pixel::Pixel>, SamplingError>
+    where
+        F: FnMut(u32) -> [f32; 4],
+    {
+        if !footprint_scale.is_finite() || footprint_scale <= 0.0 {
+            return Err(SamplingError::InvalidFootprintScale);
+        }
+
+        Ok(self
+            .surfels
             .iter()
             .map(|surfel| {
                 let [r, g, b, a] = material_color(surfel.material_id);
@@ -210,10 +246,10 @@ impl SamplingResult {
                     g,
                     b,
                     a,
-                    size_factor: surfel.radius * 2.0,
+                    size_factor: surfel.radius * 2.0 * footprint_scale,
                 }
             })
-            .collect()
+            .collect())
     }
 }
 
@@ -226,6 +262,7 @@ pub enum SamplingError {
     InvalidMaxCells,
     InvalidNormalEpsilon,
     InvalidScreenSpaceConfiguration,
+    InvalidFootprintScale,
     InvalidFieldSample,
     MaxDepthExceeded {
         depth: u8,
@@ -502,7 +539,7 @@ fn quantize(value: f32, origin: f32, bin_width: f32) -> Result<i64, SamplingErro
 
 #[cfg(test)]
 mod tests {
-    use super::{Aabb, AdaptiveSurfelSampler, SamplerConfig, SamplingError};
+    use super::{Aabb, AdaptiveSurfelSampler, SamplerConfig, SamplingError, LEGACY_PIXEL_FOOTPRINT_SCALE};
     use crate::geometry::implicit::{FieldProgram, Vec3};
 
     fn bounds(radius: f32) -> Aabb {
@@ -604,7 +641,27 @@ mod tests {
             assert_eq!((pixel.x, pixel.y, pixel.z),
                 (surfel.position.x, surfel.position.y, surfel.position.z));
             assert_eq!((pixel.r, pixel.g, pixel.b, pixel.a), (0.1, 0.2, 0.3, 0.4));
+            assert_eq!(pixel.size_factor, surfel.radius * 2.0 * LEGACY_PIXEL_FOOTPRINT_SCALE);
+        }
+    }
+
+    #[test]
+    fn explicit_pixel_footprint_scale_is_applied_and_validated() {
+        let sphere = FieldProgram::sphere(Vec3::ZERO, 1.0, 17).unwrap();
+        let result = sampler(0.25).sample(&sphere, bounds(1.5)).unwrap();
+        let pixels = result
+            .to_pixels_with_footprint_scale(42, 1.0, |_| [1.0, 1.0, 1.0, 1.0])
+            .unwrap();
+
+        for (pixel, surfel) in pixels.iter().zip(result.surfels.iter()) {
             assert_eq!(pixel.size_factor, surfel.radius * 2.0);
+        }
+
+        for invalid in [0.0, -1.0, f32::NAN, f32::INFINITY] {
+            assert!(matches!(
+                result.to_pixels_with_footprint_scale(42, invalid, |_| [1.0; 4]),
+                Err(SamplingError::InvalidFootprintScale)
+            ));
         }
     }
 
