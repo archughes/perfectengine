@@ -143,12 +143,13 @@ def matrix_section(grouped, errors, run_count):
         "",
         "Each mode receives the same deterministic Pixel input records, camera, light, resolution, hidden SDL window, texture update, and canvas presentation loop. Native surfels are created from those same Pixel positions/colors/sizes using a +Z tangent frame.",
         "",
-        "| Scene | Samples | Resolution | Legacy WGPU p95 ms | Native surfel p95 ms | Legacy present p95 ms | Native present p95 ms | Native vs legacy | CPU p95 ms | Native/CPU MAE | Legacy/CPU MAE | Native buffer estimate B | Paired runs |",
-        "|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|",
+        "| Scene | Samples | Resolution | CPU p95 | Legacy GPU p95 | Native GPU p95 | Native vs legacy | Legacy work p95 | Native work p95 | Legacy present p95 | Native present p95 | Native init | Native gen | Native load | Native buffers B | Runs |",
+        "|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|",
     ]
     config_keys = sorted({(key[1], key[2], key[3], key[4]) for key in grouped})
     deltas_by_config, high_deltas = [], []
     paired_configs = 0
+    paired_run_counts = {}
     for scene, samples, width, height in config_keys:
         legacy = {run: rec for run, rec in grouped.get(("gpu", scene, samples, width, height), [])}
         native = {run: rec for run, rec in grouped.get(("gpu-surfel", scene, samples, width, height), [])}
@@ -157,6 +158,7 @@ def matrix_section(grouped, errors, run_count):
         if not runs:
             continue
         paired_configs += 1
+        paired_run_counts[(scene, samples, width, height)] = len(runs)
         legacy_p95_runs = [num(legacy[r].get("frame_total_ms", {}).get("p95")) for r in runs]
         native_p95_runs = [num(native[r].get("frame_total_ms", {}).get("p95")) for r in runs]
         deltas = [
@@ -177,6 +179,15 @@ def matrix_section(grouped, errors, run_count):
         cpu_p95 = median([
             cpu[r].get("frame_total_ms", {}).get("p95") for r in runs if r in cpu
         ])
+        legacy_work = median([
+            (legacy[r].get("renderer_work_ms") or {}).get("p95") for r in runs
+        ])
+        native_work = median([
+            (native[r].get("renderer_work_ms") or {}).get("p95") for r in runs
+        ])
+        native_init = median([native[r].get("initialization_ms") for r in runs])
+        native_generation = median([native[r].get("geometry_generation_ms") for r in runs])
+        native_load = median([native[r].get("renderer_load_ms") for r in runs])
         native_mae = median([
             (native[r].get("cpu_gpu_comparison") or {}).get("mean_absolute_byte_error")
             for r in runs
@@ -187,24 +198,32 @@ def matrix_section(grouped, errors, run_count):
         ])
         memory = median([native[r].get("estimated_gpu_buffer_bytes") for r in runs])
         lines.append(
-            f"| {scene} | {samples:,} | {width}x{height} | {fmt(legacy_p95)} | "
-            f"{fmt(native_p95)} | {fmt(legacy_present)} | {fmt(native_present)} | "
-            f"{fmt(delta, 2)}% | {fmt(cpu_p95)} | {fmt(native_mae, 4)} | "
-            f"{fmt(legacy_mae, 4)} | {fmt(memory, 0)} | {len(runs)} |"
+            f"| {scene} | {samples:,} | {width}x{height} | {fmt(cpu_p95)} | "
+            f"{fmt(legacy_p95)} | {fmt(native_p95)} | {fmt(delta, 2)}% | "
+            f"{fmt(legacy_work)} | {fmt(native_work)} | {fmt(legacy_present)} | "
+            f"{fmt(native_present)} | {fmt(native_init)} | {fmt(native_generation)} | "
+            f"{fmt(native_load)} | {fmt(memory, 0)} | {len(runs)} |"
         )
     if not paired_configs:
-        lines.append("| No paired native/legacy window results | — | — | — | — | — | — | — | — | — | — |")
+        lines.append("| No paired native/legacy window results | — | — | — | — | — | — | — | — | — | — | — | — | — | — | — |")
     lines += [
         "",
         f"Window matrix runs discovered: {run_count}; paired configurations: {paired_configs}/{len(config_keys)}.",
         "Buffer footprints are source-layout estimates, not driver-reported resident-memory telemetry.",
         "",
     ]
-    if len(high_deltas) < 2 or paired_configs < 12:
+    core_configs = [
+        (scene, samples, width, height)
+        for scene in ("synthetic-sphere", "high-overlap")
+        for samples in (10000, 100000, 350000)
+        for width, height in ((640, 480), (1280, 720))
+    ]
+    complete_core = sum(1 for key in core_configs if paired_run_counts.get(key, 0) >= 2)
+    if len(high_deltas) < 2 or complete_core < len(core_configs):
         lines += [
             "### Predeclared performance gate",
             "",
-            f"Inconclusive: the gate requires at least two paired repeat runs and all 12 core configurations; found {len(high_deltas)} high-load repeat(s) and {paired_configs}/12 paired configurations.",
+            f"Inconclusive: requires two paired repeat runs for all 12 core configurations; found {len(high_deltas)} high-load repeat(s) and {complete_core}/12 complete core configurations.",
             "",
         ]
     else:
