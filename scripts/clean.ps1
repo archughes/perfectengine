@@ -23,7 +23,7 @@ function Format-Size {
 
 if (-not (Test-Path -LiteralPath $targetPath -PathType Container)) {
     Write-Host "No project build directory found. Nothing to clean."
-    exit 0
+    return
 }
 
 Write-Host "Project: $repoRoot"
