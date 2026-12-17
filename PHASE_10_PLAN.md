@@ -62,8 +62,9 @@ If WGPU initialization is unsupported, the application prints both the failure r
 1. `cargo test --all-targets`.
 2. Release build of the interactive application.
 3. One small deterministic launch/render/resize/shutdown run for each of the four renderer modes.
-4. Output checks for the requested resize and expected completed frame count.
-5. By default, a failure if either GPU-selected mode falls back on the target machine. `-AllowGpuFallback` is available only when explicitly validating operation on hardware without usable WGPU.
+4. Two additional forced-fallback runs: legacy WGPU → legacy CPU Pixel and native WGPU surfels → CPU oriented surfels.
+5. Output checks for the requested resize, expected completed frame count, actual fallback mode, and clean shutdown.
+6. By default, a failure if either GPU-selected mode falls back during its normal native-GPU run. `-AllowGpuFallback` is available only when explicitly validating operation on hardware without usable WGPU; the forced fallback runs still execute in either case.
 
 The smoke scene avoids repository mesh assets and the large default scene so each renderer can be tested independently. This automated suite does not replace interactive mouse/camera/light testing.
 
@@ -97,6 +98,7 @@ See `RENDERER_DECISION.md` for the mode comparison, teapot metrics, startup and 
 - [x] Preserve the legacy default and historical launch aliases in the command-line selection logic.
 - [x] Implement deterministic matching CPU fallback paths for WGPU initialization and required-limit failures; add unit coverage for the fallback mapping.
 - [x] Add parser unit tests for all four modes, historical aliases, explicit selector precedence, and ambiguous input rejection.
+- [x] Add deterministic forced-fallback smoke mode and runner checks for both GPU-to-CPU mappings.
 - [x] Document the mode comparison, hardware evidence, limitations, fallback behavior, and explicit no-go default decision.
 - [x] Retain legacy renderers as selectable modes and CPU fallbacks.
 - [ ] Run `scripts/qualify-phase10.ps1` successfully on the GTX 650 target.
