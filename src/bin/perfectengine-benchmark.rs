@@ -158,7 +158,11 @@ async fn main(){
   }
  }
  let csv_path=output.with_extension("frames.csv");
- let csv=std::iter::once("frame,frame_total_ms,samples,renderer,scene,width,height".to_string()).chain(rows.iter().map(|(i,ms)|format!("{},{:.6},{},{},{},{},{}",i,ms,count,renderer_name,scene,width,height))).collect::<Vec<_>>().join("\n")+"\n";
+ let csv=std::iter::once("frame,frame_total_ms,renderer_work_ms,presentation_ms,samples,renderer,scene,width,height".to_string())
+  .chain(rows.iter().zip(presentation_rows.iter()).map(|((i,ms),(_,presentation))|{
+   format!("{},{:.6},{:.6},{:.6},{},{},{},{},{}",i,ms,(ms-presentation).max(0.0),presentation,count,renderer_name,scene,width,height)
+  }))
+  .collect::<Vec<_>>().join("\n")+"\n";
  fs::write(&csv_path,csv).expect("CSV write failed");
  let mut sorted:Vec<f64>=rows.iter().map(|r|r.1).collect();sorted.sort_by(|a,b|a.partial_cmp(b).unwrap());
  let mean=sorted.iter().sum::<f64>()/sorted.len() as f64;let median=median(&sorted);let p95=percentile_nearest_rank(&sorted,95);let max=*sorted.last().unwrap();
