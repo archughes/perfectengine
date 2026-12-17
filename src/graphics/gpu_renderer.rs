@@ -1,5 +1,5 @@
 use async_std::task;
-use wesl::include_wesl;
+use wesl_core::include_wesl;
 use sdl2::{pixels::PixelFormatEnum, render::TextureCreator, video::WindowContext};
 use wgpu::{util::DeviceExt, Buffer};
 use crate::types::{light::Light, pixel::Pixel, renderer::{Renderer, RendererDiagnostics}, uniforms::Uniforms, view_state::ViewState};
