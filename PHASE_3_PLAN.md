@@ -521,3 +521,6 @@ Equivalent runs can be made for `rounded-box` and `capsule`, and at other target
 This writes PNG triplets under `results/local/geometry-sweep/render` and adds rendered IoU/recall/precision and render timings to `summary.csv`. It is intentionally opt-in because the dense reference rendering adds work to each run.
 
 Three new geometry-benchmark tests cover mask metrics, one-pixel reference support sizing, and invocation of the production CPU projection function without an SDL window. The new test harness and graphics shim are committed but have not yet been locally compiled or executed.
+
+
+The user subsequently confirmed that the projection-aware helper validation passed, including the all-target check. The rendered comparison harness added after that handback is a newer, unvalidated revision.
