@@ -1,73 +1,115 @@
 # Phase 10 — Application Adoption and Renderer Decision
 
-**Status:** Planned  
+**Status:** Application selector, deterministic CPU fallbacks, target smoke harness, and evidence-based no-go decision implemented; target build and integrated smoke run pending  
 **Dependency:** Phase 7 qualification, Phase 8 native WGPU path, and Phase 9 performance report  
-**Suggested branch:** `phase/10-renderer-adoption`
+**Branch:** `phase/10-renderer-adoption`  
+**Base:** `phase/09-surfel-optimization`
 
 ## Goal
 
 Integrate the native oriented-surfel renderer cleanly into the application and make an explicit, evidence-based decision about whether it should replace the legacy renderer as the default.
 
-This phase is a decision gate, not a commitment to replace the original renderer.
+This phase is a decision gate, not a commitment to replace the original renderer. The current decision is to keep legacy WGPU Pixel/WESL as default and make native WGPU surfels an explicit opt-in.
 
-## Work
+## 1. Application integration
 
-### 1. Application integration
+The application now routes scene creation through a shared renderer-selection boundary. All four implementation paths are selectable:
 
-- Route application scenes through a clear renderer selection boundary.
-- Keep legacy Pixel/WESL, CPU oriented-surfel reference, and native WGPU oriented-surfel modes independently selectable.
-- Provide a clear fallback when the selected WGPU adapter cannot satisfy required limits or features.
-- Preserve the existing legacy launch command and behavior.
-- Ensure window resize, camera/light interaction, resource lifetime, and application shutdown are correct for each mode.
+- `legacy-gpu`: existing WGPU Pixel/WESL renderer.
+- `legacy-cpu`: existing CPU Pixel renderer.
+- `surfel-cpu`: direct CPU oriented-surfel reference renderer.
+- `surfel-gpu`: native WGPU oriented-surfel renderer.
 
-### 2. User-facing mode selection
+The selection is independent of the scene. The default scene, field demo, and teapot can be rendered through the selected mode. The old scene aliases remain recognized.
 
-Expose the renderer choice through the existing command-line/configuration style. Do not make the default depend silently on adapter quirks or whether a demo argument happens to be present.
+WGPU construction is now fallible for both GPU renderers. Adapter selection, device creation, framebuffer/dispatch limits, compute workgroup requirements, storage-binding limits, and output texture creation return an explanatory error while preserving ownership of the SDL canvas. The application deterministically falls back to the corresponding CPU renderer:
 
-Document what each mode does and avoid calling the legacy Pixel compatibility adapter a native surfel renderer.
+- Legacy WGPU Pixel/WESL → legacy CPU Pixel.
+- Native WGPU surfels → CPU oriented-surfel reference.
 
-### 3. Go/no-go review
+The normal legacy launch still selects legacy WGPU Pixel/WESL. The native WGPU path still uses the existing compute/readback-to-SDL-texture architecture; it does not require a new WGPU presentation surface.
 
-Use the Phase 7 image-quality report and Phase 9 performance report.
+The MSH teapot surfel path uses normals derived from mesh surface elements. The field demo uses its sampled normals. When normal-free legacy Pixel records are deliberately passed through a surfel renderer, they are adapted as front-facing (+Z) surfels; that compatibility conversion is not described as mesh-derived orientation.
 
-A default switch is permitted only when all of these are true:
+## 2. User-facing mode selection
 
-- The Phase 7 correctness and visual-quality gates pass.
-- The Phase 9 target-hardware performance gate passes, or a separately documented quality/capability decision explicitly accepts a measured performance tradeoff.
-- The target GTX 650 configuration remains supported, or the fallback behavior is explicit and tested.
-- The full application smoke suite passes.
-- The legacy renderer remains available as a fallback for at least one release/milestone after promotion.
+Use the explicit selector:
 
-If the evidence does not support promotion, keep the new renderer opt-in. That is a valid Phase 10 result.
+```powershell
+cargo run --release -- renderer=legacy-gpu
+cargo run --release -- renderer=legacy-cpu
+cargo run --release -- renderer=surfel-cpu
+cargo run --release -- renderer=surfel-gpu
+```
 
-### 4. Documentation and release evidence
+A scene can be selected independently:
 
-Publish a concise comparison table containing:
+```powershell
+cargo run --release -- renderer=surfel-gpu surfel-demo
+cargo run --release -- renderer=legacy-cpu surfel-demo
+cargo run --release -- renderer=surfel-gpu teapot
+cargo run --release -- renderer=surfel-cpu teapot
+```
 
-- Supported modes and hardware.
-- Image-quality results and known regressions.
-- Performance p50/p95 on named hardware.
-- Startup and memory costs.
-- Known limitations and fallback behavior.
-- The explicit default-renderer decision and its rationale.
+The historical `gpu`, `cpu`, `surfel-demo`, `gpu-surfel-demo`, `teapot`, and `teapot-surfel` aliases remain supported. The explicit `renderer=...` selector cannot be mixed with the legacy `gpu` or `cpu` backend switches; ambiguous choices fail early with a message.
 
-## Acceptance criteria
+If WGPU initialization is unsupported, the application prints both the failure reason and the matching CPU fallback. It does not silently present a CPU path as GPU.
 
-- [ ] Legacy CPU Pixel, legacy WGPU Pixel, CPU oriented-surfel, and native WGPU oriented-surfel modes remain independently selectable.
-- [ ] Existing legacy launch behavior is preserved.
-- [ ] Fallback behavior is deterministic and tested.
-- [ ] The full build, test, and interactive smoke suite passes.
-- [ ] The default-renderer decision cites Phase 7 and Phase 9 evidence.
-- [ ] The legacy renderer is retained as a fallback.
-- [ ] Documentation makes no unsupported quality or speed claims.
+## 3. Target smoke harness
+
+`scripts/qualify-phase10.ps1` runs:
+
+1. `cargo test --all-targets`.
+2. Release build of the interactive application.
+3. One small deterministic launch/render/resize/shutdown run for each of the four renderer modes.
+4. Output checks for the requested resize and expected completed frame count.
+5. By default, a failure if either GPU-selected mode falls back on the target machine. `-AllowGpuFallback` is available only when explicitly validating operation on hardware without usable WGPU.
+
+The smoke scene avoids repository mesh assets and the large default scene so each renderer can be tested independently. This automated suite does not replace interactive mouse/camera/light testing.
+
+## 4. Go/no-go review
+
+### Decision — NO-GO for changing the default
+
+Keep legacy WGPU Pixel/WESL as default. Keep native WGPU oriented surfels available through `renderer=surfel-gpu`.
+
+Phase 9's user-confirmed GTX 650/Vulkan numerical performance gate passed. Its primary high-overlap 350,000-sample 1280x720 p95 target was met across the two paired runs, and no other core configuration exceeded the 5% regression limit. The hidden-window report and all exact paired values remain local under `results/phase9/REPORT.md`.
+
+The 325,133-surfel teapot comparison reported 25.418 ms mean / 26.336 ms p95 native-GPU wall time including readback, against 86.216 ms mean / 100.601 ms p95 for the CPU oriented-surfel reference. Mask IoU was 0.99998354, CPU recall 0.99998354, GPU precision 1.00000000, mean byte error 0.00036615, and mean overlapping-shading error 0.00181646. Maximum byte error was 255 and is retained in the evidence.
+
+Native GPU setup measured 292.986 ms initialization and 126.956 ms teapot geometry upload. Estimated GPU buffer footprint was 64,903,408 bytes (about 61.9 MiB); this is a source-layout estimate, not resident-memory telemetry. The grouped-pass 350k A/B was output-identical and improved p95 by 3.6697% compared with per-batch passes. That modest A/B is separate from the passed native-versus-legacy window-matrix gate.
+
+The default switch is withheld for two reasons:
+- The Phase 8/9 PNG set still lacks the planned independent manual visual review.
+- The integrated Phase 10 four-mode application smoke and interactive camera/light/resize run have not yet been executed on the target machine.
+
+This is a valid no-go outcome under the Phase 10 decision criteria. Do not weaken Phase 7/8 quality behavior to force a promotion.
+
+## 5. Supported hardware, comparison, and limits
+
+The completed numerical evidence identifies one target adapter: NVIDIA GeForce GTX 650, Vulkan, NVIDIA driver 475.14, with timestamp-query support. It does not establish universal Vulkan-adapter compatibility or cross-vendor performance.
+
+See `RENDERER_DECISION.md` for the mode comparison, teapot metrics, startup and memory estimates, fallback behavior, and decision rationale. See README Phase 10 instructions for commands and the smoke script.
+
+## Acceptance status
+
+- [x] Add independent selection for legacy CPU Pixel, legacy WGPU Pixel, CPU oriented-surfel, and native WGPU oriented-surfel.
+- [x] Preserve the legacy default and historical launch aliases in the command-line selection logic.
+- [x] Implement deterministic matching CPU fallback paths for WGPU initialization and required-limit failures; add unit coverage for the fallback mapping.
+- [x] Add parser unit tests for all four modes, historical aliases, explicit selector precedence, and ambiguous input rejection.
+- [x] Document the mode comparison, hardware evidence, limitations, fallback behavior, and explicit no-go default decision.
+- [x] Retain legacy renderers as selectable modes and CPU fallbacks.
+- [ ] Run `scripts/qualify-phase10.ps1` successfully on the GTX 650 target.
+- [ ] Verify native and legacy interactive rendering, resize, camera controls, light controls, and shutdown.
+- [ ] Manually review the retained Phase 8/9 PNG captures.
 
 ## Out of scope
 
 - Removing the legacy renderer.
-- Replacing the default without satisfying the decision gate.
-- Adding unrelated engine features.
-- Rapier, collider work, or procedural systems.
+- Changing the default before all promotion gates pass.
+- New engine features unrelated to renderer integration.
+- Rapier/collider work or procedural systems.
 
 ## Exit deliverable
 
-A production-integrated, selectable renderer set and a documented go/no-go decision. "Keep the legacy renderer as default" is an acceptable outcome when the evidence does not justify a switch.
+A production-integrated, selectable renderer set and a documented go/no-go decision. Current decision: keep legacy WGPU Pixel/WESL as default; keep native WGPU surfels opt-in until manual image review and the integrated target smoke suite are complete.
