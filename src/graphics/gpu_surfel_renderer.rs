@@ -291,7 +291,16 @@ impl GpuSurfelFrameRenderer {
     }
 
     pub fn append_surfels(&mut self, surfels: &[RenderSurfel]) {
-        self.surfels.extend(surfels.iter().copied().filter_map(GpuSurfel::from_render_surfel));
+        let valid: Vec<GpuSurfel> = surfels
+            .iter()
+            .copied()
+            .filter_map(GpuSurfel::from_render_surfel)
+            .collect();
+        assert!(
+            self.surfels.len().saturating_add(valid.len()) <= u32::MAX as usize,
+            "native GPU surfel index space exceeds u32"
+        );
+        self.surfels.extend(valid);
         self.rebuild_batches();
     }
 
@@ -458,6 +467,10 @@ impl GpuSurfelFrameRenderer {
             .copied()
             .filter_map(GpuSurfel::from_render_surfel)
             .collect();
+        assert!(
+            self.surfels.len() <= u32::MAX as usize,
+            "native GPU surfel index space exceeds u32"
+        );
         self.rebuild_batches();
     }
 
@@ -711,11 +724,11 @@ fn build_batches(
             ],
         });
 
-        let raster_layout = pipelines.depth.get_bind_group_layout(0);
-        let make_raster_group = |label: &'static str| {
+        let make_raster_group = |label: &'static str, pipeline: &wgpu::ComputePipeline| {
+            let layout = pipeline.get_bind_group_layout(0);
             device.create_bind_group(&wgpu::BindGroupDescriptor {
                 label: Some(label),
-                layout: &raster_layout,
+                layout: &layout,
                 entries: &[
                     wgpu::BindGroupEntry { binding: 0, resource: uniforms.as_entire_binding() },
                     wgpu::BindGroupEntry { binding: 1, resource: transformed.as_entire_binding() },
@@ -725,8 +738,14 @@ fn build_batches(
                 ],
             })
         };
-        let depth_bind_group = make_raster_group("Native Surfel Depth Bind Group");
-        let owner_bind_group = make_raster_group("Native Surfel Owner Bind Group");
+        let depth_bind_group = make_raster_group(
+            "Native Surfel Depth Bind Group",
+            &pipelines.depth,
+        );
+        let owner_bind_group = make_raster_group(
+            "Native Surfel Owner Bind Group",
+            &pipelines.owner,
+        );
 
         let resolve_layout = pipelines.resolve.get_bind_group_layout(0);
         let resolve_bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
@@ -827,7 +846,12 @@ mod tests {
         assert_eq!(offset_of!(GpuSurfel, bitangent), 48);
         assert_eq!(offset_of!(GpuSurfel, color), 64);
         assert_eq!(size_of::<BatchParams>(), 16);
+        assert_eq!(offset_of!(BatchParams, base_index), 0);
+        assert_eq!(offset_of!(BatchParams, _padding), 4);
         assert_eq!(size_of::<ClearParams>(), 16);
+        assert_eq!(offset_of!(ClearParams, width), 0);
+        assert_eq!(offset_of!(ClearParams, height), 4);
+        assert_eq!(offset_of!(ClearParams, _padding), 8);
         assert_eq!(TRANSFORMED_SURFEL_STRIDE % 16, 0);
     }
 
@@ -892,8 +916,8 @@ mod tests {
         assert!(transform.contains("struct TransformedSurfel"));
         assert!(raster.contains("atomicMax(&depth_buffer"));
         assert!(raster.contains("atomicMin(&owner_buffer"));
-        assert!(resolve.contains("owner_index == global_index"));
-        assert!(resolve.contains("normal.dot(to_light)"));
+        assert!(resolve.contains("atomicLoad(&owner_buffer[index]) == global_index"));
+        assert!(resolve.contains("dot(normal, to_light)"));
         assert!(clear.contains("0xffffffffu"));
     }
 }
