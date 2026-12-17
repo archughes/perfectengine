@@ -157,7 +157,11 @@ fn request_gpu() -> (wgpu::Adapter, wgpu::Device, wgpu::Queue) {
         &wgpu::DeviceDescriptor {
             label: Some("Implicit Field Query Benchmark Device"),
             required_features: wgpu::Features::default(),
-            required_limits: wgpu::Limits::default(),
+            required_limits: wgpu::Limits {
+                max_texture_dimension_1d: 4096,
+                max_texture_dimension_2d: 4096,
+                ..wgpu::Limits::default()
+            },
             memory_hints: wgpu::MemoryHints::Performance,
             trace: wgpu::Trace::Off,
         },
@@ -475,8 +479,10 @@ mod tests {
         assert!(FIELD_QUERY_SHADER.contains("@binding(1) var<storage, read> queries"));
         assert!(FIELD_QUERY_SHADER.contains("@binding(2) var<storage, read_write> results"));
         assert!(FIELD_QUERY_SHADER.contains("@binding(3) var<uniform> parameters"));
-        assert!(FIELD_QUERY_SHADER.contains("array<FieldResult, 16>"));
-        assert!(FIELD_QUERY_SHADER.contains("array<vec3<f32>, 8>"));
+        assert!(FIELD_QUERY_SHADER.contains("MAX_VALUE_STACK: u32 = 16u"));
+        assert!(FIELD_QUERY_SHADER.contains("array<FieldResult, MAX_VALUE_STACK>"));
+        assert!(FIELD_QUERY_SHADER.contains("MAX_TRANSFORM_STACK: u32 = 8u"));
+        assert!(FIELD_QUERY_SHADER.contains("array<vec3<f32>, MAX_TRANSFORM_STACK>"));
         assert!(FIELD_QUERY_SHADER.contains("if (query_index >= parameters.query_count)"));
     }
 
