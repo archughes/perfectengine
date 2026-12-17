@@ -205,8 +205,8 @@ async fn main(){
  let estimated_frame_input_upload_bytes = match renderer_name.as_str() {
      // Three complete Pixel uploads per frame: raytracing, depth projection, lighting/resolve.
      "gpu" => count.saturating_mul(std::mem::size_of::<Pixel>()).saturating_mul(3),
-     // One 24-f32 frame uniform; surfel geometry itself remains resident.
-     "gpu-surfel" => 24 * std::mem::size_of::<f32>(),
+     // One 23-f32 (92-byte) frame uniform; surfel geometry itself remains resident.
+     "gpu-surfel" => 23 * std::mem::size_of::<f32>(),
      _ => 0,
  };
  let gpu_adapter_json = diagnostics_json(renderer.diagnostics());
