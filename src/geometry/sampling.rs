@@ -101,6 +101,8 @@ pub struct SamplerConfig {
     pub max_depth: u8,
     /// Hard limit on emitted, deduplicated surfels.
     pub max_surfels: usize,
+    /// Hard limit on visited octree cells.
+    pub max_cells: usize,
     /// Central-difference offset used to estimate surfel normals.
     pub normal_epsilon: f32,
 }
@@ -111,6 +113,7 @@ impl SamplerConfig {
             target_error,
             max_depth: 12,
             max_surfels: 1_000_000,
+            max_cells: 5_000_000,
             normal_epsilon: (target_error * 0.01).max(1.0e-5),
         }
     }
@@ -124,6 +127,9 @@ impl SamplerConfig {
         }
         if self.max_surfels == 0 {
             return Err(SamplingError::InvalidMaxSurfels);
+        }
+        if self.max_cells == 0 {
+            return Err(SamplingError::InvalidMaxCells);
         }
         if !self.normal_epsilon.is_finite() || self.normal_epsilon <= 0.0 {
             return Err(SamplingError::InvalidNormalEpsilon);
@@ -159,6 +165,7 @@ pub enum SamplingError {
     InvalidTargetError,
     InvalidMaxDepth,
     InvalidMaxSurfels,
+    InvalidMaxCells,
     InvalidNormalEpsilon,
     MaxDepthExceeded {
         depth: u8,
@@ -166,6 +173,9 @@ pub enum SamplingError {
         target_error: f32,
     },
     SurfelBudgetExceeded {
+        limit: usize,
+    },
+    CellBudgetExceeded {
         limit: usize,
     },
     CoordinateRangeExceeded,
@@ -238,6 +248,11 @@ struct SamplingState<'a> {
 impl SamplingState<'_> {
     fn visit(&mut self, cell: Aabb, depth: u8) -> Result<(), SamplingError> {
         self.visited_cells += 1;
+        if self.visited_cells > self.config.max_cells {
+            return Err(SamplingError::CellBudgetExceeded {
+                limit: self.config.max_cells,
+            });
+        }
 
         let center = cell.center();
         let center_sample = self.field.sample(center)?;
@@ -449,9 +464,43 @@ mod tests {
         assert_surface_samples(&sphere, &result.surfels, 2.0e-5);
         assert!(result.maximum_cell_diagonal <= 0.25);
         assert!(result.rejected_cells > 0);
+        assert!(result.visited_cells <= 5_000_000);
         for surfel in &result.surfels {
             assert!(surfel.position.dot(surfel.normal) > 0.9);
             assert_eq!(surfel.material_id, 7);
+        }
+    }
+
+    #[test]
+    fn sphere_samples_cover_a_deterministic_direction_set() {
+        let sphere = FieldProgram::sphere(Vec3::ZERO, 1.0, 1).unwrap();
+        let target_error = 0.25;
+        let result = sampler(target_error)
+            .sample(&sphere, bounds(1.5))
+            .unwrap();
+
+        for x in -1..=1 {
+            for y in -1..=1 {
+                for z in -1..=1 {
+                    if x == 0 && y == 0 && z == 0 {
+                        continue;
+                    }
+                    let direction = Vec3::new(x as f32, y as f32, z as f32)
+                        .normalized()
+                        .unwrap();
+                    let surface_point = direction;
+                    let nearest = result
+                        .surfels
+                        .iter()
+                        .map(|surfel| (surfel.position - surface_point).length())
+                        .fold(f32::INFINITY, f32::min);
+                    assert!(
+                        nearest <= target_error * 1.5,
+                        "sphere surface point {:?} is {nearest} from its nearest surfel",
+                        surface_point
+                    );
+                }
+            }
         }
     }
 
