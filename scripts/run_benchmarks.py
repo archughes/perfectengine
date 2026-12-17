@@ -73,8 +73,8 @@ def main():
 
     renderers = [value.strip() for value in args.renderers.split(",") if value.strip()]
     scenes = [value.strip() for value in args.scenes.split(",") if value.strip()]
-    if not renderers or any(value not in {"cpu", "gpu"} for value in renderers):
-        parser.error("renderers must be a comma-separated subset of cpu,gpu")
+    if not renderers or any(value not in {"cpu", "gpu", "gpu-surfel"} for value in renderers):
+        parser.error("renderers must be a comma-separated subset of cpu,gpu,gpu-surfel")
     if not scenes:
         parser.error("at least one scene is required")
 
