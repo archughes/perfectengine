@@ -29,17 +29,6 @@ use std::{
     time::Instant,
 };
 
-use geometry::{
-    implicit::{FieldProgram, Vec3},
-    sampling::{Aabb, AdaptiveSurfelSampler, SamplerConfig, SamplingResult, Surfel},
-};
-use std::{
-    env, fs,
-    mem::size_of,
-    path::PathBuf,
-    time::Instant,
-};
-
 const DEFAULT_REFERENCE_SAMPLES: usize = 2048;
 const GOLDEN_ANGLE: f32 = 2.399_963_1;
 
@@ -297,10 +286,10 @@ fn compare_rendered_frames(reference: &[u8], candidate: &[u8]) -> Option<RenderD
     {
         let reference_opaque = reference_pixel[0] != 0;
         let candidate_opaque = candidate_pixel[0] != 0;
-        reference_opaque_pixels += usize::from(reference_opaque);
-        candidate_opaque_pixels += usize::from(candidate_opaque);
-        intersection_pixels += usize::from(reference_opaque && candidate_opaque);
-        union_pixels += usize::from(reference_opaque || candidate_opaque);
+        if reference_opaque { reference_opaque_pixels += 1; }
+        if candidate_opaque { candidate_opaque_pixels += 1; }
+        if reference_opaque && candidate_opaque { intersection_pixels += 1; }
+        if reference_opaque || candidate_opaque { union_pixels += 1; }
 
         for (&reference_byte, &candidate_byte) in
             reference_pixel.iter().zip(candidate_pixel.iter())
@@ -308,7 +297,7 @@ fn compare_rendered_frames(reference: &[u8], candidate: &[u8]) -> Option<RenderD
             let delta = reference_byte.abs_diff(candidate_byte);
             absolute_sum += u64::from(delta);
             max_byte_error = max_byte_error.max(delta);
-            different_bytes += usize::from(delta != 0);
+            if delta != 0 { different_bytes += 1; }
         }
     }
 
@@ -688,6 +677,8 @@ mod tests {
         implicit::{FieldProgram, Vec3},
         sampling::{AdaptiveSurfelSampler, SamplerConfig, Surfel},
     };
+    use crate::graphics::cpu_renderer::render_cpu_frame;
+    use crate::types::{light::Light, view_state::ViewState};
 
     #[test]
     fn rendered_frame_comparison_reports_mask_overlap_and_byte_error() {
