@@ -586,8 +586,26 @@ The benchmark's unused `RenderDifference::reference_opaque_pixels` member was re
 
 Added a compile-once `FieldProgram::compile()` path that lowers the recursive authoring tree into a post-order instruction stream. The first version covers sphere, rounded box, capsule, union, intersection, difference, and nested translation/rotation/uniform-scale transforms.
 
-Each record is a fixed **64-byte, 16-byte-aligned** structure: opcode, material ID, reserved words, and three `vec4<f32>`-compatible parameter blocks. The record has a direct byte view for a future WESL storage buffer. Opcode values are explicit and stable within this prototype. Compile-time analysis records the maximum value-stack and transform-stack depths; the CPU interpreter allocates to those bounds rather than growing stacks during each query.
+Each record is a fixed **64-byte, 16-byte-aligned** structure: opcode, material ID, reserved words, and three `vec4<f32>`-compatible parameter blocks. The record has a direct byte view for a future WESL storage buffer. Opcode values are explicit and stable within this prototype. Compile-time analysis records the maximum value-stack and transform-stack depths. The CPU interpreter exposes a reusable workspace sized to those bounds, so repeated queries can clear and reuse the preallocated stacks without per-query heap allocation. A convenience sample method remains available for one-off queries.
 
 The expression tree remains the authoring and correctness reference. A new parity test samples a composed CSG field with nested transforms and compares value, material, distance-quality classification, and Lipschitz bound across a 315-point query grid. It also checks record size/alignment, byte length, stack depths, and non-finite query rejection.
 
 This is a CPU bytecode prototype and layout contract only. No WESL evaluator, shader-side stack implementation, GPU upload path, instruction serialization/versioning, or performance win has yet been established. Local compile/test validation is required before proceeding to a shader prototype.
+
+### 12.22 Tree-versus-flat field query benchmark
+
+The flat interpreter now supports `sample_with_workspace`, with a caller-owned scratch workspace sized from compile-time stack-depth analysis. The one-shot `sample` method remains as a convenience wrapper, while hot paths can reuse the workspace and avoid repeated vector allocations.
+
+The geometry benchmark has an opt-in `--field-query-comparison` mode. It evaluates identical deterministic low-discrepancy points throughout the configured query volume against both the recursive expression tree and the flattened interpreter. The benchmark runs the selected primitive fixture plus a fixed composite fixture that combines sphere, rounded-box, capsule, union, difference, and nested transforms. Query ordering is alternated between measured runs to reduce order-related timing bias.
+
+Example:
+
+```powershell
+cargo run --release --bin geometry-benchmark -- --shape sphere --target-error 0.15 --warmup-runs 2 --measure-runs 5 --field-query-comparison --field-query-count 65536 --field-query-warmup-runs 2 --field-query-measure-runs 10 --output results/local/field-query/sphere.json
+```
+
+Repeat with `--shape rounded-box` and `--shape capsule`. The JSON schema is now version 5 and includes compile time, instruction count and storage bytes, stack depths, tree and flat query timing distributions, flat query throughput, speedup ratio, and a checksum-equivalence flag. The checksum guard also runs during warmups and the benchmark test exercises the composite fixture.
+
+These are CPU measurements. The flat interpreter uses reusable scratch buffers; the recursive reference uses its call stack. The query generator and benchmark overhead are outside the timed loops. Compilation cost is reported separately and must be amortized across the intended number of evaluations before claiming a net win. No performance result is assumed until the user runs the release benchmark on the target machine.
+
+New geometry-benchmark tests verify deterministic bounded query points and tree/flat output equivalence for the composite fixture. Current expected local test counts are 36 (`perfectengine`), 24 (`perfectengine-benchmark`), and 37 (`geometry-benchmark`); the new benchmark tests and workspace changes still require local validation.
