@@ -501,6 +501,44 @@ mod tests {
         }
     }
 
+
+    fn fibonacci_directions(count: usize) -> Vec<Vec3> {
+        let golden_angle = 2.399_963_1_f32;
+        (0..count)
+            .map(|index| {
+                let fraction = (index as f32 + 0.5) / count as f32;
+                let y = 1.0 - 2.0 * fraction;
+                let radial = (1.0 - y * y).max(0.0).sqrt();
+                let angle = golden_angle * index as f32;
+                Vec3::new(radial * angle.cos(), y, radial * angle.sin())
+            })
+            .collect()
+    }
+
+    fn nearest_surfel_distance(point: Vec3, surfels: &[super::Surfel]) -> f32 {
+        surfels
+            .iter()
+            .map(|surfel| (surfel.position - point).length())
+            .fold(f32::INFINITY, f32::min)
+    }
+
+    fn assert_reference_coverage(
+        label: &str,
+        references: &[Vec3],
+        surfels: &[super::Surfel],
+        maximum_distance: f32,
+    ) {
+        assert!(!references.is_empty(), "{label}: no reference points");
+        for point in references {
+            let nearest = nearest_surfel_distance(*point, surfels);
+            assert!(
+                nearest <= maximum_distance,
+                "{label}: reference point {:?} is {nearest} from its nearest surfel (limit {maximum_distance})",
+                point
+            );
+        }
+    }
+
     #[test]
     fn legacy_pixel_adapter_preserves_position_color_and_support_size() {
         let sphere = FieldProgram::sphere(Vec3::ZERO, 1.0, 17).unwrap();
@@ -629,4 +667,136 @@ mod tests {
             Err(SamplingError::MaxDepthExceeded { .. })
         ));
     }
+
+    #[test]
+    fn disconnected_union_preserves_and_covers_both_components() {
+        let left_center = Vec3::new(-0.48, 0.0, 0.0);
+        let right_center = Vec3::new(0.48, 0.0, 0.0);
+        let radius = 0.22;
+        let left = FieldProgram::sphere(left_center, radius, 11).unwrap();
+        let right = FieldProgram::sphere(right_center, radius, 22).unwrap();
+        let field = FieldProgram::union(left, right);
+        let target_error = 0.12;
+        let result = sampler(target_error).sample(&field, bounds(1.0)).unwrap();
+
+        assert_surface_samples(&field, &result.surfels, 2.0e-5);
+        assert!(result.surfels.iter().any(|surfel| surfel.material_id == 11));
+        assert!(result.surfels.iter().any(|surfel| surfel.material_id == 22));
+
+        let mut references = Vec::new();
+        for direction in fibonacci_directions(128) {
+            references.push(left_center + direction * radius);
+            references.push(right_center + direction * radius);
+        }
+        assert_reference_coverage(
+            "disconnected union",
+            &references,
+            &result.surfels,
+            target_error * 1.5,
+        );
+    }
+
+    #[test]
+    fn thin_capsule_is_not_lost_during_adaptive_subdivision() {
+        let radius = 0.035;
+        let field = FieldProgram::capsule(
+            Vec3::new(0.0, -0.6, 0.0),
+            Vec3::new(0.0, 0.6, 0.0),
+            radius,
+            31,
+        )
+        .unwrap();
+        let target_error = 0.06;
+        let result = sampler(target_error).sample(&field, bounds(0.8)).unwrap();
+
+        assert_surface_samples(&field, &result.surfels, 2.0e-5);
+        assert!(result.surfels.iter().all(|surfel| surfel.material_id == 31));
+
+        let mut references = Vec::new();
+        for y in [-0.5_f32, -0.25, 0.0, 0.25, 0.5] {
+            for index in 0..32 {
+                let angle = std::f32::consts::TAU * index as f32 / 32.0;
+                references.push(Vec3::new(radius * angle.cos(), y, radius * angle.sin()));
+            }
+        }
+        assert_reference_coverage(
+            "thin capsule",
+            &references,
+            &result.surfels,
+            target_error * 1.5,
+        );
+    }
+
+    #[test]
+    fn csg_intersection_covers_both_contributing_surface_patches() {
+        let left_center = Vec3::new(-0.25, 0.0, 0.0);
+        let right_center = Vec3::new(0.25, 0.0, 0.0);
+        let radius = 0.55;
+        let left = FieldProgram::sphere(left_center, radius, 41).unwrap();
+        let right = FieldProgram::sphere(right_center, radius, 42).unwrap();
+        let field = FieldProgram::intersection(left, right);
+        let target_error = 0.10;
+        let result = sampler(target_error).sample(&field, bounds(1.0)).unwrap();
+
+        assert_surface_samples(&field, &result.surfels, 2.0e-5);
+        assert!(result.surfels.iter().any(|surfel| surfel.material_id == 41));
+        assert!(result.surfels.iter().any(|surfel| surfel.material_id == 42));
+
+        let mut references = Vec::new();
+        for direction in fibonacci_directions(256) {
+            let left_point = left_center + direction * radius;
+            if (left_point - right_center).length() <= radius {
+                references.push(left_point);
+            }
+
+            let right_point = right_center + direction * radius;
+            if (right_point - left_center).length() <= radius {
+                references.push(right_point);
+            }
+        }
+        assert_reference_coverage(
+            "CSG intersection",
+            &references,
+            &result.surfels,
+            target_error * 1.5,
+        );
+    }
+
+    #[test]
+    fn thin_subtractive_shell_retains_inner_and_outer_surfaces() {
+        let outer_radius = 0.50;
+        let inner_radius = 0.47;
+        let outer = FieldProgram::sphere(Vec3::ZERO, outer_radius, 51).unwrap();
+        let inner = FieldProgram::sphere(Vec3::ZERO, inner_radius, 52).unwrap();
+        let shell = FieldProgram::difference(outer, inner, 99);
+        let target_error = 0.08;
+        let result = sampler(target_error).sample(&shell, bounds(0.8)).unwrap();
+
+        assert_surface_samples(&shell, &result.surfels, 2.0e-5);
+        let inner_surface_count = result
+            .surfels
+            .iter()
+            .filter(|surfel| surfel.position.length() < 0.485)
+            .count();
+        let outer_surface_count = result
+            .surfels
+            .iter()
+            .filter(|surfel| surfel.position.length() > 0.485)
+            .count();
+        assert!(inner_surface_count > 0, "inner shell surface was missed");
+        assert!(outer_surface_count > 0, "outer shell surface was missed");
+
+        let mut references = Vec::new();
+        for direction in fibonacci_directions(192) {
+            references.push(direction * inner_radius);
+            references.push(direction * outer_radius);
+        }
+        assert_reference_coverage(
+            "thin subtractive shell",
+            &references,
+            &result.surfels,
+            target_error * 1.5,
+        );
+    }
+
 }
