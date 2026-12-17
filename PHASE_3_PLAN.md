@@ -271,3 +271,24 @@ cargo run --release --bin geometry-benchmark -- --shape capsule --target-error 0
 The byte counts describe the surfel vector and converted Pixel vector only; they do not include allocator metadata, field-program storage, or temporary octree/traversal allocations. These results measure CPU generation and conversion, not render throughput or visual quality. Compare target-error sweeps and inspect rendered output before drawing performance conclusions.
 
 **Validation status:** benchmark source is committed but has not yet been compiled or run locally.
+
+### 12.7 Directed reference-surface coverage diagnostic
+
+The geometry benchmark now emits schema version 2 with a separate coverage pass. It generates a deterministic quasi-uniform reference set using a Fibonacci/golden-angle direction sequence, then locates each reference point by 32-step radial bisection against the analytic fixture field. This is valid for the current convex fixtures, which contain the local origin. Coverage evaluation is performed after the timed generation runs and is excluded from `generation_ms`.
+
+For each reference point, the benchmark measures distance to the nearest generated surfel center. JSON reports mean, median, p95, and maximum directed distance, the fraction of reference points within `target_error`, and maximum distance divided by `target_error`.
+
+**Interpretation limits:** this is a deterministic *directed sampled coverage diagnostic*, not a symmetric Hausdorff-distance estimate or a formal completeness guarantee. The reference samples are finite, and radial reference generation assumes a convex origin-containing fixture. The metric can expose broad gaps on the current sphere, rounded-box, and capsule fixtures; it does not establish coverage for arbitrary non-convex CSG fields, thin features, disconnected components, or surfaces that do not enclose the origin. Maximum surface residual and coverage distance answer different questions and must both be retained.
+
+Use `--reference-samples 2048` to set the reference resolution. Suggested quality sweep:
+
+```powershell
+$errors = @(0.30, 0.20, 0.15, 0.10)
+foreach ($error in $errors) {
+    cargo run --release --bin geometry-benchmark -- --shape sphere --target-error $error --warmup-runs 2 --measure-runs 10 --reference-samples 2048 --output "results/local/sphere-$error.json"
+    cargo run --release --bin geometry-benchmark -- --shape rounded-box --target-error $error --warmup-runs 2 --measure-runs 10 --reference-samples 2048 --output "results/local/box-$error.json"
+    cargo run --release --bin geometry-benchmark -- --shape capsule --target-error $error --warmup-runs 2 --measure-runs 10 --reference-samples 2048 --output "results/local/capsule-$error.json"
+}
+```
+
+Compare generation time, surfel count/vector capacity, and directed coverage metrics across equal fixture/error targets. Keep the same reference sample count for all rows. Do not treat `within_target_error_fraction` as pass/fail until a coverage threshold is agreed from actual visual needs.
