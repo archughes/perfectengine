@@ -17,6 +17,7 @@ mod gpu_query;
 mod geometry;
 
 use geometry::{
+    cache::{ProceduralGeometry, SurfelCacheState},
     implicit::{FieldProgram, Vec3},
     sampled_sdf::SampledSdf,
     sampling::{Aabb, AdaptiveSurfelSampler, SamplerConfig, SamplingResult, Surfel},
@@ -606,11 +607,12 @@ fn run_sampled_sdf_case(
 
     format!(
         concat!(
-            "{",
+            "{{",
             "\"fixture\":{},",
             "\"resolution\":[{},{},{}],",
             "\"grid_sample_count\":{},",
             "\"grid_storage_bytes\":{},",
+            "\"grid_allocation_bytes\":{},",
             "\"grid_build_ms\":{:.6},",
             "\"query_count\":{},",
             "\"warmup_runs\":{},",
@@ -629,6 +631,7 @@ fn run_sampled_sdf_case(
         resolution,
         grid.sample_count(),
         grid.storage_bytes(),
+        grid.allocation_bytes(),
         build_ms,
         points.len(),
         warmups,
@@ -687,6 +690,113 @@ fn run_sampled_sdf_comparison(
         r#"{{"query_distribution":"deterministic_low_discrepancy_volume","query_count":{},"cases":[{}]}}"#,
         query_count,
         cases.join(","),
+    )
+}
+
+fn updated_field(shape: &str, revision: usize) -> FieldProgram {
+    let delta = revision as f32 * 0.01;
+    match shape {
+        "sphere" => FieldProgram::sphere(Vec3::ZERO, 1.0 + delta, 1),
+        "rounded-box" => FieldProgram::rounded_box(
+            Vec3::ZERO,
+            Vec3::new(0.8 + delta, 0.65 + delta, 0.5 + delta),
+            0.15,
+            2,
+        ),
+        "capsule" => FieldProgram::capsule(
+            Vec3::new(0.0, -0.5, 0.0),
+            Vec3::new(0.0, 0.5, 0.0),
+            0.4 + delta,
+            3,
+        ),
+        _ => panic!("shape must be sphere, rounded-box, or capsule"),
+    }
+    .expect("updated field construction failed")
+}
+
+fn run_cache_update_comparison(
+    shape: &str,
+    initial_field: &FieldProgram,
+    sample_bounds: Aabb,
+    sampler: &AdaptiveSurfelSampler,
+    measured: usize,
+) -> String {
+    assert!(measured > 0);
+    let mut geometry = ProceduralGeometry::new(initial_field.clone());
+
+    let initial_started = Instant::now();
+    geometry.rebuild_surfels(sampler, sample_bounds)
+        .expect("initial surfel cache build failed");
+    let initial_build_ms = initial_started.elapsed().as_secs_f64() * 1000.0;
+    let initial_count = geometry.cached_surfels(sampler, sample_bounds)
+        .expect("initial cache should be fresh")
+        .surfels.len();
+
+    let mut invalidation_timings = Vec::with_capacity(measured);
+    let mut rebuild_timings = Vec::with_capacity(measured);
+    let mut final_count = initial_count;
+    let mut final_revision = geometry.field_revision();
+
+    for revision in 1..=measured {
+        let next_field = updated_field(shape, revision);
+        let invalidation_started = Instant::now();
+        final_revision = geometry.replace_field(next_field)
+            .expect("field revision overflow");
+        invalidation_timings.push(invalidation_started.elapsed().as_secs_f64() * 1000.0);
+
+        assert_eq!(
+            geometry.cache_state(sampler, sample_bounds),
+            SurfelCacheState::Stale,
+            "field replacement must invalidate cached surfels"
+        );
+        assert!(
+            geometry.cached_surfels(sampler, sample_bounds).is_none(),
+            "stale geometry must not be served"
+        );
+
+        let rebuild_started = Instant::now();
+        geometry.rebuild_surfels(sampler, sample_bounds)
+            .expect("updated surfel cache rebuild failed");
+        rebuild_timings.push(rebuild_started.elapsed().as_secs_f64() * 1000.0);
+        final_count = geometry.cached_surfels(sampler, sample_bounds)
+            .expect("rebuilt cache should be fresh")
+            .surfels.len();
+    }
+
+    let invalidation_stats = summarize_timings(&invalidation_timings);
+    let rebuild_stats = summarize_timings(&rebuild_timings);
+    let cache_allocation_bytes = final_count * size_of::<Surfel>();
+
+    format!(
+        concat!(
+            "{{",
+            "\"fixture\":{},",
+            "\"initial_revision\":0,",
+            "\"final_revision\":{},",
+            "\"initial_surfel_count\":{},",
+            "\"final_surfel_count\":{},",
+            "\"initial_build_ms\":{:.6},",
+            "\"invalidation_ms\":{{\"mean\":{:.6},\"median\":{:.6},\"p95\":{:.6},\"max\":{:.6}}},",
+            "\"rebuild_ms\":{{\"mean\":{:.6},\"median\":{:.6},\"p95\":{:.6},\"max\":{:.6}}},",
+            "\"final_surfel_payload_bytes\":{},",
+            "\"cache_state_fresh_after_rebuild\":{}",
+            "}}"
+        ),
+        json_string(shape),
+        final_revision,
+        initial_count,
+        final_count,
+        initial_build_ms,
+        invalidation_stats.mean_ms,
+        invalidation_stats.median_ms,
+        invalidation_stats.p95_ms,
+        invalidation_stats.max_ms,
+        rebuild_stats.mean_ms,
+        rebuild_stats.median_ms,
+        rebuild_stats.p95_ms,
+        rebuild_stats.max_ms,
+        cache_allocation_bytes,
+        geometry.cache_state(sampler, sample_bounds) == SurfelCacheState::Fresh,
     )
 }
 
@@ -1007,6 +1117,7 @@ fn result_json(
     field_query_comparison: &str,
     gpu_field_query_comparison: &str,
     sampled_sdf_comparison: &str,
+    cache_update_comparison: &str,
     render_comparison: &str,
 ) -> String {
     let mut sorted = timings.to_vec();
@@ -1041,6 +1152,7 @@ fn result_json(
             "  \"field_query_comparison\": {},\n",
             "  \"gpu_field_query_comparison\": {},\n",
             "  \"sampled_sdf_comparison\": {},\n",
+            "  \"cache_update_comparison\": {},\n",
             "  \"render_comparison\": {}\n",
             "}}\n"
         ),
@@ -1074,6 +1186,7 @@ fn result_json(
         field_query_comparison,
         gpu_field_query_comparison,
         sampled_sdf_comparison,
+        cache_update_comparison,
         render_comparison,
     )
 }
@@ -1102,6 +1215,8 @@ fn main() {
     let sampled_sdf_query_count = positive_usize(&args, "--sdf-query-count", 65_536);
     let sampled_sdf_warmups = positive_usize(&args, "--sdf-query-warmup-runs", 2);
     let sampled_sdf_measured = positive_usize(&args, "--sdf-query-measure-runs", 10);
+    let cache_update_enabled = args.iter().any(|value| value == "--cache-update-comparison");
+    let cache_update_measured = positive_usize(&args, "--cache-update-measure-runs", 5);
     let field_query_enabled = args.iter().any(|value| value == "--field-query-comparison");
     let field_query_count = positive_usize(&args, "--field-query-count", 65_536);
     let field_query_warmups = positive_usize(&args, "--field-query-warmup-runs", 2);
@@ -1204,6 +1319,17 @@ fn main() {
     } else {
         "null".to_string()
     };
+    let cache_update_comparison = if cache_update_enabled {
+        run_cache_update_comparison(
+            &shape,
+            &field,
+            sample_bounds,
+            &sampler,
+            cache_update_measured,
+        )
+    } else {
+        "null".to_string()
+    };
     let render_comparison = if render_enabled {
         run_render_comparison(
             &shape,
@@ -1260,6 +1386,7 @@ mod tests {
     };
     use crate::geometry::{
         implicit::Vec3,
+        cache::{ProceduralGeometry, SurfelCacheState},
         sampled_sdf::SampledSdf,
         sampling::{AdaptiveSurfelSampler, SamplerConfig, Surfel},
     };
@@ -1293,6 +1420,16 @@ mod tests {
         assert!(output.contains("\"checksums_match\":true"));
         assert!(output.contains("\"instruction_record_bytes\":64"));
         assert!(output.contains("\"instruction_count\":"));
+    }
+
+    #[test]
+    fn cache_update_benchmark_records_invalidation_and_rebuild() {
+        let field = build_field("sphere");
+        let sampler = AdaptiveSurfelSampler::new(SamplerConfig::for_error(0.25)).unwrap();
+        let output = run_cache_update_comparison("sphere", &field, bounds(1.5), &sampler, 2);
+        assert!(output.contains("\"final_revision\":2"));
+        assert!(output.contains("\"cache_state_fresh_after_rebuild\":true"));
+        assert!(output.contains("\"rebuild_ms\":"));
     }
 
     #[test]
