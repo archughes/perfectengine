@@ -1,80 +1,93 @@
 # Phase 9 — Quality and Performance Optimization
 
-**Status:** Planned  
-**Dependency:** Phase 8 native WGPU renderer; Phase 7 frozen baselines  
-**Suggested branch:** `phase/09-surfel-optimization`
+**Status:** Profile instrumentation, A/B optimization, and repeatable qualification harness implemented; target-machine measurements pending  
+**Dependency:** Phase 8 native WGPU oriented-surfel renderer  
+**Branch:** `phase/09-surfel-optimization`  
+**Base:** `phase/08-wgpu-surfel-renderer`
 
 ## Goal
 
-Improve the native WGPU surfel path only where profiling identifies a bottleneck. Preserve the Phase 7 correctness and image-quality thresholds throughout optimization.
+Optimize the native WGPU surfel path only where same-machine measurements identify a worthwhile cost. Keep the Phase 8 CPU/GPU parity checks intact. The native path remains opt-in; Phase 9 does not change the application default.
 
-## Benchmark matrix
+## Profile-backed candidate change
 
-Run the same fixed scenes and configurations used in Phase 7:
+The Phase 8 command encoder opened one compute pass per surfel batch for each of the transform, depth, ownership, and resolve stages. On the GTX 650 Phase 8 capacity run, 350,000 surfels used six batches.
 
-- Scene classes: low overlap, high overlap, analytic implicit field, and teapot.
-- Sample counts: representative small, medium, and high loads, including the actual application scene and the configured 350,000-surfel ceiling.
-- Resolutions: 640x480, 1280x720, and 1920x1080 where supported.
-- Renderers: legacy WGPU Pixel, CPU oriented-surfel reference, and native WGPU oriented-surfel.
-- Builds: release only for performance comparisons.
+Phase 9 adds a grouped-dispatch mode that records all batches for a given stage in one compute pass. The clear, transform, depth, owner, and resolve stages remain separate and retain their original dispatch and bind-group sequence. The Phase 8 per-batch-pass command stream remains available through an internal benchmark constructor.
 
-Use a fixed warm-up and measurement window (initial default: 30 warm-up frames and 120 measured frames). Repeat runs and report run-to-run variation.
+The 350,000-surfel A/B runs both command streams on one adapter with identical inputs, shaders, framebuffer size, batch partition, warmups, and measured frame count. It asserts byte-identical output and repeats the resize/visible-output checks. This isolates pass-boundary/command-encoding overhead without weakening the depth or ownership algorithms. It is a candidate optimization only; no benefit is claimed until the target run demonstrates it.
 
-## Measurements
+## Instrumentation and measurements
 
-Report separately:
+When the adapter advertises `TIMESTAMP_QUERY`, the profiled native renderer records hardware timestamps around five stages: clear, transform, depth, owner, and shade/resolve. Timestamp profiling is opt-in and is not enabled in the normal application renderer. Unsupported adapters report stage timing as unavailable rather than substituting host timing.
 
-- Geometry/surfel generation and startup time.
-- CPU preparation and per-frame submission time.
-- GPU stage time when timestamp queries are supported.
-- End-to-end frame time and presentation time.
-- p50, p95, mean, and maximum frame time.
-- Surfel throughput, upload bytes, buffer sizes, and estimated resident memory.
+The hidden-window benchmark worker can run three modes with the same deterministic generated Pixel records, camera, light, dimensions, hidden SDL window, texture upload, and canvas presentation calls:
 
-Record adapter, driver, API backend, resolution, commit SHA, and relevant feature/limit information. Do not combine CPU wall time and GPU timestamp time into one ambiguous number.
+- `cpu`: legacy CPU Pixel renderer.
+- `gpu`: legacy WGPU Pixel renderer.
+- `gpu-surfel`: native WGPU oriented-surfel renderer, prepared from the same input positions and colors.
 
-## Optimization order
+For each renderer/run, the worker separates initialization, geometry generation, renderer load/preparation, total render call time, renderer work (total less measured SDL upload/presentation calls), and SDL presentation-call time. It saves per-frame CSV and frame summary JSON. Native off-screen hardware stage timestamps are recorded separately by `geometry-benchmark`; do not combine stage time and host wall time into one metric.
 
-Use profiles to choose work, not intuition. Candidate areas include:
+Memory output is a source-layout estimate, not driver resident-memory telemetry. Adapter identity, backend, driver, limits, enabled features, commit SHA, resolution, workload, and build profile are retained.
 
-1. Surfel transform and frame preparation.
-2. Projected footprint bounds and coverage dispatch.
-3. Depth contention and deterministic resolve.
-4. Buffer upload, staging, and readback/presentation.
-5. Overdraw and high-overlap scenes.
-6. Persistent allocation and resize behavior.
+## Qualification matrix
 
-For each optimization, retain a before/after benchmark result and verify the Phase 7 image metrics. Do not weaken correctness tolerances to make a benchmark pass.
+Run the full Windows PowerShell suite in release mode:
 
-## Performance decision gates
+- Analytic sampler fixtures: sphere, rounded box, capsule, and composite at 640x480, 1280x720, and 1920x1080.
+- CPU/GPU native oriented-surfel parity: the Phase 8 eight view/light combinations per fixture, with GPU timestamps when supported.
+- High-overlap duplicate-sample stress: composite samples repeated 8x at 640x480 and 1280x720.
+- Actual MSH teapot: CPU oriented-surfel reference versus native WGPU, including preparation, device initialization, geometry upload, stage timing, and PNG differences.
+- 350,000-surfel per-batch versus grouped-pass A/B: 30 warmup frames and 120 measured frames by default; exact output equality and resize checks remain mandatory.
+- Same-input hidden-window matrix: CPU Pixel, legacy WGPU Pixel, and native WGPU surfel; 10k, 100k, and 350k samples; synthetic sphere and high-overlap scenes; 640x480 and 1280x720; two complete repeat runs by default.
+- Optional 1920x1080 window matrix for both GPU renderers at 100k and 350k samples.
 
-A performance-improvement claim requires a same-hardware, same-resolution, same-scene, same-sample-count comparison against the legacy WGPU Pixel path.
+The runner executes `cargo test --all-targets`, builds all three required release binaries, writes environment metadata, saves per-frame CSV and JSON, and produces `results/phase9/REPORT.md`. Raw captures are local-only under `results/phase9`.
 
-The promotion target is:
+## Predeclared performance gate
 
-- At least 10% lower p95 end-to-end frame time on the predeclared high-load workload, at equivalent or better Phase 7 image-quality results.
-- No more than 5% p95 regression on the other predeclared representative workloads.
-- No memory or adapter-limit regression that breaks the target GTX 650 configuration.
+A performance improvement is only established by the same-hardware hidden-window comparison with equivalent input generation, camera, light, resolution, scene, sample count, warmup, and measurement windows.
 
-If the target hardware cannot satisfy those gates, report the result honestly. A path may still be retained as a capability/quality option, but it must not be described as a performance improvement or promoted on performance grounds.
+- Primary gate: at least 10% lower native-WGPU p95 total render-call time than legacy WGPU Pixel on `high-overlap`, 350,000 samples, 1280x720, across at least two paired runs.
+- Regression gate: no other core paired configuration may show more than 5% worse native-WGPU p95 total render-call time than legacy WGPU Pixel.
+- Core matrix completeness: two paired runs for every combination of two scenes, three sample counts, and two resolutions (12 configurations).
+- Correctness gate: Phase 8 native GPU vs CPU oriented-surfel parity must continue to complete across the four analytic fixtures and all eight views per fixture; compare mask/contour/byte/shading metrics, do not loosen existing tolerances.
+- Device gate: no regression that prevents the 350k multi-batch path or its empty-scene, determinism, and resize checks on the GTX 650.
 
-## Acceptance criteria
+The summary calls a missing or incomplete matrix **inconclusive**. A failed high-load target or a >5% regression is **not met**. A pass does not authorize changing the default renderer; Phase 10 owns that decision.
 
-- [ ] Every optimization has a profile-backed reason and before/after results.
-- [ ] All Phase 7 correctness and quality thresholds continue to pass.
-- [ ] The full benchmark matrix is repeatable.
-- [ ] p95 improvement and regression gates are evaluated on the target hardware.
-- [ ] Startup, CPU submission, GPU execution, and presentation costs are reported separately.
-- [ ] Memory and device-limit behavior remain within budget.
-- [ ] The conclusion distinguishes faster, visually better, capability-only, and inconclusive outcomes.
+## Interpretation limits
+
+- The benchmark's presentation metric measures SDL texture update, clear, copy, and present calls; it does not separately measure compositor/vsync latency.
+- Native timestamp stages are hardware query durations when supported. Native frame wall time includes command submission, blocking readback, and output copy.
+- The hidden-window matrix compares the full renderer call and reports presentation separately. It is not a pure device-execution comparison.
+- The approximate memory figure is calculated from declared source buffer layouts; it is not a driver memory counter.
+- Phase 8's target report was one run and its PNG collection was not independently reviewed. Do not describe its thresholds as statistically frozen; retain full metrics and image artifacts for review.
+
+## Acceptance status
+
+- [x] Add opt-in hardware timestamp instrumentation for native WGPU stages.
+- [x] Preserve the Phase 8 per-batch dispatch path as a controlled A/B baseline.
+- [x] Implement grouped per-stage dispatches without changing shaders, buffers, or output semantics.
+- [x] Add 350k A/B with exact output equality, repeat frames, and resize checks.
+- [x] Add actual MSH teapot native WGPU profile and CPU-surfel parity capture.
+- [x] Extend the same-input hidden-window worker to CPU Pixel, legacy WGPU Pixel, and native WGPU surfel modes.
+- [x] Record initialization, geometry generation, renderer load, frame wall, renderer work, presentation, stage timings, adapter metadata, and approximate buffer footprint separately.
+- [x] Add repeatable release-mode runner and report summarizer with predeclared gates.
+- [ ] Target Windows `cargo test --all-targets` and release builds pass.
+- [ ] GTX 650/Vulkan analytic fixture, teapot, 350k A/B, and complete repeated matrix run successfully.
+- [ ] Review all output images and confirm quality remains acceptable without changing Phase 8 tolerances.
+- [ ] Evaluate high-load p95 and regression gates on the same target hardware.
 
 ## Out of scope
 
-- New rendering features not required by the qualification suite.
-- Changing the renderer default.
-- Removing either reference implementation.
-- Rapier, collider work, or procedural systems.
+- Changing the default renderer or selecting the Phase 10 application architecture.
+- Removing either CPU or legacy WGPU Pixel reference path.
+- Relaxing Phase 7/8 image-quality thresholds to improve speed.
+- New renderer features unrelated to measured bottlenecks.
+- Rapier/collider work or procedural systems.
 
 ## Exit deliverable
 
-A benchmark report with raw results, reproducible commands, profile-backed changes, and a recommendation for Phase 10. The recommendation may be "do not promote."
+A repeatable target-hardware report with raw captures, before/after grouped-pass A/B results, stage profiles, same-input legacy-vs-native p95 comparisons, quality metrics, and a Phase 10 recommendation. The correct recommendation may be to retain native surfels as opt-in only.
