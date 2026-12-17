@@ -1,6 +1,6 @@
 # Phase 9 — Quality and Performance Optimization
 
-**Status:** Profile instrumentation, A/B optimization, and repeatable qualification harness implemented; target-machine measurements pending  
+**Status:** Target Windows numerical qualification and predeclared performance gate passed on NVIDIA GeForce GTX 650 (Vulkan); manual PNG visual review remains pending  
 **Dependency:** Phase 8 native WGPU oriented-surfel renderer  
 **Branch:** `phase/09-surfel-optimization`  
 **Base:** `phase/08-wgpu-surfel-renderer`
@@ -29,7 +29,7 @@ The hidden-window benchmark worker can run three modes with the same determinist
 
 For each renderer/run, the worker separates initialization, geometry generation, renderer load/preparation, total render call time, renderer work (total less measured SDL upload/presentation calls), and SDL presentation-call time. It saves per-frame CSV and frame summary JSON. Native off-screen hardware stage timestamps are recorded separately by `geometry-benchmark`; do not combine stage time and host wall time into one metric.
 
-Memory output is a source-layout estimate, not driver resident-memory telemetry. The worker also estimates static native geometry upload at load and per-frame input upload: the legacy Pixel path performs three full Pixel-batch writes per frame, while native surfels keep geometry resident and update the 24-f32 frame uniform. These byte counts are derived from the current source command stream. Adapter identity, backend, driver, limits, enabled features, commit SHA, resolution, workload, and build profile are retained.
+Memory output is a source-layout estimate, not driver resident-memory telemetry. The worker also estimates static native geometry upload at load and per-frame input upload: the legacy Pixel path performs three full Pixel-batch writes per frame, while native surfels keep geometry resident and update the 23-f32 frame uniform. These byte counts are derived from the current source command stream. Adapter identity, backend, driver, limits, enabled features, commit SHA, resolution, workload, and build profile are retained.
 
 ## Qualification matrix
 
@@ -65,6 +65,17 @@ The summary calls a missing or incomplete matrix **inconclusive** and returns a 
 - The approximate memory figure is calculated from declared source buffer layouts; it is not a driver memory counter.
 - Phase 8's target report was one run and its PNG collection was not independently reviewed. Do not describe its thresholds as statistically frozen; retain full metrics and image artifacts for review.
 
+## Target-machine qualification result (2026-12-17)
+
+The full Windows release runner completed on the user's NVIDIA GeForce GTX 650 using Vulkan (NVIDIA driver 475.14), with hardware timestamp queries available. The user confirmed that `scripts/summarize_phase9.py` returned **Phase 9 qualification gate: PASS**.
+
+- The all-target test/build stage completed and all analytic fixture, teapot, capacity, and window-matrix captures were produced.
+- The two hidden-window matrix repetitions each produced 36 records with zero worker errors. The optional 1920x1080 probes each produced eight records with zero worker errors.
+- The predeclared matrix gate passed: the 350,000-sample high-overlap workload at 1280x720 met the at-least-10% p95 improvement requirement, and no other core configuration exceeded the 5% regression limit. Exact per-run values are in the local `results/phase9/REPORT.md`.
+- The 325,133-surfel MSH teapot comparison measured 25.418 ms mean / 26.336 ms p95 native GPU wall time including readback, versus 86.216 ms mean / 100.601 ms p95 CPU reference time. Mask IoU was 0.99998354, CPU recall 0.99998354, GPU precision 1.00000000, and mean absolute byte error 0.00036615.
+- The 350,000-surfel six-batch A/B produced identical output, passed empty-scene and resize checks, and measured 3.6697% p95 wall-time improvement for grouped passes over per-batch passes. This is a separate, modest command-encoding improvement; it is not the primary native-versus-legacy performance gate.
+- Raw PNGs, CSVs, and JSON captures remain local under `results/phase9`; they were not committed. Numerical qualification passed, but the explicit manual visual review of the generated PNGs is still outstanding. No Phase 8 tolerance was changed.
+
 ## Acceptance status
 
 - [x] Add opt-in hardware timestamp instrumentation for native WGPU stages.
@@ -75,10 +86,10 @@ The summary calls a missing or incomplete matrix **inconclusive** and returns a 
 - [x] Extend the same-input hidden-window worker to CPU Pixel, legacy WGPU Pixel, and native WGPU surfel modes.
 - [x] Record initialization, geometry generation, renderer load, frame wall, renderer work, presentation, stage timings, adapter metadata, and approximate buffer footprint separately.
 - [x] Add repeatable release-mode runner and report summarizer with predeclared gates; failed/incomplete quality or performance evidence returns a non-zero exit code.
-- [ ] Target Windows `cargo test --all-targets` and release builds pass.
-- [ ] GTX 650/Vulkan analytic fixture, teapot, 350k A/B, and complete repeated matrix run successfully.
+- [x] Target Windows `cargo test --all-targets` and release builds pass.
+- [x] GTX 650/Vulkan analytic fixture, teapot, 350k A/B, and complete repeated matrix run successfully.
 - [ ] Review all output images and confirm quality remains acceptable without changing Phase 8 tolerances.
-- [ ] Evaluate high-load p95 and regression gates on the same target hardware.
+- [x] Evaluate high-load p95 and regression gates on the same target hardware.
 
 ## Out of scope
 
