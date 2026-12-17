@@ -188,4 +188,4 @@ Run the full Windows suite:
 .\scripts\qualify-phase9.ps1
 ```
 
-Defaults are 30 warmup frames, 120 measured frames, and two matrix repetitions. It records the 350,000-sample high-overlap 1280x720 p95 gate and checks other representative configurations for regressions. Use `-Skip1080p` to omit the optional 1920x1080 analytic and hidden-window probes; `-SkipWindowMatrix` produces partial profiles and cannot pass the Phase 9 performance gate. Results remain local under `results/phase9`; see `PHASE_9_PLAN.md` and `BENCHMARKING.md`. No default-renderer change is made in Phase 9.
+Defaults are 30 warmup frames, 120 measured frames, and two matrix repetitions. It records the 350,000-sample high-overlap 1280x720 p95 gate and checks other representative configurations for regressions, and estimates static/per-frame input upload volume for both GPU paths. Use `-Skip1080p` to omit the optional 1920x1080 analytic and hidden-window probes; `-SkipWindowMatrix` produces partial profiles and cannot pass the Phase 9 performance gate. Results remain local under `results/phase9`; see `PHASE_9_PLAN.md` and `BENCHMARKING.md`. No default-renderer change is made in Phase 9.
