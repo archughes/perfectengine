@@ -1,6 +1,6 @@
 use std::collections::BTreeSet;
 
-use super::implicit::{FieldError, FieldProgram, Vec3};
+use super::implicit::{FieldError, FieldProgram, FieldSample, Vec3};
 
 const EDGE_INDICES: [(usize, usize); 12] = [
     (0, 1), (2, 3), (4, 5), (6, 7),
@@ -23,7 +23,9 @@ impl Aabb {
             return Err(SamplingError::InvalidBounds);
         }
         let extent = max - min;
-        if !extent.x.is_finite() || !extent.y.is_finite() || !extent.z.is_finite() {
+        if !extent.x.is_finite() || !extent.y.is_finite() || !extent.z.is_finite()
+            || !extent.length().is_finite()
+        {
             return Err(SamplingError::InvalidBounds);
         }
         Ok(Self { min, max })
@@ -167,6 +169,7 @@ pub enum SamplingError {
     InvalidMaxSurfels,
     InvalidMaxCells,
     InvalidNormalEpsilon,
+    InvalidFieldSample,
     MaxDepthExceeded {
         depth: u8,
         cell_diagonal: f32,
@@ -246,6 +249,17 @@ struct SamplingState<'a> {
 }
 
 impl SamplingState<'_> {
+    fn sample_field(&self, position: Vec3) -> Result<FieldSample, SamplingError> {
+        let sample = self.field.sample(position)?;
+        if !sample.value.is_finite()
+            || !sample.lipschitz_bound.is_finite()
+            || sample.lipschitz_bound <= 0.0
+        {
+            return Err(SamplingError::InvalidFieldSample);
+        }
+        Ok(sample)
+    }
+
     fn visit(&mut self, cell: Aabb, depth: u8) -> Result<(), SamplingError> {
         self.visited_cells += 1;
         if self.visited_cells > self.config.max_cells {
@@ -255,7 +269,7 @@ impl SamplingState<'_> {
         }
 
         let center = cell.center();
-        let center_sample = self.field.sample(center)?;
+        let center_sample = self.sample_field(center)?;
         let conservative_radius = 0.5 * cell.diagonal() * center_sample.lipschitz_bound;
 
         // The Lipschitz bound proves that the zero set cannot cross this cell.
@@ -273,7 +287,8 @@ impl SamplingState<'_> {
                     target_error: self.config.target_error,
                 });
             }
-            for child in cell.children().iter().copied() {
+            let children = cell.children();
+            for child in children {
                 self.visit(child, depth + 1)?;
             }
             return Ok(());
@@ -288,7 +303,7 @@ impl SamplingState<'_> {
         let corners = cell.corners();
         let mut values = [0.0_f32; 8];
         for (index, corner) in corners.iter().enumerate() {
-            values[index] = self.field.sample(*corner)?.value;
+            values[index] = self.sample_field(*corner)?.value;
         }
 
         let mut intersections = Vec::with_capacity(4);
@@ -332,7 +347,7 @@ impl SamplingState<'_> {
         // Fixed iteration count and edge order keep output deterministic.
         for _ in 0..20 {
             let middle = (low + high) * 0.5;
-            let value = self.field.sample(middle)?.value;
+            let value = self.sample_field(middle)?.value;
             if (value < 0.0) == low_inside {
                 low = middle;
             } else {
@@ -365,7 +380,7 @@ impl SamplingState<'_> {
         let mut position = seed;
 
         for _ in 0..12 {
-            let sample = self.field.sample(position)?;
+            let sample = self.sample_field(position)?;
             if sample.value.abs() <= residual_tolerance {
                 return Ok(Some(position));
             }
@@ -377,7 +392,7 @@ impl SamplingState<'_> {
             position = cell.clamp(position - normal * sample.value);
         }
 
-        let residual = self.field.sample(position)?.value.abs();
+        let residual = self.sample_field(position)?.value.abs();
         if residual <= residual_tolerance {
             Ok(Some(position))
         } else {
@@ -386,7 +401,7 @@ impl SamplingState<'_> {
     }
 
     fn emit_surfel(&mut self, position: Vec3, radius: f32) -> Result<(), SamplingError> {
-        let sample = self.field.sample(position)?;
+        let sample = self.sample_field(position)?;
         let Some(normal) = self.field.normal(position, self.config.normal_epsilon)? else {
             return Ok(());
         };
