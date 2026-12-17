@@ -1,6 +1,6 @@
 # Phase 7 — Renderer Qualification and Evidence
 
-**Status:** Harness implemented; target-hardware capture and threshold review pending  
+**Status:** First target-Windows run completed successfully; repeatability review and threshold freeze pending  
 **Dependency:** Phase 6 integration checkpoint  
 **Branch:** phase/07-renderer-qualification
 
@@ -66,6 +66,27 @@ Use -SkipGpuMatrix only for a CPU-only qualification iteration. It leaves the WG
 
 All raw outputs are written under results/phase7 and remain ignored by Git. The quality JSON includes commit_sha; the performance environment file includes commit, branch, platform, architecture, and run configuration.
 
+## First target-Windows run — commit `10e1fa41ead4c6bb21b7a7129fdcd3ee28d228b7`
+
+The user-reported full runner completed on this commit: all test/build steps passed, all four analytic fixtures and the actual teapot asset parity run produced results, and the CPU/WGPU matrix wrote 24 records with zero configuration errors. The consolidated local report was generated under `results/phase7/REPORT.md`; raw results and images remain local and are not part of this repository.
+
+| Fixture | Surfels | Generation mean (ms) | Coverage p95 | Coverage max | Fraction within 0.15 |
+|---|---:|---:|---:|---:|---:|
+| Sphere | 5,958 | 71.68 | 0.03149 | 0.04168 | 100% |
+| Rounded box | 6,690 | 127.21 | 0.02853 | 0.03720 | 100% |
+| Capsule | 2,058 | 38.52 | 0.03144 | 0.04200 | 100% |
+| Composite | 5,919 | 464.53 | 0.03006 | 0.04358 | 100% |
+
+The first-run CPU oriented-surfel path was faster than the same-geometry legacy CPU Pixel path in every reported view, with mean-frame ratios from 6.40x to 26.50x. The actual teapot compatibility capture reported mask IoU 0.986826, mean byte error 0.562, symmetric contour p95 1 pixel, and a 1.41x mean CPU frame-time ratio. These are observations from one run, not frozen acceptance thresholds or claims about WGPU surfels.
+
+Items requiring review rather than automatic acceptance:
+- Rounded-box aligned/rotated views include low IoU cases around 0.961 and contour p95 values up to 44.38 pixels; inspect the associated captures and decide whether this is acceptable footprint behavior or a sampling/raster issue.
+- Capsule front views have reference recall around 0.981 (about 1.9% false-hole fraction).
+- Composite normal error has a low p95 (0.0198 degrees) but a 31.26-degree maximum. The maximum needs inspection at the material boundary before choosing a normal-error tolerance.
+- Flat-field primitive queries were slower than tree queries in this run (speedup ratios 0.65–0.68); composite flat queries were only about 1.02–1.16x faster. Do not make a blanket flat-query performance claim.
+- Per-record surfel storage is 32 bytes versus 36 bytes for legacy pixels, but measured allocation capacities were larger for the surfel vectors in all four fixtures. Do not claim lower total allocation from record size alone.
+- The teapot numerical metrics are strong, but its PNGs have not yet been visually reviewed in this repository workflow. The full local report/environment metadata and a repeat run are still needed to assess adapter identity and baseline noise.
+
 ## Acceptance status
 
 ### Implemented in source
@@ -83,10 +104,10 @@ All raw outputs are written under results/phase7 and remain ignored by Git. The 
 
 ### Requires target-machine execution/review
 
-- [ ] cargo test --all-targets and release builds pass on Windows.
-- [ ] All four quality fixture runs complete and produce non-empty captures/results.
-- [ ] Legacy CPU and WGPU performance matrix completes on the GTX 650 target; adapter limitations/errors are documented.
-- [ ] Review the deterministic teapot parity capture and freeze a numerical tolerance for mask overlap, contour distance, and pixel error.
+- [x] cargo test --all-targets and release builds pass on Windows (first target run).
+- [x] All four quality fixture runs complete and produce non-empty captures/results (first target run).
+- [x] Legacy CPU/WGPU matrix completes with 24 records and zero configuration errors (first target run); inspect the report's adapter metadata before freezing the target-device baseline.
+- [ ] Visually review the deterministic teapot parity capture and freeze numerical tolerances for mask overlap, contour distance, and pixel error.
 - [ ] Run-to-run variance and baseline noise are reviewed.
 - [ ] Numerical, image-quality, and performance thresholds are frozen before Phase 8.
 - [ ] A concise report identifies demonstrated wins, regressions, and unproven claims.
