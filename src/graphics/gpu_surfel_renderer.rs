@@ -816,7 +816,7 @@ fn clear_dispatch_fits_limits(width: u32, height: u32, max_workgroups: u32) -> b
 
 #[cfg(test)]
 fn ordered_depth_key(value: f32) -> u32 {
-    let bits = value.to_bits();
+    let bits = if value == 0.0 { 0 } else { value.to_bits() };
     if (bits & 0x8000_0000) != 0 {
         !bits
     } else {
