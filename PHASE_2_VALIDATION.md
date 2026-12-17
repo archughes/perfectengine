@@ -1,5 +1,21 @@
 # Phase 2 local validation
 
+> **Completion update — 2026-12-17**
+>
+> The Phase 1 benchmark harness and Phase 2 GPU execution foundation were integrated into `main` in squash commit
+> [`aef541e`](https://github.com/archughes/perfectengine/commit/aef541ed544afaaa2424245c2670dff584c3fd1a).
+> The earlier P2 handback reporting compile failures was against obsolete commit
+> `6d2b8dda2a5ba2a58247ea4ab4ef9fb868103ee8`; subsequent fixes superseded that state.
+>
+> **Latest local validation reported on the integration branch:**
+> - `cargo test --bin perfectengine`: 10 passed.
+> - `cargo test --bin perfectengine-benchmark`: 20 passed.
+> - `cargo run --release --bin perfectengine`: started on NVIDIA GeForce GTX 650 / Vulkan.
+> - `cargo run --release --bin perfectengine -- gpu-info`: reported NVIDIA GTX 650, driver 475.14, Vulkan, and adapter limits.
+> - The immediately preceding benchmark-target test output contained four dead-code warnings for app-only event/resize/texture-creator paths. The merge adds narrow, documented `allow(dead_code)` attributes to those paths; a post-annotation local rerun is still the direct confirmation that the warning output is clean.
+>
+> The CPU/GPU image comparison remains diagnostic only. Full visual and semantic equivalence is **not** claimed. The integration also includes the WESL build pipeline and the lock-free two-stage projection path. The exact commands below remain useful for reproducing the original validation procedure.
+
 Run from a clean checkout of `phase/02-gpu-correctness`.
 
 ## 1. Compile and CPU-side regression tests
