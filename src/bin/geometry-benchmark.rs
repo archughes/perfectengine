@@ -107,6 +107,7 @@ fn result_json(
     surfel_bytes: usize,
     legacy_pixel_count: usize,
     legacy_pixel_bytes: usize,
+    legacy_pixel_checksum: f64,
 ) -> String {
     let mut sorted = timings.to_vec();
     sorted.sort_by(|a, b| a.partial_cmp(b).unwrap());
@@ -127,6 +128,7 @@ fn result_json(
             "  \"legacy_pixel_count\": {},\n",
             "  \"legacy_pixel_record_bytes\": {},\n",
             "  \"legacy_pixel_allocation_bytes\": {},\n",
+            "  \"legacy_pixel_checksum\": {:.8},\n",
             "  \"visited_cells\": {},\n",
             "  \"rejected_cells\": {},\n",
             "  \"leaf_cells\": {},\n",
@@ -148,6 +150,7 @@ fn result_json(
         legacy_pixel_count,
         size_of::<crate::types::pixel::Pixel>(),
         legacy_pixel_bytes,
+        legacy_pixel_checksum,
         result.visited_cells,
         result.rejected_cells,
         result.leaf_cells,
@@ -189,6 +192,13 @@ fn main() {
     let legacy_pixels = result.to_pixels(1, |_| [0.8, 0.8, 0.8, 1.0]);
     let legacy_pixel_allocation_bytes = legacy_pixels.capacity()
         * size_of::<crate::types::pixel::Pixel>();
+    let legacy_pixel_checksum = legacy_pixels.iter().fold(0.0_f64, |sum, pixel| {
+        sum + f64::from(pixel.id)
+            + f64::from(pixel.x) + f64::from(pixel.y) + f64::from(pixel.z)
+            + f64::from(pixel.r) + f64::from(pixel.g)
+            + f64::from(pixel.b) + f64::from(pixel.a)
+            + f64::from(pixel.size_factor)
+    });
     let json = result_json(
         &shape,
         target_error,
@@ -199,6 +209,7 @@ fn main() {
         allocation_bytes,
         legacy_pixels.len(),
         legacy_pixel_allocation_bytes,
+        legacy_pixel_checksum,
     );
 
     if !output.is_empty() {
