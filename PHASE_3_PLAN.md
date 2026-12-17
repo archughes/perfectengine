@@ -1,0 +1,173 @@
+# Phase 3 — Function-generated surfel/implicit-field architecture
+
+**Status:** Active. Initial source reconnaissance and architecture evaluation.  
+**Base:** `main` at `aef541ed544afaaa2424245c2670dff584c3fd1a`.  
+**Working branch:** `phase/03-surfel-sdf-architecture`.
+
+## 1. Objective
+
+Investigate and prototype a composite representation in which a procedural implicit field defines an object's geometry and an adaptive set of oriented surfels provides an efficient renderable surface cache.
+
+The intended idea is not simply to replace one dense SDF volume with a point cloud. The field should be function-generated and queryable; the surfels should be derived, updateable surface elements that retain local orientation and footprint. The design must be compared against the current point-splat path and against a conventional sampled SDF before committing to a long-term representation.
+
+Keep the existing `Pixel` renderer operational as a reference/control path throughout this phase. Do not merge away the old representation until the hybrid demonstrates correctness and a measurable advantage.
+
+## 2. Current engine findings
+
+There is **no SDF implementation in the current repository**. This phase is a new representation architecture, not a transfer from an existing SDF.
+
+The current model is a flat collection of `Pixel` records:
+
+```rust
+#[repr(C)]
+struct Pixel {
+    id: u32,
+    x: f32, y: f32, z: f32,
+    r: f32, g: f32, b: f32, a: f32,
+    size_factor: f32,
+}
+```
+
+The record is 36 bytes. It carries position, color/alpha, an object identifier, and a scalar splat-size factor. It has no normal, tangent frame, material index, topology, connectivity, or signed-distance information. The renderers project each sample and expand it to a screen-aligned square footprint based on `size_factor`; the CPU and WESL GPU paths resolve depth independently.
+
+Other relevant observations:
+
+- `types/object.rs` is an unused placeholder containing a transform and `Vec<Pixel>`; there is no working scene/object ownership layer yet.
+- `test_helper.rs` generates a regular-lattice cube shell. It is a synthetic point-sample generator, not a surface reconstruction system.
+- `model_helper` reads Gmsh node blocks and creates `Pixel` records. It does not use element connectivity to recover triangles/faces or derive normals. Texture values are assigned through a projected image lookup rather than preserved mesh UVs.
+- The CPU renderer is a useful deterministic reference for its current square-splat/depth behavior, but it is not a geometric oracle for normals, continuous surfaces, or SDF distance.
+- The GPU renderer now uses the WESL shader build pipeline and separate depth-gather / projection-resolve stages. GPU image output is still not qualified as semantically equivalent to the CPU path.
+
+These findings mean the first prototype should be independent of the legacy Gmsh-to-`Pixel` loader. Establish known analytic geometry first, then investigate mesh ingestion as a later adapter.
+
+## 3. Representation alternatives
+
+| Candidate | Strengths | Limitations | Phase 3 role |
+|---|---|---|---|
+| Current `Pixel` splats | Simple, compact, already renders; baseline exists | No surface orientation or continuous inside/outside query; square screen-space footprints | Preserve as control |
+| Oriented surfel set | Natural surface rendering; position, normal, radius, and appearance are explicit; no mesh connectivity required | Surface-only; gaps/overlap and curvature need managed sampling; no intrinsic interior or collision volume | Rendering cache / comparison |
+| Dense sampled SDF | Continuous distance queries on a grid; straightforward local sampling | Memory scales with volume resolution; sampling and updates can be expensive; resolution-dependent detail | Baseline comparison, not assumed destination |
+| Procedural implicit field | Compact parameters/program; deterministic regeneration; direct queries without storing a dense volume | Evaluation cost; general function may not be a true Euclidean SDF; GPU execution needs a stable program format | Candidate geometry source |
+| Field + adaptive surfels | Field retains continuous geometry/query semantics while surfels provide renderable oriented samples; local cache can be regenerated | More complex invalidation, sampling, and synchronization; needs explicit field error bounds | Preferred hypothesis to test |
+
+### Recommended working hypothesis
+
+Treat the procedural field as the geometric source of truth and the surfel set as a derived cache:
+
+- **Field:** evaluates a local-space implicit value, material, and a conservative distance/step bound.
+- **Surfel:** stores surface position, unit normal, footprint radius, and material/appearance reference.
+- **Object instance:** stores the field/program, local bounds, object transform, material table, surfel cache, and generation/version metadata.
+- **Renderer adapter:** converts surfels to the existing `Pixel` format for the first visual comparison. This keeps the first prototype out of the WESL renderer and avoids changing the current GPU record layout prematurely.
+
+The field value must not automatically be called an exact SDF. Primitive distance functions can be exact; min/max CSG and smooth-composition operators generally preserve a useful implicit surface but can produce non-Euclidean interior distances or approximate distance values. The API and tests must distinguish exact signed distance, approximate distance estimate, and arbitrary implicit value.
+
+## 4. Candidate field contract
+
+Start with a CPU reference evaluator. Keep this contract conceptual until the first tests clarify the required guarantees:
+
+```rust
+struct FieldSample {
+    value: f32,
+    material_id: u32,
+    lipschitz_bound: f32,
+}
+
+trait ImplicitField {
+    fn sample(&self, local_position: Vec3) -> FieldSample;
+}
+```
+
+The value is zero on the surface, negative inside, and positive outside for closed solids. `lipschitz_bound` is an upper bound for safe conservative stepping, not a claim that the value is exact distance. Gradients can initially be analytic for primitives and central-difference for the generic reference path.
+
+A GPU implementation should not depend on arbitrary Rust closures or virtual dispatch. Evaluate whether a compact, flattened instruction stream / field-node buffer can represent the CPU expression graph without excessive branching or stack use. Keep the first version CPU-only until its semantics and test fixtures are stable.
+
+## 5. Surfel generation strategy to evaluate
+
+Compare analytic sampling for known primitives with a general adaptive sampler for arbitrary fields.
+
+The general sampler candidate is a bounded octree/adaptive-cell process:
+
+1. Begin with an object-local AABB.
+2. Use the field value and a conservative Lipschitz bound to reject cells that cannot contain the zero set.
+3. Subdivide cells whose bounds may intersect the surface until the target positional/footprint error is reached.
+4. Refine a surface point within each retained cell (for example, bracketed root refinement).
+5. Compute the normal from the field gradient and create a surfel with a radius tied to the local cell footprint.
+6. Deduplicate neighboring samples and test coverage at cell boundaries and high-curvature regions.
+
+The sampler must expose its maximum surface approximation error and not merely return an arbitrary sample count. Adaptive density should respond to curvature and requested geometric error, not just a fixed global point count.
+
+## 6. Required first fixtures
+
+Implement the evaluator and tests before changing either renderer. Start with:
+
+- Sphere: exact signed distance and analytic normal.
+- Axis-aligned box: exact primitive distance, face and corner normal behavior.
+- Capsule or torus: a curved/non-spherical test that catches incorrect gradient and bound assumptions.
+- Union, intersection, and subtraction of two primitives: zero-set correctness and explicit checks for where the composed value is approximate rather than exact.
+- Transform: translation, rotation, and uniform scale; non-uniform scale must either be handled correctly or rejected/documented.
+- Determinism: identical field program, seed, bounds, and error target yield identical surfel output.
+- Sampler coverage: no missed sign-changing surface cells, bounded point-to-surface error, no pathological duplicate clusters, and correct normal orientation.
+
+Use analytic answers where available. Do not invent a single global SDF tolerance for all operations; report separate geometric error and distance-value error.
+
+## 7. Benchmark and comparison requirements
+
+Use the Phase 1 CPU timings as the historical starting reference (800×600, 5 warmup and 30 measured frames):
+
+| Samples | Mean ms | Median ms | p95 ms | Max ms |
+|---:|---:|---:|---:|---:|
+| 10,000 | 288.02 | 286.73 | 326.51 | 363.43 |
+| 100,000 | 383.53 | 369.79 | 431.91 | 640.43 |
+| 1,000,000 | 927.43 | 938.50 | 993.42 | 1,016.57 |
+
+These are historical measurements from the original CPU renderer on the user's older Intel i7-920 Windows system, not current hybrid results and not GPU timings.
+
+For each prototype, record:
+
+- field-program build time and per-query evaluation cost;
+- surfel generation time, output count, and maximum measured surface error;
+- resident and transient memory, including field program, surfels, and any acceleration structure;
+- render mean, median, p95, and maximum at comparable resolutions and sample/quality targets;
+- update cost after changing a local primitive or parameter;
+- deterministic output hashes or equivalent reproducibility checks.
+
+Benchmark equal visual/geometric error budgets where possible. A lower render time at materially lower surface quality is not a win.
+
+## 8. Rapier boundary for the next phase
+
+Do not couple Rapier into this phase. Define the representation so collision can be built independently later.
+
+The future collider source should prefer direct primitive-to-Rapier shapes when available. For arbitrary non-convex static geometry, a generated triangle mesh or heightfield may be appropriate. For dynamic non-convex rigid bodies, evaluate convex decomposition/compound shapes rather than assuming a triangle mesh is suitable. Do not use the rendering surfel cloud itself as a physics collider without a separate collision-quality argument.
+
+Rapier's current collider guide describes primitive, convex, triangle-mesh, heightfield, and voxel collider families, and cautions against triangle meshes on dynamic rigid bodies in favor of convex decomposition where appropriate: https://rapier.rs/docs/user_guides/rust/colliders/
+
+## 9. Phase 3 work sequence
+
+1. **Representation audit and contract** — completed at source-reconnaissance level; refine the field/surfel contracts from test requirements.
+2. **CPU field evaluator** — primitive functions, transforms, CSG composition, material propagation, and explicit distance-bound semantics.
+3. **Adaptive surfel generator** — analytic primitive samplers plus a generic adaptive sampler, with coverage/error tests.
+4. **Legacy rendering adapter** — convert generated surfels into legacy `Pixel` splats; compare output without altering the WESL pipeline.
+5. **Comparative benchmarks** — quality-normalized cost, memory, generation, update, and rendering metrics.
+6. **GPU representation decision** — only after CPU semantics are stable, compare packed surfel/field layouts and implement a small WESL prototype.
+7. **Migration decision** — retain both paths unless the hybrid meets its explicit exit criteria.
+
+## 10. Exit criteria
+
+Phase 3 is ready to close only when:
+
+- the field contract differentiates exact SDFs from approximate/implicit values;
+- primitive, transform, CSG, gradient, and conservative-bound tests pass;
+- generated surfels have deterministic output and a measured maximum surface error;
+- coverage and normal orientation pass sphere, box, capsule/torus, and CSG fixtures;
+- memory and performance are compared fairly against the legacy Pixel path and a sampled-SDF baseline;
+- an update/invalidation strategy is demonstrated;
+- the legacy renderer remains available as a control;
+- the team makes an evidence-based decision about whether this hybrid merits migration.
+
+No Rapier dependency, collider integration, procedural world systems, or destructive replacement of the current renderer is included in this phase.
+
+## 11. Research references
+
+- Pfister et al., **Surfels: Surface Elements as Rendering Primitives**, SIGGRAPH 2000. Defines surfels as surface primitives without explicit connectivity and discusses per-surfel depth, color, and normals: https://www.merl.com/publications/TR2000-10
+- Carrera et al., **Dual Contouring of Signed Distance Data**, SIGGRAPH 2026. Relevant to later extraction of explicit meshes from sampled distance data, especially sharp features: https://gatc.cs.columbia.edu/projects/dual-contouring-of-signed-distance-data.html
+- Rapier, **Colliders**. Reference for the separate future physics representation and collider-shape constraints: https://rapier.rs/docs/user_guides/rust/colliders/
