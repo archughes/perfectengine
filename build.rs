@@ -11,6 +11,10 @@ fn main() {
             "src/graphics/projection_resolve_shader.wesl",
             "projection_resolve_shader",
         ),
+        (
+            "src/graphics/field_query_shader.wesl",
+            "field_query_shader",
+        ),
     ] {
         let compile_result = compiler
             .compile(shader_path)

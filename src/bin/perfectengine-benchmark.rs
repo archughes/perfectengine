@@ -18,7 +18,7 @@ fn json_string(value: &str) -> String {
     format!("\"{}\"", escaped)
 }
 
-fn diagnostics_json(diagnostics: Option<types::renderer::RendererDiagnostics>) -> String {
+fn diagnostics_json(diagnostics: Option<RendererDiagnostics>) -> String {
     let Some(d) = diagnostics else {
         return "null".to_string();
     };
