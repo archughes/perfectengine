@@ -22,6 +22,10 @@ def num(value):
     return value if isinstance(value, (int, float)) and math.isfinite(value) else None
 
 
+# Keep the explicit name used by the final qualification gates.
+number = num
+
+
 def fmt(value, digits=3):
     value = num(value)
     return "n/a" if value is None else f"{value:.{digits}f}"
