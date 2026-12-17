@@ -252,6 +252,10 @@ impl GpuSurfelFrameRenderer {
                 && limits.max_compute_invocations_per_workgroup >= WORKGROUP_SIZE as u32,
             "Adapter does not support the native surfel renderer's 64-thread workgroup",
         );
+        assert!(
+            limits.max_storage_buffers_per_shader_stage >= 3,
+            "Adapter does not support the native surfel pipeline's three storage bindings",
+        );
 
         let batch_capacity = max_surfel_batch_size(
             limits.max_compute_workgroups_per_dimension,
@@ -977,5 +981,6 @@ mod tests {
         assert!(resolve.contains("atomicLoad(&owner_buffer[index]) == global_index"));
         assert!(resolve.contains("dot(normal, to_light)"));
         assert!(clear.contains("0xffffffffu"));
+        assert!(resolve.contains("var<storage, read_write> owner_buffer"));
     }
 }
