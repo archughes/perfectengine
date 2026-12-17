@@ -73,12 +73,53 @@ pub struct RenderSurfel {
     pub color: [f32; 4],
 }
 
+#[derive(Clone, Copy, Debug)]
+struct PreparedSurfel {
+    position: SurfelVec3,
+    normal: SurfelVec3,
+    tangent: SurfelVec3,
+    bitangent: SurfelVec3,
+    radius: f32,
+    color: [f32; 4],
+}
+
+impl PreparedSurfel {
+    fn from_render_surfel(surfel: RenderSurfel) -> Option<Self> {
+        if !surfel.position.x.is_finite()
+            || !surfel.position.y.is_finite()
+            || !surfel.position.z.is_finite()
+            || !surfel.radius.is_finite()
+            || surfel.radius <= 0.0
+        {
+            return None;
+        }
+
+        let normal = surfel.normal.normalized()?;
+        let helper = if normal.x.abs() < 0.8 {
+            SurfelVec3::new(1.0, 0.0, 0.0)
+        } else {
+            SurfelVec3::new(0.0, 1.0, 0.0)
+        };
+        let tangent = cross(normal, helper).normalized()?;
+        let bitangent = cross(normal, tangent).normalized()?;
+
+        Some(Self {
+            position: surfel.position,
+            normal,
+            tangent: tangent * surfel.radius,
+            bitangent: bitangent * surfel.radius,
+            radius: surfel.radius,
+            color: surfel.color,
+        })
+    }
+}
+
 pub struct SurfelRenderer<'a> {
     canvas: sdl2::render::Canvas<sdl2::video::Window>,
     #[allow(dead_code)]
     texture_creator: &'a TextureCreator<WindowContext>,
     texture: sdl2::render::Texture<'a>,
-    surfels: Vec<RenderSurfel>,
+    surfels: Vec<PreparedSurfel>,
     canvas_width: u32,
     canvas_height: u32,
     depth_buffer: Vec<f32>,
@@ -99,6 +140,10 @@ impl SurfelRenderer<'_> {
             .unwrap();
 
         let pixel_count = canvas_width as usize * canvas_height as usize;
+        let surfels = surfels
+            .into_iter()
+            .filter_map(PreparedSurfel::from_render_surfel)
+            .collect();
         SurfelRenderer {
             canvas,
             texture_creator,
@@ -115,7 +160,7 @@ impl SurfelRenderer<'_> {
 
 impl Renderer<'_> for SurfelRenderer<'_> {
     fn render(&mut self, view_state: &ViewState, light: &Light) {
-        render_surfel_frame_into(
+        render_prepared_surfel_frame_into(
             &self.surfels,
             view_state,
             light,
@@ -135,11 +180,13 @@ impl Renderer<'_> for SurfelRenderer<'_> {
     }
 
     fn load_pixels(&mut self, new_pixels: Vec<Pixel>) {
-        self.surfels.extend(new_pixels.into_iter().map(|pixel| RenderSurfel {
-            position: SurfelVec3::new(pixel.x, pixel.y, pixel.z),
-            normal: SurfelVec3::new(0.0, 0.0, 1.0),
-            radius: pixel.size_factor.abs().max(1.0e-4) * 0.5,
-            color: [pixel.r, pixel.g, pixel.b, pixel.a],
+        self.surfels.extend(new_pixels.into_iter().filter_map(|pixel| {
+            PreparedSurfel::from_render_surfel(RenderSurfel {
+                position: SurfelVec3::new(pixel.x, pixel.y, pixel.z),
+                normal: SurfelVec3::new(0.0, 0.0, 1.0),
+                radius: pixel.size_factor.abs().max(1.0e-4) * 0.5,
+                color: [pixel.r, pixel.g, pixel.b, pixel.a],
+            })
         }));
     }
 
@@ -170,8 +217,13 @@ pub(crate) fn render_surfel_frame(
     let mut depth_buffer = vec![f32::NEG_INFINITY; pixel_count];
     let mut color_buffer = vec![[0u8; 4]; pixel_count];
     let mut rgba = Vec::with_capacity(pixel_count * 4);
-    render_surfel_frame_into(
-        surfels,
+    let prepared: Vec<PreparedSurfel> = surfels
+        .iter()
+        .copied()
+        .filter_map(PreparedSurfel::from_render_surfel)
+        .collect();
+    render_prepared_surfel_frame_into(
+        &prepared,
         view_state,
         light,
         canvas_width,
@@ -183,8 +235,8 @@ pub(crate) fn render_surfel_frame(
     rgba
 }
 
-fn render_surfel_frame_into(
-    surfels: &[RenderSurfel],
+fn render_prepared_surfel_frame_into(
+    surfels: &[PreparedSurfel],
     view_state: &ViewState,
     light: &Light,
     canvas_width: u32,
@@ -220,22 +272,9 @@ fn render_surfel_frame_into(
     }
 
     for surfel in surfels {
-        if !surfel.radius.is_finite() || surfel.radius <= 0.0 {
-            continue;
-        }
-        let Some(normal) = surfel.normal.normalized() else {
-            continue;
-        };
-        let Some(world_normal) = object_rotation.apply(normal).normalized() else {
-            continue;
-        };
-        if !surfel.position.x.is_finite()
-            || !surfel.position.y.is_finite()
-            || !surfel.position.z.is_finite()
-        {
-            continue;
-        }
-
+        // Prepared normals are unit length and rigid rotations preserve length.
+        // Avoid three normalizations and tangent-frame construction per frame.
+        let world_normal = object_rotation.apply(surfel.normal);
         let rotated_position = object_rotation.apply(surfel.position);
         let world_position = rotated_position
             + SurfelVec3::new(view_state.ref_x, view_state.ref_y, view_state.ref_z);
@@ -261,25 +300,31 @@ fn render_surfel_frame_into(
             canvas_width as f32,
             canvas_height as f32,
         );
-        let center_x = center.0 as f32 + 0.5;
-        let center_y = center.1 as f32 + 0.5;
 
-        let helper = if normal.x.abs() < 0.8 {
-            SurfelVec3::new(1.0, 0.0, 0.0)
-        } else {
-            SurfelVec3::new(0.0, 1.0, 0.0)
-        };
-        let Some(tangent) = cross(normal, helper).normalized() else {
-            continue;
-        };
-        let Some(bitangent) = cross(normal, tangent).normalized() else {
-            continue;
-        };
+        let lit_color = shade_surfel(world_position, world_normal, surfel.color, light);
 
-        let tangent_world = object_rotation.apply(tangent * surfel.radius);
-        let bitangent_world = object_rotation.apply(bitangent * surfel.radius);
-        let tangent_camera = camera_rotation.apply(tangent_world);
-        let bitangent_camera = camera_rotation.apply(bitangent_world);
+        // Subpixel surfels are point samples at this resolution. Drawing a
+        // one-pixel footprint is sharper and cheaper than testing a tiny ellipse
+        // whose coverage changes abruptly as it moves between pixel centers.
+        // Their stored normals still control lighting; zooming in restores the
+        // full oriented-disk footprint.
+        if surfel.radius * scale_factor.abs() < 0.75 {
+            if center.0 >= 0
+                && center.0 < canvas_width as i32
+                && center.1 >= 0
+                && center.1 < canvas_height as i32
+            {
+                let index = center.1 as usize * canvas_width as usize + center.0 as usize;
+                if camera_position.z > depth_buffer[index] {
+                    depth_buffer[index] = camera_position.z;
+                    color_buffer[index] = lit_color;
+                }
+            }
+            continue;
+        }
+
+        let tangent_camera = camera_rotation.apply(object_rotation.apply(surfel.tangent));
+        let bitangent_camera = camera_rotation.apply(object_rotation.apply(surfel.bitangent));
         let axis_u = (
             tangent_camera.x * scale_factor,
             -tangent_camera.y * scale_factor,
@@ -290,26 +335,19 @@ fn render_surfel_frame_into(
         );
         let determinant = axis_u.0 * axis_v.1 - axis_u.1 * axis_v.0;
 
-        // Near edge-on disks can have a nonzero determinant but a subpixel
-        // minor axis. Pixel-center sampling then makes them blink or vanish
-        // with small changes in rotation. Use a stable one-pixel line support
-        // for these grazing-angle cases.
-        let covariance_xx = axis_u.0 * axis_u.0 + axis_v.0 * axis_v.0;
-        let covariance_xy = axis_u.0 * axis_u.1 + axis_v.0 * axis_v.1;
-        let covariance_yy = axis_u.1 * axis_u.1 + axis_v.1 * axis_v.1;
-        let trace = covariance_xx + covariance_yy;
-        let discriminant = ((covariance_xx - covariance_yy).powi(2)
-            + 4.0 * covariance_xy * covariance_xy)
-            .sqrt();
-        let major_length_sq = (0.5 * (trace + discriminant)).max(0.0);
+        // A grazing ellipse with a subpixel minor radius uses a one-pixel
+        // line support rather than disappearing between pixel centers.
+        let axis_u_length_sq = axis_u.0 * axis_u.0 + axis_u.1 * axis_u.1;
+        let axis_v_length_sq = axis_v.0 * axis_v.0 + axis_v.1 * axis_v.1;
+        let major_length_sq = axis_u_length_sq.max(axis_v_length_sq);
         let major_length = major_length_sq.sqrt();
         let minor_radius = determinant.abs() / major_length.max(1.0e-8);
         let use_line_support = determinant.abs() <= 1.0e-5 || minor_radius < 0.5;
-        let major_angle = 0.5 * (2.0 * covariance_xy).atan2(covariance_xx - covariance_yy);
-        let line_axis = (
-            major_angle.cos() * major_length,
-            major_angle.sin() * major_length,
-        );
+        let line_axis = if axis_u_length_sq >= axis_v_length_sq {
+            axis_u
+        } else {
+            axis_v
+        };
 
         let extent_x = (axis_u.0.abs() + axis_v.0.abs())
             .max(0.5)
@@ -415,12 +453,10 @@ fn cross(left: SurfelVec3, right: SurfelVec3) -> SurfelVec3 {
 
 fn shade_surfel(position: SurfelVec3, normal: SurfelVec3, color: [f32; 4], light: &Light) -> [u8; 4] {
     let to_light = SurfelVec3::new(light.x, light.y, light.z) - position;
-    let distance = to_light.length().max(1.0);
-    let diffuse = to_light
-        .normalized()
-        .map(|direction| normal.dot(direction).max(0.0))
-        .unwrap_or(1.0);
-    let attenuation = (light.intensity.max(0.0) / distance).clamp(0.0, 1.0);
+    let distance_sq = to_light.dot(to_light).max(1.0);
+    let inverse_distance = distance_sq.sqrt().recip();
+    let diffuse = (normal.dot(to_light) * inverse_distance).max(0.0);
+    let attenuation = (light.intensity.max(0.0) * inverse_distance).clamp(0.0, 1.0);
     let brightness = 0.18 + 0.82 * diffuse * attenuation;
     let red = (color[0] * brightness).clamp(0.0, 1.0);
     let green = (color[1] * brightness).clamp(0.0, 1.0);
@@ -516,6 +552,14 @@ mod tests {
             16,
         );
         assert!(occupied_pixels(&frame) > 4);
+    }
+
+    #[test]
+    fn subpixel_surfel_collapses_to_one_crisp_pixel() {
+        let mut sample = surfel(SurfelVec3::new(0.0, 0.0, 1.0), 0.0);
+        sample.radius = 0.5;
+        let frame = render_surfel_frame(&[sample], &view_state(), &light(), 16, 16);
+        assert_eq!(occupied_pixels(&frame), 1);
     }
 
     #[test]
