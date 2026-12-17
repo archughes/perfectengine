@@ -66,9 +66,9 @@ fn main(@builtin(global_invocation_id) global_id: vec3<u32>) {
     }
 
     var local_position = queries[query_index].position.xyz;
-    var value_stack: array<FieldResult, 16>;
-    var transform_position_stack: array<vec3<f32>, 8>;
-    var transform_scale_stack: array<f32, 8>;
+    var value_stack: array<FieldResult, MAX_VALUE_STACK>;
+    var transform_position_stack: array<vec3<f32>, MAX_TRANSFORM_STACK>;
+    var transform_scale_stack: array<f32, MAX_TRANSFORM_STACK>;
     var value_stack_size = 0u;
     var transform_stack_size = 0u;
 
