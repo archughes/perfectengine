@@ -66,7 +66,7 @@ foreach ($mode in $modes) {
     if ($outputText -notmatch "SMOKE TEST COMPLETE: $SmokeFrames frames rendered") {
         throw "Renderer smoke test '$mode' did not complete the requested frame count."
     }
-    if ($outputText -match "Ignoring resize to") {
+    if ($outputText -match "Ignoring .*resize to") {
         throw "Renderer smoke test '$mode' rejected the requested resize."
     }
 
@@ -105,7 +105,7 @@ foreach ($mode in @("legacy-gpu", "surfel-gpu")) {
     if ($mode -eq "surfel-gpu" -and $outputText -notmatch "using CPU oriented-surfel reference renderer") {
         throw "Native WGPU surfels did not select CPU oriented surfels as its fallback."
     }
-    if ($outputText -match "Ignoring resize to") {
+    if ($outputText -match "Ignoring .*resize to") {
         throw "Forced fallback renderer '$mode' rejected the requested resize."
     }
     if ($outputText -notmatch "SMOKE TEST COMPLETE: 2 frames rendered") {
