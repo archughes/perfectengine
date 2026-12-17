@@ -132,6 +132,7 @@ def main():
             f"- Adapter: {adapter.get('name', 'n/a')} ({adapter.get('backend', 'n/a')}; {adapter.get('driver', 'n/a')})",
             f"- Empty scene transparent: {smoke.get('empty_scene_transparent')}",
             f"- Surfel budget: {budget_text}",
+            f"- GPU batches used: {smoke.get('batch_count', 'n/a')}",
             f"- Repeated frame deterministic: {smoke.get('repeated_frame_deterministic')}",
             f"- Visible pixels at 350k: {smoke.get('nontransparent_pixels', 'n/a')}",
             f"- Resize to 640x480: {smoke.get('resize_640x480_passed')}",
