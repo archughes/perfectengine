@@ -51,36 +51,55 @@ impl GpuRenderer<'_> {
         canvas: sdl2::render::Canvas<sdl2::video::Window>,
         texture_creator: &'a TextureCreator<WindowContext>,
     ) -> GpuRenderer<'a> {
-        let (canvas_width, canvas_height) = canvas.output_size().unwrap();
-        let texture = texture_creator
-            .create_texture_streaming(PixelFormatEnum::RGBA8888, canvas_width, canvas_height)
-            .unwrap();
+        match Self::try_new(canvas, texture_creator).await {
+            Ok(renderer) => renderer,
+            Err((_canvas, error)) => panic!("{error}"),
+        }
+    }
+
+    /// Fallible constructor for an application-level CPU fallback.
+    pub async fn try_new<'a>(
+        canvas: sdl2::render::Canvas<sdl2::video::Window>,
+        texture_creator: &'a TextureCreator<WindowContext>,
+    ) -> Result<GpuRenderer<'a>, (sdl2::render::Canvas<sdl2::video::Window>, String)> {
+        let (canvas_width, canvas_height) = match canvas.output_size() {
+            Ok(size) => size,
+            Err(error) => return Err((canvas, format!("Could not query SDL output size: {error}"))),
+        };
+        let texture = match texture_creator.create_texture_streaming(
+            PixelFormatEnum::RGBA8888, canvas_width, canvas_height
+        ) {
+            Ok(texture) => texture,
+            Err(error) => return Err((canvas, format!("Could not create legacy GPU SDL texture: {error}"))),
+        };
 
         let instance = wgpu::Instance::new(&wgpu::InstanceDescriptor {
             backends: wgpu::Backends::VULKAN,
             ..Default::default()
         });
-        let adapter = instance
-            .request_adapter(&wgpu::RequestAdapterOptions {
-                power_preference: wgpu::PowerPreference::HighPerformance,
-                compatible_surface: None,
-                ..Default::default()
-            })
-            .await
-            .unwrap();
+        let adapter = match instance.request_adapter(&wgpu::RequestAdapterOptions {
+            power_preference: wgpu::PowerPreference::HighPerformance,
+            compatible_surface: None,
+            ..Default::default()
+        }).await {
+            Ok(adapter) => adapter,
+            Err(error) => return Err((canvas, format!("No compatible Vulkan WGPU adapter is available for the legacy renderer: {error}"))),
+        };
 
         let adapter_info = adapter.get_info();
         let adapter_supports_timestamp_queries =
             adapter.features().contains(wgpu::Features::TIMESTAMP_QUERY);
-        let (device, queue) = request_device(&adapter).await;
+        let (device, queue) = match request_device(&adapter).await {
+            Ok(device_queue) => device_queue,
+            Err(error) => return Err((canvas, error)),
+        };
         let limits = device.limits();
-        assert!(
-            compute_workgroup_supported(
-                limits.max_compute_workgroup_size_x,
-                limits.max_compute_invocations_per_workgroup,
-            ),
-            "Adapter does not support the renderer's 64-thread compute workgroup",
-        );
+        if !compute_workgroup_supported(
+            limits.max_compute_workgroup_size_x,
+            limits.max_compute_invocations_per_workgroup,
+        ) {
+            return Err((canvas, "Adapter does not support the legacy renderer's 64-thread compute workgroup.".to_string()));
+        }
         let diagnostics = RendererDiagnostics {
             adapter_name: adapter_info.name,
             backend: format!("{:?}", adapter_info.backend),
@@ -98,24 +117,25 @@ impl GpuRenderer<'_> {
             enabled_features: format!("{:?}", device.features()),
             adapter_supports_timestamp_queries,
         };
-        assert!(
-            framebuffer_fits_limits(
-                canvas_width,
-                canvas_height,
-                limits.max_texture_dimension_2d,
-                limits.max_storage_buffer_binding_size,
-                limits.max_buffer_size,
-            ),
-            "Framebuffer {}x{} exceeds this adapter's texture or storage-buffer limits",
+        if !framebuffer_fits_limits(
             canvas_width,
             canvas_height,
-        );
+            limits.max_texture_dimension_2d,
+            limits.max_storage_buffer_binding_size,
+            limits.max_buffer_size,
+        ) {
+            return Err((canvas, format!(
+                "Legacy GPU framebuffer {canvas_width}x{canvas_height} exceeds adapter texture/storage limits."
+            )));
+        }
         let batch_size = max_pixel_batch_size(
             limits.max_compute_workgroups_per_dimension,
             limits.max_storage_buffer_binding_size,
             limits.max_buffer_size,
         );
-        assert!(batch_size > 0, "Adapter cannot hold one Pixel in a storage buffer");
+        if batch_size == 0 {
+            return Err((canvas, "Adapter cannot hold one Pixel in the legacy GPU storage buffer.".to_string()));
+        }
         let frame_buffers =
             FrameBuffers::new(&device, canvas_width as usize * canvas_height as usize);
         let pixel_batch_buffer =
@@ -150,7 +170,7 @@ impl GpuRenderer<'_> {
             compilation_options: Default::default(),
             cache: None,
         });
-        
+
         let shader_module = create_shader_module(
             "Projection Resolve Compute Shader",
             &device,
@@ -166,7 +186,7 @@ impl GpuRenderer<'_> {
                 cache: None,
             });
 
-        GpuRenderer {
+        Ok(GpuRenderer {
             device,
             queue,
             canvas,
@@ -185,7 +205,7 @@ impl GpuRenderer<'_> {
             diagnostics,
             last_frame_rgba: Vec::new(),
             last_presentation_ms: 0.0,
-        }
+        })
     }
 }
 
@@ -716,7 +736,7 @@ fn create_staging_buffer(device: &wgpu::Device, size: usize) -> wgpu::Buffer {
     })
 }
 
-async fn request_device(adapter: &wgpu::Adapter) -> (wgpu::Device, wgpu::Queue) {
+async fn request_device(adapter: &wgpu::Adapter) -> Result<(wgpu::Device, wgpu::Queue), String> {
     adapter
         .request_device(
             &wgpu::DeviceDescriptor {
@@ -732,7 +752,7 @@ async fn request_device(adapter: &wgpu::Adapter) -> (wgpu::Device, wgpu::Queue) 
             },
         )
         .await
-        .unwrap()
+        .map_err(|error| format!("Could not create the legacy WGPU device: {error}"))
 }
 
 fn create_shader_module(label: &str, device: &wgpu::Device, source: &str) -> wgpu::ShaderModule {
