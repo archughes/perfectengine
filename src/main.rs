@@ -221,7 +221,7 @@ async fn main() {
     let mut view_state = ViewState {
         angle_x: 0.0,
         angle_y: 0.0,
-        angle_z: 25.0,
+        angle_z: if surfel_demo { 0.35 } else { 25.0 },
         c_angle_x: 0.0,
         c_angle_y: 0.0,
         c_angle_z: 0.0,

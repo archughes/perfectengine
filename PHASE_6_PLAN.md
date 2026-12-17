@@ -15,6 +15,10 @@ The objective is to move the Phase 3 implicit-field and adaptive-surfel architec
 - The default application and its legacy Pixel/Gmsh scene remain unchanged.
 - No claim is made that the current WGPU path is an oriented-surfel renderer.
 
+## Validation status
+
+The application integration is committed on the Phase 6 branch, but a Rust build and interactive SDL run have not yet been executed in this hosted environment. Treat runtime behavior and measured performance as unverified until the consolidated local smoke-test batch below passes.
+
 ## Local smoke tests
 
 Run from a clean checkout:
