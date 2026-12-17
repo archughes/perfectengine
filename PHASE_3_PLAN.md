@@ -1,6 +1,6 @@
 # Phase 3 — Function-generated surfel/implicit-field architecture
 
-**Status:** Active. Initial source reconnaissance and architecture evaluation.  
+**Status:** Implementation complete; final local validation pending. Phase 3 remains isolated from the production renderer.  
 **Base:** `main` at `aef541ed544afaaa2424245c2670dff584c3fd1a`.  
 **Working branch:** `phase/03-surfel-sdf-architecture`.
 
@@ -661,3 +661,75 @@ Correctness results across all six cases:
 Field compilation measured 0.0054–0.0086 ms. Pipeline/device setup was reported separately and varied from approximately 314 ms to 1,333 ms; it is not included in the dispatch timings above. These dispatch values remain host-observed command-encoding/submission plus device-wait timings, not GPU timestamp-query measurements.
 
 This qualifies the WESL kernel's runtime compilation, Vulkan execution, buffer layout, bounded stacks, and sample-by-sample semantics on the user's GTX 650. It is a functional prototype qualification, not a production integration or a cross-device performance claim. The production renderer remains unchanged, and the flat program is still not established as a CPU optimization.
+
+
+### 12.25 Uniform sampled-SDF baseline
+
+Added `src/geometry/sampled_sdf.rs` as a conventional regular-grid baseline. It samples the source `FieldProgram` at a configurable number of nodes per axis and uses trilinear interpolation for in-domain queries. The grid stores one `f32` scalar per node; it does not store normals, materials, a conservative step bound, or mesh connectivity. For CSG fixtures, the source values may already be approximate signed distances, and interpolation adds a further approximation. This baseline must not be treated as a formally conservative SDF.
+
+The geometry benchmark adds `--sampled-sdf-comparison`, with configurable `--sdf-resolutions`, query count, warmups, and measured runs. For the selected primitive and the fixed composite CSG/transform fixture, it reports:
+- grid construction time, sample count, scalar payload bytes, and vector allocation capacity;
+- recursive field-query and trilinear-grid-query timing distributions and throughput;
+- checksum delta and mean-absolute, RMS, p95, and maximum scalar interpolation error.
+
+The query set is deterministic and spans the same bounded volume for both evaluators. The comparison intentionally separates grid build cost from steady-state query cost. It does not claim equal surface quality or include a marching-cubes/mesh-extraction stage; it is the scalar-storage/query baseline against which the field representation can be judged. The existing legacy CPU renderer comparison remains the separate visual-control measurement.
+
+Example:
+```powershell
+cargo run --release --bin geometry-benchmark -- --shape sphere --target-error 0.15 --warmup-runs 2 --measure-runs 5 --sampled-sdf-comparison --sdf-resolutions 32,64,128 --sdf-query-count 65536 --sdf-query-warmup-runs 2 --sdf-query-measure-runs 10 --output results/local/phase3-final/sphere.json
+```
+
+Repeat for rounded-box and capsule. Each run also samples the composite CSG/transform fixture at every selected resolution. JSON schema version is now 7.
+
+### 12.26 Versioned procedural surfel cache and update strategy
+
+Added `src/geometry/cache.rs` with `ProceduralGeometry`. The object owns its current `FieldProgram`, a monotonically increasing field revision, and an optional sampled-surface cache. Cache identity consists of field revision, local bounds, and the complete `SamplerConfig`.
+
+Replacing a field increments the revision. A cached result whose inputs no longer match is marked stale and is never returned by `cached_surfels`. Bounds or sampler-setting changes also make it stale. Rebuilds are transactional: the sampler builds into a temporary result, and the cache is replaced only after successful completion. A failed rebuild therefore cannot expose partially generated or out-of-date geometry. The current policy is deliberately whole-object invalidation/rebuild; fine-grained CSG subtree or spatial-chunk invalidation is deferred until profiling shows it is necessary.
+
+The geometry benchmark adds `--cache-update-comparison`. It first builds a cache, then varies one primitive parameter across measured revisions, recording the O(1) field-replacement/invalidation timing separately from full surfel rebuild time, output counts, and payload size. The benchmark asserts that stale data is unavailable between replacement and successful rebuild. Unit tests cover field replacement, bounds/config changes, and failed-rebuild behavior.
+
+Example:
+```powershell
+cargo run --release --bin geometry-benchmark -- --shape sphere --target-error 0.15 --warmup-runs 2 --measure-runs 5 --cache-update-comparison --cache-update-measure-runs 5 --output results/local/phase3-final/sphere-cache.json
+```
+
+### 12.27 Additional surfel-normal qualification
+
+Added explicit orientation checks for rounded-box faces/corners, capsule radial surfaces, disconnected CSG union components, CSG intersection patches, and both sides of a thin subtractive shell. The shell assertions distinguish outward normals on the exterior from inward-facing normals on the cavity surface. These tests are committed but await the consolidated local validation below.
+
+### 12.28 Consolidated local validation
+
+The final user-side validation batch is intended to run once after these changes, rather than after each commit:
+
+```powershell
+git pull --ff-only
+cargo check --all-targets
+cargo test --bin perfectengine
+cargo test --bin perfectengine-benchmark
+cargo test --bin geometry-benchmark
+.\\scripts\\benchmark-phase3-final.ps1
+cargo run --release --bin perfectengine -- gpu-info
+```
+
+The new script builds the release geometry benchmark once and runs the sampled-grid and cache-update comparisons for sphere, rounded-box, and capsule. It saves one JSON file per fixture plus a consolidated CSV under `results/local/phase3-final`. The previous user-reported GTX 650 Vulkan field-query qualification and the earlier render-footprint calibration remain valid evidence for their respective revisions; the new baseline/cache code and expanded normal tests require this final-head validation.
+
+### 12.29 Phase 3 migration decision
+
+**Decision: retain the hybrid as a separate experimental geometry/query architecture; do not migrate or replace the production Pixel/WESL renderer in Phase 3.**
+
+Evidence supporting retention:
+- the procedural expression-tree contract distinguishes exact primitive SDFs from approximate CSG distances and carries Lipschitz bounds;
+- adaptive sampling produces deterministic, bounded surfel sets for the tested primitives and adversarial CSG fixtures;
+- the legacy Pixel adapter has measured CPU silhouette overlap and a recall-first footprint calibration;
+- the flattened field program has sample-by-sample parity with the tree evaluator;
+- the isolated WESL compute kernel passed six per-query comparisons on the user's GTX 650/Vulkan, with sub-micro-unit field-value error and no material/quality mismatches.
+
+Evidence against production migration now:
+- the flat CPU interpreter did not outperform the recursive tree on primitive queries;
+- the current surfel-to-Pixel adapter discards normals and uses screen-aligned square splats, so it is not an oriented-surfel renderer;
+- the GPU prototype only evaluates field queries and does not render surfels;
+- measured sampler generation costs are material and need to be weighed against the sampled-grid build/query results from the final local run;
+- the sampler's reference-coverage metrics are empirical fixture tests, not a formal Hausdorff or universal surface-completeness guarantee.
+
+Phase 3 therefore exits as a validated architecture prototype and comparison harness, not as a production renderer migration. The production renderer remains the control. The final local validation batch is still required before closing this phase or merging PR #12.
