@@ -146,12 +146,40 @@ async fn main(){
  let light=Light{x:0.0,y:0.0,z:700.0,intensity:500.0};
  for _ in 0..warm{renderer.render(&view,&light);}
  let mut rows=Vec::with_capacity(measured as usize);
- for frame in 0..measured{let t=Instant::now();renderer.render(&view,&light);rows.push((frame,t.elapsed().as_secs_f64()*1000.0));}
+ let mut presentation_rows=Vec::with_capacity(measured as usize);
+ for frame in 0..measured{
+  let t=Instant::now();
+  renderer.render(&view,&light);
+  let frame_ms=t.elapsed().as_secs_f64()*1000.0;
+  let presentation_ms=renderer.last_presentation_time_ms();
+  rows.push((frame,frame_ms));
+  if let Some(presentation_ms)=presentation_ms {
+   presentation_rows.push((frame, presentation_ms));
+  }
+ }
  let csv_path=output.with_extension("frames.csv");
  let csv=std::iter::once("frame,frame_total_ms,samples,renderer,scene,width,height".to_string()).chain(rows.iter().map(|(i,ms)|format!("{},{:.6},{},{},{},{},{}",i,ms,count,renderer_name,scene,width,height))).collect::<Vec<_>>().join("\n")+"\n";
  fs::write(&csv_path,csv).expect("CSV write failed");
  let mut sorted:Vec<f64>=rows.iter().map(|r|r.1).collect();sorted.sort_by(|a,b|a.partial_cmp(b).unwrap());
  let mean=sorted.iter().sum::<f64>()/sorted.len() as f64;let median=median(&sorted);let p95=percentile_nearest_rank(&sorted,95);let max=*sorted.last().unwrap();
+ let presentation_sorted:Vec<f64>=presentation_rows.iter().map(|row|row.1).collect();
+ let presentation_json=if presentation_sorted.is_empty(){
+  "null".to_string()
+ }else{
+  let mut values=presentation_sorted.clone();values.sort_by(|a,b|a.partial_cmp(b).unwrap());
+  let pm=values.iter().sum::<f64>()/values.len() as f64;
+  let pmed=median(&values);let pp95=percentile_nearest_rank(&values,95);let pmax=*values.last().unwrap();
+  format!("{{\"mean\":{:.6},\"median\":{:.6},\"p95\":{:.6},\"max\":{:.6}}}",pm,pmed,pp95,pmax)
+ };
+ let work_json=if presentation_sorted.is_empty(){
+  "null".to_string()
+ }else{
+  let work:Vec<f64>=rows.iter().zip(presentation_rows.iter()).map(|(frame,presentation)|(frame.1-presentation.1).max(0.0)).collect();
+  let mut values=work;values.sort_by(|a,b|a.partial_cmp(b).unwrap());
+  let wm=values.iter().sum::<f64>()/values.len() as f64;
+  let wmed=median(&values);let wp95=percentile_nearest_rank(&values,95);let wmax=*values.last().unwrap();
+  format!("{{\"mean\":{:.6},\"median\":{:.6},\"p95\":{:.6},\"max\":{:.6}}}",wm,wmed,wp95,wmax)
+ };
  let status=match renderer_name.as_str(){
      "gpu"=>"gpu_dispatch_corrected_unverified",
      "gpu-surfel"=>"native_wgpu_oriented_surfel",
@@ -182,7 +210,7 @@ async fn main(){
          None => "null".to_string(),
      }
  } else { "null".to_string() };
- let json=format!("{{\n  \"schema_version\":1,\n  \"status\":\"{}\",\n  \"renderer\":{},\n  \"scene\":{},\n  \"samples\":{},\n  \"width\":{},\n  \"height\":{},\n  \"warmup_frames\":{},\n  \"measured_frames\":{},\n  \"initialization_ms\":{:.6},\n  \"geometry_generation_ms\":{:.6},\n  \"renderer_load_ms\":{:.6},\n  \"estimated_gpu_buffer_bytes\":{},\n  \"frame_total_ms\":{{\"mean\":{:.6},\"median\":{:.6},\"p95\":{:.6},\"max\":{:.6}}},\n  \"gpu_adapter\":{},\n  \"cpu_gpu_comparison\":{},\n  \"gpu_compute_ms\":null,\n  \"gpu_compute_unavailable_reason\":\"frame worker records end-to-end host time; use geometry-benchmark GPU stage timestamps for native WGPU compute stages\",\n  \"frame_csv\":{}\n}}\n",status,json_string(&renderer_name),json_string(&scene),count,width,height,warm,measured,init_ms,geometry_generation_ms,renderer_load_ms,estimated_gpu_buffer_bytes,mean,median,p95,max,gpu_adapter_json,frame_comparison_json,json_string(&csv_path.display().to_string()));
+ let json=format!("{{\n  \"schema_version\":1,\n  \"status\":\"{}\",\n  \"renderer\":{},\n  \"scene\":{},\n  \"samples\":{},\n  \"width\":{},\n  \"height\":{},\n  \"warmup_frames\":{},\n  \"measured_frames\":{},\n  \"initialization_ms\":{:.6},\n  \"geometry_generation_ms\":{:.6},\n  \"renderer_load_ms\":{:.6},\n  \"estimated_gpu_buffer_bytes\":{},\n  \"frame_total_ms\":{{\"mean\":{:.6},\"median\":{:.6},\"p95\":{:.6},\"max\":{:.6}}},\n  \"renderer_work_ms\":{},\n  \"presentation_ms\":{},\n  \"gpu_adapter\":{},\n  \"cpu_gpu_comparison\":{},\n  \"gpu_compute_ms\":null,\n  \"gpu_compute_unavailable_reason\":\"frame worker records end-to-end host time; use geometry-benchmark GPU stage timestamps for native WGPU compute stages\",\n  \"frame_csv\":{}\n}}\n",status,json_string(&renderer_name),json_string(&scene),count,width,height,warm,measured,init_ms,geometry_generation_ms,renderer_load_ms,estimated_gpu_buffer_bytes,mean,median,p95,max,work_json,presentation_json,gpu_adapter_json,frame_comparison_json,json_string(&csv_path.display().to_string()));
  fs::write(&output,json).expect("JSON write failed");
 }
 
