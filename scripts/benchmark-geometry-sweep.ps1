@@ -5,6 +5,9 @@ param(
     [int]$WarmupRuns = 2,
     [int]$MeasureRuns = 10,
     [int]$ReferenceSamples = 2048,
+    [switch]$RenderComparison,
+    [int]$RenderReferenceSamples = 65536,
+    [double]$RenderPixelsPerWorldUnit = 64.0,
     [string]$OutputDirectory = "results/local/geometry-sweep"
 )
 
@@ -73,6 +76,16 @@ try {
                 "--output", $jsonPath
             )
 
+            if ($RenderComparison) {
+                $renderDirectory = Join-Path $outputRoot "render/$shape-error-$targetLabel"
+                $benchmarkArgs += @(
+                    "--render-comparison",
+                    "--render-reference-samples", "$RenderReferenceSamples",
+                    "--render-pixels-per-world-unit", "$RenderPixelsPerWorldUnit",
+                    "--render-output", $renderDirectory
+                )
+            }
+
             $output = & $benchmarkPath @benchmarkArgs
             if ($LASTEXITCODE -ne 0) {
                 throw "Benchmark failed for $shape at target error $targetLabel (exit code $LASTEXITCODE)."
@@ -85,6 +98,7 @@ try {
                 throw "Could not parse benchmark JSON for $shape at target error $targetLabel. Output: $jsonText"
             }
 
+            $renderMetrics = $metrics.render_comparison
             $summaryRows += [PSCustomObject]@{
                 Shape = $metrics.shape
                 TargetError = $metrics.target_error
@@ -101,6 +115,11 @@ try {
                 WithinTargetPercent = [Math]::Round(100.0 * $metrics.coverage_within_target_error_fraction, 2)
                 MaxCoverageOverTarget = $metrics.coverage_max_distance_over_target_error
                 MaximumSurfaceResidual = $metrics.maximum_surface_residual
+                RenderMaskIoU = if ($null -ne $renderMetrics) { $renderMetrics.mask_iou } else { $null }
+                RenderReferenceRecall = if ($null -ne $renderMetrics) { $renderMetrics.reference_recall } else { $null }
+                RenderSurfelPrecision = if ($null -ne $renderMetrics) { $renderMetrics.surfel_precision } else { $null }
+                ReferenceRenderMeanMs = if ($null -ne $renderMetrics) { $renderMetrics.reference_render_ms.mean } else { $null }
+                SurfelRenderMeanMs = if ($null -ne $renderMetrics) { $renderMetrics.surfel_render_ms.mean } else { $null }
                 JsonFile = $jsonPath
             }
         }
