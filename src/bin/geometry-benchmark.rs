@@ -64,6 +64,12 @@ fn positive_usize(args: &[String], name: &str, default: usize) -> usize {
         .unwrap_or_else(|| panic!("{name} must be a positive integer"))
 }
 
+fn nonnegative_usize(args: &[String], name: &str, default: usize) -> usize {
+    argument(args, name, &default.to_string())
+        .parse::<usize>()
+        .unwrap_or_else(|_| panic!("{name} must be a non-negative integer"))
+}
+
 fn parse_positive_f32_list(value: &str) -> Result<Vec<f32>, String> {
     let mut values = Vec::new();
     for token in value.split(',') {
@@ -2592,7 +2598,7 @@ fn main() {
     let commit_sha = argument(&args, "--commit-sha", "unknown");
     let build_profile = argument(&args, "--build-profile", "unknown");
     if args.iter().any(|value| value == "--gpu-surfel-capacity-smoke") {
-        let warmups = positive_usize(&args, "--gpu-surfel-smoke-warmup-frames", 30);
+        let warmups = nonnegative_usize(&args, "--gpu-surfel-smoke-warmup-frames", 30);
         let measured = positive_usize(&args, "--gpu-surfel-smoke-measure-frames", 120);
         let json = run_gpu_surfel_capacity_smoke(&commit_sha, &build_profile, warmups, measured);
         let output = argument(
@@ -2623,7 +2629,7 @@ fn main() {
         );
         let width = positive_usize(&args, "--gpu-surfel-teapot-width", 800) as u32;
         let height = positive_usize(&args, "--gpu-surfel-teapot-height", 600) as u32;
-        let warmups = positive_usize(&args, "--gpu-surfel-teapot-warmup-frames", 30);
+        let warmups = nonnegative_usize(&args, "--gpu-surfel-teapot-warmup-frames", 30);
         let measured = positive_usize(&args, "--gpu-surfel-teapot-measure-frames", 120);
         let json = run_gpu_surfel_teapot_comparison(
             &commit_sha,
@@ -2686,7 +2692,7 @@ fn main() {
     let render_enabled = args.iter().any(|value| value == "--render-comparison");
     let gpu_surfel_enabled = args.iter().any(|value| value == "--gpu-surfel-comparison");
     let gpu_surfel_output = argument(&args, "--gpu-surfel-output", "");
-    let gpu_surfel_warmups = positive_usize(&args, "--gpu-surfel-warmup-frames", 2);
+    let gpu_surfel_warmups = nonnegative_usize(&args, "--gpu-surfel-warmup-frames", 2);
     let gpu_surfel_measured = positive_usize(&args, "--gpu-surfel-measure-frames", 10);
     let gpu_surfel_repeat_factor = positive_usize(&args, "--gpu-surfel-repeat-factor", 1);
     let gpu_field_query_enabled =
