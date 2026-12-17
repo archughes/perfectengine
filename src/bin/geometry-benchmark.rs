@@ -980,8 +980,9 @@ fn main() {
 #[cfg(test)]
 mod tests {
     use super::{
-        build_field, bounds, coverage_metrics, median, parse_positive_f32_list,
-        percentile_nearest_rank, reference_surface_points,
+        build_field, bounds, composite_query_field, coverage_metrics, field_query_points,
+        median, parse_positive_f32_list, percentile_nearest_rank, reference_surface_points,
+        run_field_query_case,
     };
     use crate::geometry::{
         implicit::Vec3,
@@ -989,6 +990,35 @@ mod tests {
     };
     use crate::graphics::cpu_renderer::render_cpu_frame;
     use crate::types::{light::Light, pixel::Pixel, view_state::ViewState};
+
+    #[test]
+    fn field_query_points_are_deterministic_and_bounded() {
+        let first = field_query_points(257, 1.5);
+        let second = field_query_points(257, 1.5);
+        assert_eq!(first, second);
+        assert_eq!(first.len(), 257);
+        for point in first {
+            assert!(point.x >= -1.5 && point.x <= 1.5);
+            assert!(point.y >= -1.5 && point.y <= 1.5);
+            assert!(point.z >= -1.5 && point.z <= 1.5);
+        }
+    }
+
+    #[test]
+    fn composite_tree_and_flat_query_benchmark_checks_matching_results() {
+        let field = composite_query_field();
+        let points = field_query_points(384, 1.5);
+        let output = run_field_query_case(
+            "test-composite",
+            &field,
+            &points,
+            1,
+            2,
+        );
+        assert!(output.contains("\\"checksums_match\\":true"));
+        assert!(output.contains("\\"instruction_record_bytes\\":64"));
+        assert!(output.contains("\\"instruction_count\\":"));
+    }
 
     #[test]
     fn rendered_frame_comparison_reports_mask_overlap_and_byte_error() {
