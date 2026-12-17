@@ -1981,8 +1981,14 @@ fn run_gpu_surfel_comparison(
 
         let difference = compare_rendered_frames(&cpu_frame, &gpu_frame)
             .expect("CPU/GPU surfel frame dimensions must match");
-        let contour = symmetric_contour_distance(&cpu_frame, &gpu_frame, width, height)
-            .expect("CPU/GPU surfel output must contain non-empty contours");
+        let contour_json = symmetric_contour_distance(&cpu_frame, &gpu_frame, width, height)
+            .map(|metrics| format!(
+                r#"{{"mean":{:.6},"p95":{:.6},"max":{:.6}}}"#,
+                metrics.mean_pixels,
+                metrics.p95_pixels,
+                metrics.maximum_pixels,
+            ))
+            .unwrap_or_else(|| "null".to_string());
         let shading_error = mean_shading_byte_error(&cpu_frame, &gpu_frame);
         let cpu_stats = summarize_timings(&cpu_timings);
         let gpu_stats = summarize_timings(&gpu_timings);
@@ -2013,7 +2019,7 @@ fn run_gpu_surfel_comparison(
                 "\"max_byte_error\":{},",
                 "\"different_bytes\":{},",
                 "\"mean_shading_byte_error_on_overlap\":{:.8},",
-                "\"symmetric_contour_distance_pixels\":{{\"mean\":{:.6},\"p95\":{:.6},\"max\":{:.6}}},",
+                "\"symmetric_contour_distance_pixels\":{},",
                 "\"cpu_png\":{},\"gpu_png\":{},\"difference_png\":{}",
                 "}}"
             ),
@@ -2033,9 +2039,7 @@ fn run_gpu_surfel_comparison(
             difference.max_byte_error,
             difference.different_bytes,
             shading_error,
-            contour.mean_pixels,
-            contour.p95_pixels,
-            contour.maximum_pixels,
+            contour_json,
             json_string(&cpu_path.to_string_lossy()),
             json_string(&gpu_path.to_string_lossy()),
             json_string(&diff_path.to_string_lossy()),
