@@ -125,15 +125,25 @@ async fn main() {
     let mut sample_count = 0usize;
 
     let mut renderer: Box<dyn Renderer<'_>> = if surfel_demo {
+        let sampling_started = Instant::now();
         let scene = build_surfel_demo_scene()
             .unwrap_or_else(|error| panic!("Failed to build the implicit-field demo: {error}"));
+        let sampling_duration = sampling_started.elapsed();
         let surfel_count = scene.samples.surfels.len();
         println!(
-            "IMPLICIT FIELD: {} surfels, {} visited cells, max cell diagonal {:.3}, max residual {:.6}",
+            "IMPLICIT FIELD: {} surfels, {} visited cells, max cell diagonal {:.3}, max residual {:.6}, build {:.2} ms",
             surfel_count,
             scene.samples.visited_cells,
             scene.samples.maximum_cell_diagonal,
             scene.samples.maximum_surface_residual,
+            sampling_duration.as_secs_f64() * 1000.0,
+        );
+        println!(
+            "MATERIAL COUNTS: sphere {}, rounded-box {}, capsule {}, cutout {}",
+            scene.samples.surfels.iter().filter(|surfel| surfel.material_id == 1).count(),
+            scene.samples.surfels.iter().filter(|surfel| surfel.material_id == 2).count(),
+            scene.samples.surfels.iter().filter(|surfel| surfel.material_id == 3).count(),
+            scene.samples.surfels.iter().filter(|surfel| surfel.material_id == 4).count(),
         );
 
         if gpu_enabled {
