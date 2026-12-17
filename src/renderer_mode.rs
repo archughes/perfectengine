@@ -49,6 +49,8 @@ pub fn parse_renderer_mode(args: &[String]) -> Result<RendererMode, String> {
     let mut legacy_backend = None;
     let mut scene_alias = None;
     let mut has_field_demo = false;
+    let mut has_cpu_surfel_demo_alias = false;
+    let mut has_native_surfel_demo_alias = false;
 
     for arg in args {
         if let Some(value) = arg.strip_prefix("renderer=") {
@@ -75,13 +77,21 @@ pub fn parse_renderer_mode(args: &[String]) -> Result<RendererMode, String> {
             "gpu-surfel-demo" => {
                 scene_alias = Some(RendererMode::OrientedSurfelGpu);
                 has_field_demo = true;
+                has_native_surfel_demo_alias = true;
             }
             "teapot-surfel" => {
                 scene_alias = Some(RendererMode::OrientedSurfelCpu);
             }
-            "surfel-demo" => has_field_demo = true,
+            "surfel-demo" => {
+                has_field_demo = true;
+                has_cpu_surfel_demo_alias = true;
+            },
             _ => {}
         }
+    }
+
+    if has_cpu_surfel_demo_alias && has_native_surfel_demo_alias {
+        return Err("Choose either 'surfel-demo' or 'gpu-surfel-demo', not both.".to_string());
     }
 
     if has_field_demo && scene_alias.is_none() {
@@ -152,6 +162,8 @@ mod tests {
         assert_eq!(parse_renderer_mode(&args(&["cpu", "surfel-demo"])).unwrap(), RendererMode::OrientedSurfelCpu);
         assert_eq!(parse_renderer_mode(&args(&["gpu", "gpu-surfel-demo"])).unwrap(), RendererMode::OrientedSurfelGpu);
         assert!(parse_renderer_mode(&args(&["cpu", "gpu-surfel-demo"])).is_err());
+        assert!(parse_renderer_mode(&args(&["surfel-demo", "gpu-surfel-demo"])).is_err());
+        assert!(parse_renderer_mode(&args(&["gpu-surfel-demo", "surfel-demo"])).is_err());
         assert!(parse_renderer_mode(&args(&["gpu", "teapot-surfel"])).is_err());
     }
 
