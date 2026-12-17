@@ -216,6 +216,16 @@ impl GpuSurfelFrameRenderer {
             canvas_width,
             canvas_height,
         );
+        assert!(
+            clear_dispatch_fits_limits(
+                canvas_width,
+                canvas_height,
+                limits.max_compute_workgroups_per_dimension,
+            ),
+            "Surfel framebuffer {}x{} exceeds this adapter's clear-dispatch limit",
+            canvas_width,
+            canvas_height,
+        );
 
         let diagnostics = RendererDiagnostics {
             adapter_name: adapter_info.name,
@@ -435,6 +445,10 @@ impl GpuSurfelFrameRenderer {
             limits.max_texture_dimension_2d,
             limits.max_storage_buffer_binding_size,
             limits.max_buffer_size,
+        ) || !clear_dispatch_fits_limits(
+            width,
+            height,
+            limits.max_compute_workgroups_per_dimension,
         ) {
             eprintln!(
                 "Ignoring native surfel resize to {}x{}: exceeds adapter limits",
@@ -792,6 +806,23 @@ fn workgroups_for(surfel_count: usize) -> u32 {
     surfel_count.div_ceil(WORKGROUP_SIZE) as u32
 }
 
+fn clear_dispatch_fits_limits(width: u32, height: u32, max_workgroups: u32) -> bool {
+    width > 0
+        && height > 0
+        && width.div_ceil(CLEAR_WORKGROUP_SIZE) <= max_workgroups
+        && height.div_ceil(CLEAR_WORKGROUP_SIZE) <= max_workgroups
+}
+
+#[cfg(test)]
+fn ordered_depth_key(value: f32) -> u32 {
+    let bits = value.to_bits();
+    if (bits & 0x8000_0000) != 0 {
+        !bits
+    } else {
+        bits ^ 0x8000_0000
+    }
+}
+
 fn framebuffer_fits_limits(
     width: u32,
     height: u32,
@@ -830,7 +861,8 @@ async fn request_device(adapter: &wgpu::Adapter) -> (wgpu::Device, wgpu::Queue) 
 #[cfg(test)]
 mod tests {
     use super::{
-        framebuffer_fits_limits, max_surfel_batch_size, workgroups_for, GpuSurfel,
+        clear_dispatch_fits_limits, framebuffer_fits_limits, max_surfel_batch_size,
+        ordered_depth_key, workgroups_for, GpuSurfel,
         BatchParams, ClearParams, GPU_SURFEL_STRIDE, MAX_BATCH_WORKGROUPS,
         TRANSFORMED_SURFEL_STRIDE, WORKGROUP_SIZE,
     };
@@ -905,6 +937,25 @@ mod tests {
         assert!(!framebuffer_fits_limits(5000, 600, 4096, 8_000_000, 16_000_000));
         assert!(!framebuffer_fits_limits(800, 600, 4096, 1_000_000, 16_000_000));
         assert!(!framebuffer_fits_limits(u32::MAX, u32::MAX, 4096, u32::MAX, u64::MAX));
+        assert!(clear_dispatch_fits_limits(512, 512, 65535));
+        assert!(!clear_dispatch_fits_limits(512, 512, 32));
+        assert!(!clear_dispatch_fits_limits(0, 512, 65535));
+    }
+
+    #[test]
+    fn ordered_depth_keys_preserve_numeric_order_for_signed_depths() {
+        let values = [-100.0_f32, -1.0, -0.0, 0.0, 1.0, 100.0];
+        let keys: Vec<u32> = values.iter().copied().map(ordered_depth_key).collect();
+        assert!(keys.windows(2).all(|pair| pair[0] <= pair[1]));
+    }
+
+    #[test]
+    fn raster_shader_clamps_footprints_and_preserves_edge_on_support() {
+        let raster = include_str!("surfel_raster_shader.wesl");
+        assert!(raster.contains("minor_radius < 0.5"));
+        assert!(raster.contains("max(i32(floor(center_x - extent_x)), 0)"));
+        assert!(raster.contains("min(i32(ceil(center_x + extent_x)), i32(uniforms.canvas_width) - 1)"));
+        assert!(raster.contains("dot(error, error) <= 0.25"));
     }
 
     #[test]
