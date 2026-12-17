@@ -1,3 +1,4 @@
+use std::time::Instant;
 use async_std::task;
 use flume;
 use sdl2::{
@@ -776,6 +777,7 @@ pub struct GpuSurfelRenderer<'a> {
     canvas: Canvas<Window>,
     texture_creator: &'a TextureCreator<WindowContext>,
     texture: Texture<'a>,
+    last_presentation_ms: f64,
 }
 
 impl GpuSurfelRenderer<'_> {
@@ -794,6 +796,7 @@ impl GpuSurfelRenderer<'_> {
             canvas,
             texture_creator,
             texture,
+            last_presentation_ms: 0.0,
         }
     }
 }
@@ -803,6 +806,7 @@ impl Renderer<'_> for GpuSurfelRenderer<'_> {
         // Capture the pitch before borrowing the frame's readback slice.
         let pitch = self.frame.canvas_width as usize * 4;
         let bytes = self.frame.render(view_state, light);
+        let presentation_started = Instant::now();
         self.texture
             .update(None, bytes, pitch)
             .expect("could not upload native surfel image to SDL texture");
@@ -811,6 +815,7 @@ impl Renderer<'_> for GpuSurfelRenderer<'_> {
             .copy(&self.texture, None, None)
             .expect("could not present native surfel texture");
         self.canvas.present();
+        self.last_presentation_ms = presentation_started.elapsed().as_secs_f64() * 1000.0;
     }
 
     fn load_pixels(&mut self, pixels: Vec<Pixel>) {
@@ -841,6 +846,10 @@ impl Renderer<'_> for GpuSurfelRenderer<'_> {
 
     fn readback_rgba(&self) -> Option<&[u8]> {
         Some(&self.frame.frame_bytes)
+    }
+
+    fn last_presentation_time_ms(&self) -> Option<f64> {
+        Some(self.last_presentation_ms)
     }
 }
 
