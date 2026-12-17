@@ -19,8 +19,12 @@ impl RendererMode {
         }
     }
 
-    pub fn uses_gpu(self) -> bool {
-        matches!(self, Self::LegacyGpu | Self::OrientedSurfelGpu)
+    pub fn cpu_fallback(self) -> Self {
+        match self {
+            Self::LegacyGpu => Self::LegacyCpu,
+            Self::OrientedSurfelGpu => Self::OrientedSurfelCpu,
+            cpu_mode => cpu_mode,
+        }
     }
 
     pub fn uses_oriented_surfels(self) -> bool {
@@ -149,6 +153,14 @@ mod tests {
             parse_renderer_mode(&args(&["renderer=legacy-cpu", "gpu-surfel-demo"])).unwrap(),
             RendererMode::LegacyCpu
         );
+    }
+
+    #[test]
+    fn gpu_modes_have_deterministic_matching_cpu_fallbacks() {
+        assert_eq!(RendererMode::LegacyGpu.cpu_fallback(), RendererMode::LegacyCpu);
+        assert_eq!(RendererMode::OrientedSurfelGpu.cpu_fallback(), RendererMode::OrientedSurfelCpu);
+        assert_eq!(RendererMode::LegacyCpu.cpu_fallback(), RendererMode::LegacyCpu);
+        assert_eq!(RendererMode::OrientedSurfelCpu.cpu_fallback(), RendererMode::OrientedSurfelCpu);
     }
 
     #[test]
