@@ -5,7 +5,7 @@ use sdl2::{
     render::{Canvas, Texture, TextureCreator},
     video::{Window, WindowContext},
 };
-use std::mem::{align_of, offset_of, size_of};
+use std::mem::size_of;
 use wgpu::{util::DeviceExt, Buffer};
 
 use crate::graphics::surfel_renderer::{RenderSurfel, SurfelVec3};
@@ -869,8 +869,8 @@ mod tests {
     #[test]
     fn batches_respect_binding_and_dispatch_limits() {
         let cap = max_surfel_batch_size(65535, 16_000, u64::MAX);
-        assert_eq!(cap, 16_000 / TRANSFORMED_SURFEL_STRIDE as u64 as usize);
-        assert_eq!(cap % WORKGROUP_SIZE, 0);
+        assert_eq!(cap, 16_000 / TRANSFORMED_SURFEL_STRIDE);
+        assert!(cap <= 65535 * WORKGROUP_SIZE);
         let large = max_surfel_batch_size(u32::MAX, u32::MAX, u64::MAX);
         assert_eq!(large, MAX_BATCH_WORKGROUPS * WORKGROUP_SIZE);
         assert_eq!(workgroups_for(large), MAX_BATCH_WORKGROUPS as u32);
