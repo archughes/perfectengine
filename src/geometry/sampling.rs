@@ -120,6 +120,32 @@ impl SamplerConfig {
         }
     }
 
+    /// Builds a world-space sampler from a maximum projected leaf diagonal.
+    ///
+    /// max_pixels_per_world_unit must be the maximum projection scale over
+    /// the entire object depth range, not merely the scale at its center. This
+    /// keeps the leaf-cell diagonal within max_leaf_diagonal_pixels under
+    /// the supplied projection bound.
+    pub fn for_screen_error(
+        max_leaf_diagonal_pixels: f32,
+        max_pixels_per_world_unit: f32,
+    ) -> Result<Self, SamplingError> {
+        if !max_leaf_diagonal_pixels.is_finite()
+            || max_leaf_diagonal_pixels <= 0.0
+            || !max_pixels_per_world_unit.is_finite()
+            || max_pixels_per_world_unit <= 0.0
+        {
+            return Err(SamplingError::InvalidScreenSpaceConfiguration);
+        }
+
+        let target_error = max_leaf_diagonal_pixels / max_pixels_per_world_unit;
+        if !target_error.is_finite() || target_error <= 0.0 {
+            return Err(SamplingError::InvalidScreenSpaceConfiguration);
+        }
+
+        Ok(Self::for_error(target_error))
+    }
+
     fn validate(self) -> Result<Self, SamplingError> {
         if !self.target_error.is_finite() || self.target_error <= 0.0 {
             return Err(SamplingError::InvalidTargetError);
@@ -199,6 +225,7 @@ pub enum SamplingError {
     InvalidMaxSurfels,
     InvalidMaxCells,
     InvalidNormalEpsilon,
+    InvalidScreenSpaceConfiguration,
     InvalidFieldSample,
     MaxDepthExceeded {
         depth: u8,
@@ -536,6 +563,29 @@ mod tests {
                 "{label}: reference point {:?} is {nearest} from its nearest surfel (limit {maximum_distance})",
                 point
             );
+        }
+    }
+
+    #[test]
+    fn screen_space_error_converts_using_the_maximum_projection_scale() {
+        let config = SamplerConfig::for_screen_error(0.5, 2.0).unwrap();
+        assert!((config.target_error - 0.25).abs() <= f32::EPSILON);
+        assert!((config.normal_epsilon - 0.0025).abs() <= f32::EPSILON);
+    }
+
+    #[test]
+    fn screen_space_error_rejects_invalid_and_unrepresentable_inputs() {
+        for (pixel_error, projection_scale) in [
+            (0.0, 1.0),
+            (1.0, 0.0),
+            (f32::NAN, 1.0),
+            (1.0, f32::INFINITY),
+            (f32::MAX, f32::MIN_POSITIVE),
+        ] {
+            assert!(matches!(
+                SamplerConfig::for_screen_error(pixel_error, projection_scale),
+                Err(SamplingError::InvalidScreenSpaceConfiguration)
+            ));
         }
     }
 
