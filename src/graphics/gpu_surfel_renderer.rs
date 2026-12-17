@@ -258,6 +258,15 @@ impl GpuSurfelFrameRenderer {
         Self::new_with_options(surfels, canvas_width, canvas_height, false, true).await
     }
 
+    /// Fallible production constructor used by the application to select a CPU fallback.
+    pub async fn try_new(
+        surfels: &[RenderSurfel],
+        canvas_width: u32,
+        canvas_height: u32,
+    ) -> Result<Self, String> {
+        Self::try_new_with_options(surfels, canvas_width, canvas_height, false, true).await
+    }
+
     pub async fn new_profiled(
         surfels: &[RenderSurfel],
         canvas_width: u32,
@@ -281,7 +290,22 @@ impl GpuSurfelFrameRenderer {
         enable_timestamp_profiling: bool,
         group_batch_dispatches: bool,
     ) -> Self {
-        assert!(canvas_width > 0 && canvas_height > 0, "surfel render dimensions must be non-zero");
+        Self::try_new_with_options(
+            surfels, canvas_width, canvas_height,
+            enable_timestamp_profiling, group_batch_dispatches,
+        ).await.unwrap_or_else(|error| panic!("{error}"))
+    }
+
+    async fn try_new_with_options(
+        surfels: &[RenderSurfel],
+        canvas_width: u32,
+        canvas_height: u32,
+        enable_timestamp_profiling: bool,
+        group_batch_dispatches: bool,
+    ) -> Result<Self, String> {
+        if canvas_width == 0 || canvas_height == 0 {
+            return Err("Native surfel renderer requires non-zero render dimensions.".to_string());
+        }
 
         let instance = wgpu::Instance::new(&wgpu::InstanceDescriptor {
             backends: wgpu::Backends::VULKAN,
@@ -294,11 +318,11 @@ impl GpuSurfelFrameRenderer {
                 ..Default::default()
             })
             .await
-            .expect("no Vulkan WGPU adapter is available for the native surfel renderer");
+            .map_err(|error| format!("No compatible Vulkan WGPU adapter is available for native surfels: {error}"))?;
 
         let adapter_info = adapter.get_info();
         let timestamp_queries = adapter.features().contains(wgpu::Features::TIMESTAMP_QUERY);
-        let (device, queue) = request_device(&adapter, enable_timestamp_profiling).await;
+        let (device, queue) = request_device(&adapter, enable_timestamp_profiling).await?;
         let timestamp_profiler = if enable_timestamp_profiling
             && device.features().contains(wgpu::Features::TIMESTAMP_QUERY)
         {
@@ -308,28 +332,26 @@ impl GpuSurfelFrameRenderer {
         };
         let limits = device.limits();
 
-        assert!(
-            framebuffer_fits_limits(
-                canvas_width,
-                canvas_height,
-                limits.max_texture_dimension_2d,
-                limits.max_storage_buffer_binding_size,
-                limits.max_buffer_size,
-            ),
-            "Surfel framebuffer {}x{} exceeds this adapter's limits",
+        if !framebuffer_fits_limits(
             canvas_width,
             canvas_height,
-        );
-        assert!(
-            clear_dispatch_fits_limits(
-                canvas_width,
-                canvas_height,
-                limits.max_compute_workgroups_per_dimension,
-            ),
-            "Surfel framebuffer {}x{} exceeds this adapter's clear-dispatch limit",
+            limits.max_texture_dimension_2d,
+            limits.max_storage_buffer_binding_size,
+            limits.max_buffer_size,
+        ) {
+            return Err(format!(
+                "Native surfel framebuffer {canvas_width}x{canvas_height} exceeds adapter texture/storage limits."
+            ));
+        }
+        if !clear_dispatch_fits_limits(
             canvas_width,
             canvas_height,
-        );
+            limits.max_compute_workgroups_per_dimension,
+        ) {
+            return Err(format!(
+                "Native surfel framebuffer {canvas_width}x{canvas_height} exceeds adapter clear-dispatch limits."
+            ));
+        }
 
         let diagnostics = RendererDiagnostics {
             adapter_name: adapter_info.name,
@@ -349,23 +371,24 @@ impl GpuSurfelFrameRenderer {
             adapter_supports_timestamp_queries: timestamp_queries,
         };
 
-        assert!(
-            limits.max_compute_workgroup_size_x >= WORKGROUP_SIZE as u32
-                && limits.max_compute_workgroup_size_y >= CLEAR_WORKGROUP_SIZE
-                && limits.max_compute_invocations_per_workgroup >= WORKGROUP_SIZE as u32,
-            "Adapter does not support the native surfel renderer's 64-thread workgroup",
-        );
-        assert!(
-            limits.max_storage_buffers_per_shader_stage >= 3,
-            "Adapter does not support the native surfel pipeline's three storage bindings",
-        );
+        if limits.max_compute_workgroup_size_x < WORKGROUP_SIZE as u32
+            || limits.max_compute_workgroup_size_y < CLEAR_WORKGROUP_SIZE
+            || limits.max_compute_invocations_per_workgroup < WORKGROUP_SIZE as u32
+        {
+            return Err("Adapter does not support the native surfel renderer's compute workgroups.".to_string());
+        }
+        if limits.max_storage_buffers_per_shader_stage < 3 {
+            return Err("Adapter does not support the native surfel pipeline's three storage bindings.".to_string());
+        }
 
         let batch_capacity = max_surfel_batch_size(
             limits.max_compute_workgroups_per_dimension,
             limits.max_storage_buffer_binding_size,
             limits.max_buffer_size,
         );
-        assert!(batch_capacity > 0, "Adapter cannot bind one native GPU surfel");
+        if batch_capacity == 0 {
+            return Err("Adapter cannot bind even one native GPU surfel.".to_string());
+        }
 
         let pipelines = create_pipelines(&device);
         let frame_buffers = FrameBuffers::new(
@@ -403,7 +426,7 @@ impl GpuSurfelFrameRenderer {
             group_batch_dispatches,
         };
         renderer.set_surfels(surfels);
-        renderer
+        Ok(renderer)
     }
 
     pub fn surfel_count(&self) -> usize {
@@ -786,18 +809,40 @@ impl GpuSurfelRenderer<'_> {
         texture_creator: &'a TextureCreator<WindowContext>,
         surfels: &[RenderSurfel],
     ) -> GpuSurfelRenderer<'a> {
-        let (width, height) = canvas.output_size().expect("could not query SDL output size");
-        let frame = GpuSurfelFrameRenderer::new(surfels, width, height).await;
-        let texture = texture_creator
-            .create_texture_streaming(PixelFormatEnum::RGBA8888, width, height)
-            .expect("could not create SDL texture for native surfel output");
-        GpuSurfelRenderer {
+        match Self::try_new(canvas, texture_creator, surfels).await {
+            Ok(renderer) => renderer,
+            Err((_canvas, error)) => panic!("{error}"),
+        }
+    }
+
+    /// Returns the original canvas on initialization failure so callers can
+    /// construct a deterministic CPU fallback without losing the SDL window.
+    pub async fn try_new<'a>(
+        canvas: Canvas<Window>,
+        texture_creator: &'a TextureCreator<WindowContext>,
+        surfels: &[RenderSurfel],
+    ) -> Result<GpuSurfelRenderer<'a>, (Canvas<Window>, String)> {
+        let (width, height) = match canvas.output_size() {
+            Ok(size) => size,
+            Err(error) => return Err((canvas, format!("Could not query SDL output size: {error}"))),
+        };
+        let frame = match GpuSurfelFrameRenderer::try_new(surfels, width, height).await {
+            Ok(frame) => frame,
+            Err(error) => return Err((canvas, error)),
+        };
+        let texture = match texture_creator.create_texture_streaming(
+            PixelFormatEnum::RGBA8888, width, height
+        ) {
+            Ok(texture) => texture,
+            Err(error) => return Err((canvas, format!("Could not create native surfel SDL texture: {error}"))),
+        };
+        Ok(GpuSurfelRenderer {
             frame,
             canvas,
             texture_creator,
             texture,
             last_presentation_ms: 0.0,
-        }
+        })
     }
 }
 
@@ -1160,7 +1205,7 @@ fn framebuffer_fits_limits(
 async fn request_device(
     adapter: &wgpu::Adapter,
     enable_timestamp_profiling: bool,
-) -> (wgpu::Device, wgpu::Queue) {
+) -> Result<(wgpu::Device, wgpu::Queue), String> {
     // Timestamp queries are enabled only for explicitly profiled benchmark runs.
     // The application path keeps the production device feature set minimal.
     let required_limits = adapter.limits();
@@ -1175,12 +1220,12 @@ async fn request_device(
         .request_device(&wgpu::DeviceDescriptor {
             label: Some("Native Oriented-Surfel Device"),
             required_features,
-            required_limits, 
+            required_limits,
             memory_hints: wgpu::MemoryHints::Performance,
             trace: wgpu::Trace::Off,
         })
         .await
-        .expect("could not create WGPU device for native surfel renderer")
+        .map_err(|error| format!("Could not create the native surfel WGPU device: {error}"))
 }
 
 #[cfg(test)]
