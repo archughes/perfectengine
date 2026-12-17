@@ -71,12 +71,23 @@ impl Renderer<'_> for CpuRenderer<'_> {
     }
 
     fn resize(&mut self, width: u32, height: u32) {
+        if width == 0 || height == 0 {
+            return;
+        }
+        let texture = match self.texture_creator.create_texture_streaming(
+            PixelFormatEnum::RGBA8888,
+            width,
+            height,
+        ) {
+            Ok(texture) => texture,
+            Err(error) => {
+                eprintln!("Ignoring CPU Pixel resize to {}x{}: {error}", width, height);
+                return;
+            }
+        };
+        self.texture = texture;
         self.canvas_width = width;
         self.canvas_height = height;
-        self.texture = self
-            .texture_creator
-            .create_texture_streaming(PixelFormatEnum::RGBA8888, width, height)
-            .unwrap();
     }
 }
 
