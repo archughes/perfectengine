@@ -70,7 +70,7 @@ The GPU frame wall time includes submission and blocking readback, not just devi
 Run the release-mode target qualification from Windows PowerShell:
 
 ```powershell
-.\\scripts\\qualify-phase9.ps1
+.\scripts\qualify-phase9.ps1
 ```
 
 The runner first executes all-target tests and builds the app, geometry benchmark, and hidden-window benchmark worker. It then profiles CPU oriented-surfel vs native WGPU parity across the four analytic fixtures and three image sizes; adds 8x duplicated-sample overlap cases; profiles the repository MSH teapot; performs a 350k-surfel per-batch vs grouped-compute-pass A/B; and runs two same-input hidden-window matrices for CPU Pixel, legacy WGPU Pixel, and native WGPU surfels. The 1920x1080 analytic and hidden-window GPU probes are enabled by default and can be omitted with `-Skip1080p` when isolating a supported-resolution issue.
