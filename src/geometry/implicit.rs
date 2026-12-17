@@ -178,6 +178,13 @@ pub struct FlatFieldProgram {
     max_transform_depth: usize,
 }
 
+/// Reusable scratch storage for allocation-free repeated flat-field queries.
+#[derive(Default)]
+pub struct FlatFieldWorkspace {
+    values: Vec<FieldSample>,
+    transforms: Vec<(Vec3, f32)>,
+}
+
 impl FlatFieldProgram {
     fn new(instructions: Vec<FieldInstruction>) -> Self {
         let mut value_stack_depth = 0usize;
@@ -242,15 +249,27 @@ impl FlatFieldProgram {
         bytemuck::cast_slice(&self.instructions)
     }
 
-    /// Evaluates the flattened program with stacks sized from compile-time analysis.
-    pub fn sample(&self, position: Vec3) -> Result<FieldSample, FieldError> {
+    /// Creates reusable scratch storage sized to this program's analyzed stack bounds.
+    pub fn create_workspace(&self) -> FlatFieldWorkspace {
+        FlatFieldWorkspace {
+            values: Vec::with_capacity(self.max_value_stack_depth),
+            transforms: Vec::with_capacity(self.max_transform_depth),
+        }
+    }
+
+    /// Evaluates a flat program, retaining scratch allocations for reuse by the caller.
+    pub fn sample_with_workspace(
+        &self,
+        position: Vec3,
+        workspace: &mut FlatFieldWorkspace,
+    ) -> Result<FieldSample, FieldError> {
         if !position.is_finite() {
             return Err(FieldError::NonFiniteQuery);
         }
 
+        workspace.values.clear();
+        workspace.transforms.clear();
         let mut local_position = position;
-        let mut values = Vec::with_capacity(self.max_value_stack_depth);
-        let mut transforms = Vec::with_capacity(self.max_transform_depth);
 
         for instruction in &self.instructions {
             let opcode = FieldOpcode::decode(instruction.opcode)
@@ -261,7 +280,7 @@ impl FlatFieldProgram {
             match opcode {
                 FieldOpcode::Sphere => {
                     let center = Vec3::new(p0[0], p0[1], p0[2]);
-                    values.push(FieldSample {
+                    workspace.values.push(FieldSample {
                         value: (local_position - center).length() - p0[3],
                         material_id: instruction.material_id,
                         lipschitz_bound: 1.0,
@@ -275,7 +294,7 @@ impl FlatFieldProgram {
                     let q = (local_position - center).abs() - half_extents;
                     let outside = q.max(Vec3::ZERO).length();
                     let inside = q.x.max(q.y.max(q.z)).min(0.0);
-                    values.push(FieldSample {
+                    workspace.values.push(FieldSample {
                         value: outside + inside - corner_radius,
                         material_id: instruction.material_id,
                         lipschitz_bound: 1.0,
@@ -294,7 +313,7 @@ impl FlatFieldProgram {
                     } else {
                         0.0
                     };
-                    values.push(FieldSample {
+                    workspace.values.push(FieldSample {
                         value: (pa - ba * h).length() - radius,
                         material_id: instruction.material_id,
                         lipschitz_bound: 1.0,
@@ -302,35 +321,35 @@ impl FlatFieldProgram {
                     });
                 }
                 FieldOpcode::Union => {
-                    let b = values.pop().expect("compiled union has a right operand");
-                    let a = values.pop().expect("compiled union has a left operand");
+                    let b = workspace.values.pop().expect("compiled union has a right operand");
+                    let a = workspace.values.pop().expect("compiled union has a left operand");
                     let chosen = if a.value <= b.value { a } else { b };
-                    values.push(FieldSample {
+                    workspace.values.push(FieldSample {
                         distance_quality: DistanceQuality::ApproximateSignedDistance,
                         lipschitz_bound: a.lipschitz_bound.max(b.lipschitz_bound),
                         ..chosen
                     });
                 }
                 FieldOpcode::Intersection => {
-                    let b = values.pop().expect("compiled intersection has a right operand");
-                    let a = values.pop().expect("compiled intersection has a left operand");
+                    let b = workspace.values.pop().expect("compiled intersection has a right operand");
+                    let a = workspace.values.pop().expect("compiled intersection has a left operand");
                     let chosen = if a.value >= b.value { a } else { b };
-                    values.push(FieldSample {
+                    workspace.values.push(FieldSample {
                         distance_quality: DistanceQuality::ApproximateSignedDistance,
                         lipschitz_bound: a.lipschitz_bound.max(b.lipschitz_bound),
                         ..chosen
                     });
                 }
                 FieldOpcode::Difference => {
-                    let b = values.pop().expect("compiled difference has a right operand");
-                    let a = values.pop().expect("compiled difference has a left operand");
+                    let b = workspace.values.pop().expect("compiled difference has a right operand");
+                    let a = workspace.values.pop().expect("compiled difference has a left operand");
                     let cut_value = -b.value;
                     let (value, material_id) = if cut_value > a.value {
                         (cut_value, instruction.material_id)
                     } else {
                         (a.value, a.material_id)
                     };
-                    values.push(FieldSample {
+                    workspace.values.push(FieldSample {
                         value,
                         material_id,
                         lipschitz_bound: a.lipschitz_bound.max(b.lipschitz_bound),
@@ -341,21 +360,28 @@ impl FlatFieldProgram {
                     let translation = Vec3::new(p0[0], p0[1], p0[2]);
                     let rotation = Vec3::new(p1[0], p1[1], p1[2]);
                     let scale = p0[3];
-                    transforms.push((local_position, scale));
+                    workspace.transforms.push((local_position, scale));
                     local_position =
                         inverse_rotate_euler(local_position - translation, rotation) / scale;
                 }
                 FieldOpcode::TransformEnd => {
-                    let (previous_position, scale) =
-                        transforms.pop().expect("compiled transform has a matching begin");
-                    let sample = values.last_mut().expect("transformed child produced a sample");
+                    let (previous_position, scale) = workspace.transforms.pop()
+                        .expect("compiled transform has a matching begin");
+                    let sample = workspace.values.last_mut()
+                        .expect("transformed child produced a sample");
                     sample.value *= scale;
                     local_position = previous_position;
                 }
             }
         }
 
-        Ok(values.pop().expect("compiled field program produces one result"))
+        Ok(workspace.values.pop().expect("compiled field program produces one result"))
+    }
+
+    /// Convenience query; repeated hot-path queries should reuse a workspace.
+    pub fn sample(&self, position: Vec3) -> Result<FieldSample, FieldError> {
+        let mut workspace = self.create_workspace();
+        self.sample_with_workspace(position, &mut workspace)
     }
 }
 
