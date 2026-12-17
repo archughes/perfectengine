@@ -195,11 +195,11 @@ The evaluator uses an expression tree rather than arbitrary closures. This keeps
 
 ### 12.2 Immediate next work
 
-After the evaluator is validated:
-1. Add a bounded object-space AABB and deterministic adaptive surfel sampler.
-2. Measure surface coverage and maximum point-to-field error against analytic sphere, rounded box, and capsule fixtures.
-3. Convert the generated surfels into legacy `Pixel` splats through a comparison adapter.
-4. Only then benchmark and decide whether a packed WESL surfel/field representation is justified.
+The first deterministic adaptive sampler prototype is now implemented in `src/geometry/sampling.rs`. Next:
+1. Validate the updated branch locally, including the sampler tests and application smoke test.
+2. Review the coverage results and tighten the sampler where the tests expose gaps.
+3. Convert generated surfels into legacy `Pixel` splats through a comparison adapter.
+4. Benchmark generation, memory, and rendering before deciding whether a packed WESL surfel/field representation is justified.
 
 
 ### 12.3 First local validation handback and startup regression
@@ -220,4 +220,32 @@ The Phase 3 branch now:
 - includes four regression tests for negative, out-of-origin, valid, and negative-origin mappings;
 - fixes the benchmark warning by using the imported `RendererDiagnostics` type alias in the diagnostics function signature.
 
-**Validation of these newest corrections is pending.** Re-run `cargo check --all-targets`, both test binaries, and `cargo run --bin perfectengine` on the latest branch head before adding the adaptive sampler. The runtime crash is a pre-existing asset-loader defect exposed by the requested app smoke, not a failure of the new implicit evaluator.
+The user subsequently reported that the startup issue "looks fixed." That is a positive local confirmation, but no exact command output or test counts were included in that message. Keep the full latest-head check/test validation open; the texture-coordinate regression tests were added after the earlier 17/20 test runs. The runtime crash was a pre-existing asset-loader defect exposed by the requested app smoke, not a failure of the implicit evaluator.
+
+### 12.4 Deterministic adaptive surfel sampler prototype
+
+Added `src/geometry/sampling.rs` and exported it from `src/geometry/mod.rs`. The implementation remains CPU-only and leaves the Pixel and WESL renderers untouched.
+
+Current behavior:
+- Accepts a validated object-local AABB and a target maximum leaf-cell diagonal.
+- Traverses the bounds in a fixed-order octree.
+- Rejects cells when the center field value exceeds the cell's half-diagonal multiplied by the field's Lipschitz bound.
+- Subdivides retained cells until the target diagonal is met, or reports a maximum-depth failure.
+- Finds zero crossings along the twelve cell edges with fixed-iteration bisection.
+- Uses deterministic interior projection seeds when a candidate cell has no edge sign change, to catch small enclosed or tangential surface patches.
+- Estimates outward normals through the field evaluator's central differences.
+- Carries material IDs and an approximate local support radius on each surfel.
+- Deduplicates with quantized position bins in a `BTreeSet`, preserving deterministic traversal/output order.
+- Enforces explicit maximum-depth, visited-cell, and surfel-count budgets.
+
+The result reports visited/rejected/leaf cell counts, the largest retained cell diagonal, and the maximum absolute field value at emitted surfel positions. These are useful diagnostics, but **they are not a formal Hausdorff-distance or complete-surface-coverage guarantee**. The edge-crossing and projection methods are a first sampler heuristic; coverage, thin features, close surfaces, and difficult CSG cases still need adversarial tests.
+
+Six sampler tests are included:
+- sphere samples lie near the analytic zero set and have outward unit normals;
+- a deterministic set of sphere directions is covered within a coarse target-relative distance;
+- repeated runs produce identical results;
+- rounded-box sampling follows the surface and includes face normals;
+- capsule sampling follows the curved surface and preserves material IDs;
+- invalid configuration and insufficient subdivision depth are reported.
+
+**Sampler validation status:** committed to the Phase 3 branch but not yet compiled or executed on the user's machine. The sampler test additions raise the expected `perfectengine` test count to 27 (10 existing + 7 implicit + 4 texture-coordinate regression + 6 sampler tests). The benchmark binary does not import `geometry`; its expected count is 24 (20 existing + 4 texture-coordinate regression tests). Confirm actual counts from local output rather than treating these expectations as test results.
