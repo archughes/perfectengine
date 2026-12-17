@@ -141,6 +141,7 @@ impl GpuRenderer<'_> {
         let pixel_batch_buffer =
             create_pixel_buffer(&device, batch_size * std::mem::size_of::<Pixel>());
 
+        device.push_error_scope(wgpu::ErrorFilter::Validation);
         let shader_module = create_shader_module("Raytracing Compute Shader", &device, include_wesl!("raytracing_shader"));
         let raytracing_compute_pipeline = device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
             label: Some("Raytracing Compute Pipeline"),
@@ -185,6 +186,10 @@ impl GpuRenderer<'_> {
                 compilation_options: Default::default(),
                 cache: None,
             });
+
+        if let Some(error) = device.pop_error_scope().await {
+            return Err((canvas, format!("Legacy WGPU shader/pipeline validation failed: {error}")));
+        }
 
         Ok(GpuRenderer {
             device,
