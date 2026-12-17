@@ -9,6 +9,10 @@ mod types;
 mod graphics;
 
 #[allow(dead_code)]
+#[path = "geometry_benchmark_gpu/mod.rs"]
+mod gpu_query;
+
+#[allow(dead_code)]
 #[path = "../geometry/mod.rs"]
 mod geometry;
 
@@ -787,6 +791,7 @@ fn result_json(
     legacy_pixel_bytes: usize,
     legacy_pixel_checksum: f64,
     field_query_comparison: &str,
+    gpu_field_query_comparison: &str,
     render_comparison: &str,
 ) -> String {
     let mut sorted = timings.to_vec();
@@ -795,7 +800,7 @@ fn result_json(
     format!(
         concat!(
             "{{\n",
-            "  \"schema_version\": 5,\n",
+            "  \"schema_version\": 6,\n",
             "  \"benchmark\": \"adaptive_surfel_generation\",\n",
             "  \"shape\": \"{}\",\n",
             "  \"target_error\": {:.6},\n",
@@ -819,6 +824,7 @@ fn result_json(
             "  \"coverage_within_target_error_fraction\": {:.8},\n",
             "  \"coverage_max_distance_over_target_error\": {:.8},\n",
             "  \"field_query_comparison\": {},\n",
+            "  \"gpu_field_query_comparison\": {},\n",
             "  \"render_comparison\": {}\n",
             "}}\n"
         ),
@@ -850,6 +856,7 @@ fn result_json(
         coverage.within_target_error_fraction,
         coverage.maximum_distance_over_target_error,
         field_query_comparison,
+        gpu_field_query_comparison,
         render_comparison,
     )
 }
@@ -868,6 +875,11 @@ fn main() {
     );
     let output = argument(&args, "--output", "");
     let render_enabled = args.iter().any(|value| value == "--render-comparison");
+    let gpu_field_query_enabled =
+        args.iter().any(|value| value == "--gpu-field-query-comparison");
+    let gpu_field_query_count = positive_usize(&args, "--gpu-query-count", 65_536);
+    let gpu_field_query_warmups = positive_usize(&args, "--gpu-query-warmup-runs", 2);
+    let gpu_field_query_measured = positive_usize(&args, "--gpu-query-measure-runs", 10);
     let field_query_enabled = args.iter().any(|value| value == "--field-query-comparison");
     let field_query_count = positive_usize(&args, "--field-query-count", 65_536);
     let field_query_warmups = positive_usize(&args, "--field-query-warmup-runs", 2);
@@ -932,6 +944,31 @@ fn main() {
     } else {
         "null".to_string()
     };
+    let gpu_field_query_comparison = if gpu_field_query_enabled {
+        let points = field_query_points(gpu_field_query_count, extent);
+        let primitive_result = gpu_query::run_gpu_field_query_case(
+            &shape,
+            &field,
+            &points,
+            gpu_field_query_warmups,
+            gpu_field_query_measured,
+        );
+        let composite_field = composite_query_field();
+        let composite_result = gpu_query::run_gpu_field_query_case(
+            "composite-csg-transforms",
+            &composite_field,
+            &points,
+            gpu_field_query_warmups,
+            gpu_field_query_measured,
+        );
+        format!(
+            r#"{{"query_distribution":"deterministic_low_discrepancy_volume","primitive":{},"composite":{}}}"#,
+            primitive_result,
+            composite_result,
+        )
+    } else {
+        "null".to_string()
+    };
     let render_comparison = if render_enabled {
         run_render_comparison(
             &shape,
@@ -964,6 +1001,7 @@ fn main() {
         legacy_pixel_allocation_bytes,
         legacy_pixel_checksum,
         &field_query_comparison,
+        &gpu_field_query_comparison,
         &render_comparison,
     );
 
