@@ -178,6 +178,66 @@ impl SurfelRenderer<'_> {
     }
 }
 
+/// Off-screen reference renderer used by benchmarks and image-quality fixtures.
+/// Surfel preparation and framebuffer allocation happen once; repeated calls to
+/// render() exercise only the per-frame transform/raster/resolve path.
+pub(crate) struct SurfelFrameRenderer {
+    surfels: Vec<PreparedSurfel>,
+    normal_lighting: bool,
+    canvas_width: u32,
+    canvas_height: u32,
+    depth_buffer: Vec<f32>,
+    color_buffer: Vec<[u8; 4]>,
+    frame_rgba: Vec<u8>,
+}
+
+impl SurfelFrameRenderer {
+    pub(crate) fn new(
+        surfels: &[RenderSurfel],
+        canvas_width: u32,
+        canvas_height: u32,
+        normal_lighting: bool,
+    ) -> Self {
+        let pixel_count = canvas_width as usize * canvas_height as usize;
+        Self {
+            surfels: surfels
+                .iter()
+                .copied()
+                .filter_map(PreparedSurfel::from_render_surfel)
+                .collect(),
+            normal_lighting,
+            canvas_width,
+            canvas_height,
+            depth_buffer: vec![f32::NEG_INFINITY; pixel_count],
+            color_buffer: vec![[0; 4]; pixel_count],
+            frame_rgba: Vec::with_capacity(pixel_count.saturating_mul(4)),
+        }
+    }
+
+    pub(crate) fn surfel_count(&self) -> usize {
+        self.surfels.len()
+    }
+
+    pub(crate) fn render<'a>(
+        &'a mut self,
+        view_state: &ViewState,
+        light: &Light,
+    ) -> &'a [u8] {
+        render_prepared_surfel_frame_into(
+            &self.surfels,
+            view_state,
+            light,
+            self.normal_lighting,
+            self.canvas_width,
+            self.canvas_height,
+            &mut self.depth_buffer,
+            &mut self.color_buffer,
+            &mut self.frame_rgba,
+        );
+        &self.frame_rgba
+    }
+}
+
 impl Renderer<'_> for SurfelRenderer<'_> {
     fn render(&mut self, view_state: &ViewState, light: &Light) {
         render_prepared_surfel_frame_into(
@@ -234,27 +294,8 @@ pub(crate) fn render_surfel_frame(
     canvas_width: u32,
     canvas_height: u32,
 ) -> Vec<u8> {
-    let pixel_count = canvas_width as usize * canvas_height as usize;
-    let mut depth_buffer = vec![f32::NEG_INFINITY; pixel_count];
-    let mut color_buffer = vec![[0u8; 4]; pixel_count];
-    let mut rgba = Vec::with_capacity(pixel_count * 4);
-    let prepared: Vec<PreparedSurfel> = surfels
-        .iter()
-        .copied()
-        .filter_map(PreparedSurfel::from_render_surfel)
-        .collect();
-    render_prepared_surfel_frame_into(
-        &prepared,
-        view_state,
-        light,
-        true,
-        canvas_width,
-        canvas_height,
-        &mut depth_buffer,
-        &mut color_buffer,
-        &mut rgba,
-    );
-    rgba
+    let mut renderer = SurfelFrameRenderer::new(surfels, canvas_width, canvas_height, true);
+    renderer.render(view_state, light).to_vec()
 }
 
 fn render_prepared_surfel_frame_into(

@@ -150,3 +150,12 @@ The follow-on work is divided into evidence-gated phases:
 - **Phase 10 — Application Adoption and Renderer Decision:** selectable application integration and a documented go/no-go decision on changing the default.
 
 See `PHASE_7_PLAN.md`, `PHASE_8_PLAN.md`, `PHASE_9_PLAN.md`, and `PHASE_10_PLAN.md`. The legacy renderer remains available until the new path passes its acceptance gates.
+
+
+## Phase 7 renderer qualification
+
+Run the deterministic image-quality and CPU/GPU baseline suite on the target Windows machine:
+
+    .\scripts\qualify-phase7.ps1
+
+See PHASE_7_PLAN.md and BENCHMARKING.md for fixture coverage, metrics, local artifact paths, and interpretation. This phase measures and qualifies the CPU reference path; it does not implement native WGPU surfels or change the default renderer.

@@ -1,100 +1,100 @@
 # Phase 7 — Renderer Qualification and Evidence
 
-**Status:** Planned  
+**Status:** Harness implemented; target-hardware capture and threshold review pending  
 **Dependency:** Phase 6 integration checkpoint  
-**Suggested branch:** `phase/07-renderer-qualification`
+**Branch:** phase/07-renderer-qualification
 
 ## Goal
 
-Create a repeatable test and benchmark suite that can answer four separate questions:
+Create reproducible evidence to answer whether the oriented-surfel path is geometrically sound, what capabilities it adds, what image quality it produces, and what it costs relative to the existing CPU and WGPU Pixel renderers. Phase 7 does not implement the native WGPU surfel renderer.
 
-1. Is the oriented-surfel renderer geometrically correct?
-2. Does it provide a demonstrable capability that the legacy Pixel renderer lacks?
-3. Does it improve image quality in predeclared cases?
-4. What does it cost in CPU time, GPU time, memory, startup, and data transfer?
+## Implemented qualification fixtures
 
-Phase 7 is an evidence phase. Do not implement the native WGPU surfel renderer here, and do not tune results to make one renderer win.
+The geometry-benchmark target now includes deterministic image qualification for:
 
-## Work
+- Analytic sphere.
+- Rounded box.
+- Capsule.
+- Composite union of sphere, rounded box, and capsule (all contain the reference origin, so radial reference generation has one outward crossing per direction).
 
-### 1. Establish fixed comparison scenes
+The geometry sampler's existing unit suite continues to cover CSG union, intersection, and subtraction, including a thin subtractive shell. The original teapot remains the separately validated compatibility fixture; it is not used as an analytic reference.
 
-Create deterministic fixtures with stored scene parameters and repeatable camera/light settings:
+## Reference and quality measurements
 
-- Analytic sphere, rounded box, and capsule.
-- Composite CSG union and subtraction, including the existing cutout.
-- A curved surface and a flat/near-flat region that expose normal and footprint behavior.
-- The original teapot MSH fixture for legacy appearance parity.
+For each convex/star-shaped render fixture, the benchmark builds a deterministic 65,536-point reference surface by radial bisection against the implicit field. Reference normals are evaluated from finite-difference field gradients. The reference surface and candidate sample set are both rendered through the production CPU oriented-surfel rasterizer, using a fixed normal-lighting model.
 
-For representation comparisons, feed the same sampled positions, colors, radii, and sample ordering to the CPU oriented-surfel path and the legacy Pixel adapter wherever possible. Record cases where the representations necessarily differ.
+The four fixed object orientations are front, three-quarter, grazing, and rotated. The capture output includes:
 
-### 2. Establish independent references
+- Directed reference-surface-to-nearest-surfel distance: mean, median, p95, maximum, fraction within target error, and maximum distance relative to target error.
+- Normal angular error against field-gradient normals: mean, median, p95, maximum.
+- Silhouette IoU, reference recall, candidate precision, false-hole fraction, and symmetric contour distance in pixels.
+- Mean absolute shading-byte error over pixels covered by both the dense reference and candidate.
+- Dense reference, candidate surfel, legacy Pixel, and difference PNG captures.
+- Renderer preparation cost and per-frame timing summaries.
 
-Do not use one renderer as the unquestioned ground truth for another.
+The dense reference is a high-density sample of the independent implicit-field definition, but both reference and candidate are rasterized by the same CPU surfel renderer. Therefore the image metrics qualify sampling, support coverage, and normals; they do not independently prove that the surfel rasterizer is superior to another rasterization algorithm.
 
-- Use analytic implicit-field evaluation / high-resolution reference images for silhouette and surface-coverage tests on known primitives.
-- Compare generated surfel normals with analytic field gradients where available.
-- Use an explicitly defined diffuse-light reference for normal-lighting tests.
-- Retain the teapot only as a compatibility/parity fixture. It is not an analytic quality reference.
+## Performance measurements
 
-### 3. Add deterministic image-quality measurements
+The off-screen SurfelFrameRenderer uses production surfel preparation and raster code, prepares surfels once, and reuses depth/color/frame buffers. The quality harness measures steady-state CPU frame time separately from constructor/preparation time.
 
-Generate off-screen RGBA outputs and machine-readable result summaries for fixed camera/light configurations. At minimum, measure:
+For the exact same sampled geometry, the legacy CPU Pixel renderer is measured using the calibrated legacy Pixel adapter. Each orientation reports mean, median, p95, and maximum frame times for both CPU paths.
 
-- Silhouette intersection-over-union.
-- Symmetric contour distance in pixels.
-- Surface coverage / false-hole rate inside the expected silhouette.
-- Normal angular error against the analytic reference.
-- Shading error against the defined normal-lighting reference.
-- Image difference for the teapot parity fixture.
+The existing perfectengine-benchmark worker measures the legacy CPU and WGPU Pixel paths on identical synthetic datasets. The Phase 7 PowerShell runner uses 10k, 100k, and 350k samples, 800x600 and 1280x720 resolutions, and synthetic-sphere/high-overlap scenes. It records adapter, driver, backend, feature, limit, OS, architecture, branch, and commit metadata where available.
 
-Include front, three-quarter, grazing-angle, and rotated views. Include light positions that cause meaningful directional changes across surfaces.
+GPU times are wall-clock render-call measurements only. GPU execution timestamps are not available in the current worker and must not be inferred from those numbers.
 
-Store raw captures and JSON summaries under ignored local result directories. Record commit SHA, build profile, resolution, camera, light, sample count, and renderer/backend with every run.
+## Run the full target-device qualification
 
-### 4. Establish fair performance baselines
+From Windows PowerShell at the repository root:
 
-Measure these separately:
+    git switch phase/07-renderer-qualification
+    git pull --ff-only
+    .\scripts\qualify-phase7.ps1
 
-- Legacy CPU Pixel renderer.
-- CPU oriented-surfel reference renderer.
-- Legacy WGPU Pixel renderer / compatibility path.
-- Geometry sampling and scene startup, independently of steady-state rendering.
+This performs:
 
-Use release builds, warm-up frames, and a fixed measured-frame count. Report mean, median, p95, maximum frame time, frames/second, sample count, and memory/upload size where available. Record GPU adapter, driver, backend, and feature support.
+1. cargo test --all-targets.
+2. Release builds of geometry-benchmark and perfectengine-benchmark.
+3. Quality and CPU frame-time capture for all four fixtures and four views.
+4. Legacy CPU/WGPU Pixel performance matrix.
+5. Consolidated results/phase7/REPORT.md.
 
-The existing benchmark harness reports wall-clock frame timing and documents GPU timing limitations. Extend it only where needed to exercise the actual oriented-surfel data path. Do not label queue/dispatch wall time as GPU execution time. Use GPU timestamp queries only when supported and clearly mark unavailable stages.
+Use -SkipGpuMatrix only for a CPU-only qualification iteration. It leaves the WGPU acceptance item pending.
 
-### 5. Freeze acceptance thresholds
+All raw outputs are written under results/phase7 and remain ignored by Git. The quality JSON includes commit_sha; the performance environment file includes commit, branch, platform, architecture, and run configuration.
 
-Before Phase 8 starts, publish the baseline results and lock the pass/fail thresholds for:
+## Acceptance status
 
-- Numerical and geometric correctness.
-- Teapot parity tolerance.
-- The specific camera/light cases in which oriented surfels must demonstrate a quality or capability advantage.
-- Acceptable performance and memory budgets on the target GTX 650 environment.
+### Implemented in source
 
-Choose thresholds from measured baseline noise and reference accuracy, not after seeing Phase 8 results. Keep raw results so the comparison can be independently repeated.
+- [x] Fixed analytic primitives and composite-union render fixtures.
+- [x] Existing sampler tests cover CSG union, intersection, subtraction, and thin-shell geometry.
+- [x] Off-screen oriented-surfel render path reuses prepared surfels and framebuffer allocations.
+- [x] Deterministic captures and machine-readable quality/performance JSON.
+- [x] Silhouette IoU, precision/recall, false-hole fraction, symmetric contour distance, coverage, normal, and shading metrics.
+- [x] Four fixed views and normal-based lighting.
+- [x] Same-geometry CPU Pixel versus CPU oriented-surfel frame timing; preparation is separate.
+- [x] Legacy CPU/WGPU synthetic benchmark matrix with hardware and commit metadata.
+- [x] Consolidated report generator and PowerShell runner.
 
-## Acceptance criteria
+### Requires target-machine execution/review
 
-- [ ] Fixed scenes and camera/light cases are deterministic.
-- [ ] Off-screen image capture and JSON result output are reproducible.
-- [ ] Silhouette, contour, coverage, normal, and shading metrics are tested.
-- [ ] Teapot parity has an explicit numerical tolerance.
-- [ ] CPU and legacy WGPU baselines are measured separately.
-- [ ] Sampling/startup time is reported separately from frame time.
-- [ ] Hardware/driver/build metadata accompanies performance results.
-- [ ] Pass/fail thresholds are written down and frozen before Phase 8.
-- [ ] No claim of performance improvement is made unless the measured results support it.
+- [ ] cargo test --all-targets and release builds pass on Windows.
+- [ ] All four quality fixture runs complete and produce non-empty captures/results.
+- [ ] Legacy CPU and WGPU performance matrix completes on the GTX 650 target; adapter limitations/errors are documented.
+- [ ] Teapot pixel-difference tolerance is quantified from a deterministic capture (current observation is visual parity only).
+- [ ] Run-to-run variance and baseline noise are reviewed.
+- [ ] Numerical, image-quality, and performance thresholds are frozen before Phase 8.
+- [ ] A concise report identifies demonstrated wins, regressions, and unproven claims.
+
+## Exit gate
+
+Phase 7 is complete only after the target-device runner has produced reviewed results and thresholds are recorded here. No quality or performance improvement is claimed merely because the teapot appears equivalent.
 
 ## Out of scope
 
-- Native WGPU surfel rendering.
-- General renderer optimization.
-- Replacing the default renderer.
-- Rapier, collider work, procedural systems, ray tracing, or reflections.
-
-## Exit deliverable
-
-A checked-in qualification plan and test harness, plus local baseline result artifacts and a concise report stating exactly where oriented surfels match, improve, regress, or remain unproven.
+- Native WGPU oriented-surfel rendering.
+- Renderer optimization.
+- Changing the default renderer or removing the legacy fallback.
+- Rapier/collider work or procedural systems.

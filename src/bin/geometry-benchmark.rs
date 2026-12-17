@@ -23,6 +23,7 @@ use geometry::{
     sampling::{Aabb, AdaptiveSurfelSampler, SamplerConfig, SamplingResult, Surfel},
 };
 use graphics::cpu_renderer::render_cpu_frame;
+use graphics::surfel_renderer::{RenderSurfel, SurfelFrameRenderer, SurfelVec3};
 use types::{light::Light, pixel::Pixel, view_state::ViewState};
 use std::{
     env, fs,
@@ -127,7 +128,29 @@ fn build_field(shape: &str) -> FieldProgram {
             0.4,
             3,
         ),
-        _ => panic!("shape must be sphere, rounded-box, or capsule"),
+        "composite" => {
+            let sphere = FieldProgram::sphere(Vec3::new(-0.25, 0.0, 0.0), 0.75, 1)
+                .expect("composite sphere construction failed");
+            let rounded_box = FieldProgram::rounded_box(
+                Vec3::new(0.30, 0.0, 0.0),
+                Vec3::new(0.65, 0.60, 0.55),
+                0.12,
+                2,
+            )
+            .expect("composite rounded-box construction failed");
+            let capsule = FieldProgram::capsule(
+                Vec3::new(0.0, -0.65, 0.0),
+                Vec3::new(0.0, 0.65, 0.0),
+                0.28,
+                3,
+            )
+            .expect("composite capsule construction failed");
+            Ok(FieldProgram::union(
+                FieldProgram::union(sphere, rounded_box),
+                capsule,
+            ))
+        }
+        _ => panic!("shape must be sphere, rounded-box, capsule, or composite"),
     }
     .expect("benchmark field construction failed")
 }
@@ -967,6 +990,7 @@ fn run_render_comparison(
     field: &FieldProgram,
     result: &SamplingResult,
     bounds_extent: f32,
+    target_error: f32,
     width: u32,
     height: u32,
     pixels_per_world_unit: f32,
@@ -1024,6 +1048,20 @@ fn run_render_comparison(
         .filter(|pixel| pixel[0] != 0)
         .count();
 
+    let oriented_surfel_qualification = run_oriented_surfel_qualification(
+        shape,
+        field,
+        result,
+        &reference_points,
+        target_error,
+        width,
+        height,
+        pixels_per_world_unit,
+        warmups,
+        measured,
+        &output,
+    );
+
     let mut sweep_entries = Vec::with_capacity(footprint_scales.len());
     for &footprint_scale in footprint_scales {
         let candidate = scale_pixel_footprints(&candidate_base, footprint_scale);
@@ -1036,7 +1074,7 @@ fn run_render_comparison(
             .replace('.', "_");
         let candidate_path = output.join(format!("{shape}-surfel-scale-{scale_tag}.png"));
         let difference_path = output.join(format!("{shape}-difference-scale-{scale_tag}.png"));
-        save_rgba_png(&candidate_path, width, height, &candidate_frame);
+        save_rgba_png(&candidate_path, width, height, &cpu_bytes_to_rgba(&candidate_frame));
         let diff_image = difference_visualization(&reference_frame, &candidate_frame);
         save_rgba_png(&difference_path, width, height, &diff_image);
 
@@ -1087,6 +1125,7 @@ fn run_render_comparison(
             "\"reference_render_ms\":{{\"mean\":{:.6},\"median\":{:.6},\"p95\":{:.6},\"max\":{:.6}}},",
             "\"reference_opaque_pixels\":{},",
             "\"footprint_sweep\":[{}],",
+            "\"oriented_surfel_qualification\":{},",
             "\"reference_png\":{}",
             "}}"
         ),
@@ -1100,12 +1139,460 @@ fn run_render_comparison(
         reference_timing.max_ms,
         reference_opaque_pixels,
         sweep_entries.join(","),
+        oriented_surfel_qualification,
         json_string(&reference_path.to_string_lossy()),
+    )
+}
+
+
+fn render_surfel_with_timings(
+    surfels: &[RenderSurfel],
+    view: &ViewState,
+    light: &Light,
+    width: u32,
+    height: u32,
+    warmups: usize,
+    measured: usize,
+) -> (Vec<u8>, TimingStats, f64, usize) {
+    let preparation_started = Instant::now();
+    let mut renderer = SurfelFrameRenderer::new(surfels, width, height, true);
+    let preparation_ms = preparation_started.elapsed().as_secs_f64() * 1000.0;
+    let prepared_count = renderer.surfel_count();
+
+    for _ in 0..warmups {
+        let _ = renderer.render(view, light);
+    }
+
+    let mut timings = Vec::with_capacity(measured);
+    for _ in 0..measured {
+        let started = Instant::now();
+        let _ = renderer.render(view, light);
+        timings.push(started.elapsed().as_secs_f64() * 1000.0);
+    }
+    let frame = renderer.render(view, light).to_vec();
+    (frame, summarize_timings(&timings), preparation_ms, prepared_count)
+}
+
+#[derive(Clone, Copy, Debug)]
+struct NormalErrorMetrics {
+    compared: usize,
+    mean_degrees: f64,
+    median_degrees: f64,
+    p95_degrees: f64,
+    maximum_degrees: f64,
+}
+
+fn normal_error_metrics(
+    field: &FieldProgram,
+    surfels: &[Surfel],
+    epsilon: f32,
+) -> NormalErrorMetrics {
+    let mut errors = Vec::with_capacity(surfels.len());
+    for surfel in surfels {
+        if let Some(reference) = field
+            .normal(surfel.position, epsilon)
+            .expect("analytic normal query failed")
+        {
+            let dot = surfel.normal.dot(reference).clamp(-1.0, 1.0);
+            errors.push(f64::from(dot.acos().to_degrees()));
+        }
+    }
+    assert!(!errors.is_empty(), "fixture produced no comparable normals");
+    errors.sort_by(|a, b| a.partial_cmp(b).unwrap());
+    NormalErrorMetrics {
+        compared: errors.len(),
+        mean_degrees: errors.iter().sum::<f64>() / errors.len() as f64,
+        median_degrees: median(&errors),
+        p95_degrees: percentile_nearest_rank(&errors, 95),
+        maximum_degrees: *errors.last().unwrap(),
+    }
+}
+
+fn reference_render_surfels(
+    field: &FieldProgram,
+    points: &[Vec3],
+    pixels_per_world_unit: f32,
+    normal_epsilon: f32,
+) -> Vec<RenderSurfel> {
+    points
+        .iter()
+        .map(|point| {
+            let sample = field.sample(*point).expect("reference field sample failed");
+            let normal = field
+                .normal(*point, normal_epsilon)
+                .expect("reference normal query failed")
+                .unwrap_or(Vec3::new(0.0, 0.0, 1.0));
+            let color = crate::geometry::demo::material_color(sample.material_id);
+            RenderSurfel {
+                position: SurfelVec3::new(point.x, point.y, point.z),
+                normal: SurfelVec3::new(normal.x, normal.y, normal.z),
+                radius: 0.80 / pixels_per_world_unit,
+                color,
+            }
+        })
+        .collect()
+}
+
+fn sampled_render_surfels(result: &SamplingResult) -> Vec<RenderSurfel> {
+    result
+        .surfels
+        .iter()
+        .map(|surfel| RenderSurfel {
+            position: SurfelVec3::new(
+                surfel.position.x,
+                surfel.position.y,
+                surfel.position.z,
+            ),
+            normal: SurfelVec3::new(surfel.normal.x, surfel.normal.y, surfel.normal.z),
+            radius: surfel.radius,
+            color: crate::geometry::demo::material_color(surfel.material_id),
+        })
+        .collect()
+}
+
+fn cpu_bytes_to_rgba(bytes: &[u8]) -> Vec<u8> {
+    assert_eq!(bytes.len() % 4, 0);
+    let mut rgba = Vec::with_capacity(bytes.len());
+    for pixel in bytes.chunks_exact(4) {
+        // The legacy CPU rasterizer emits A,R,G,B bytes.
+        rgba.extend_from_slice(&[pixel[1], pixel[2], pixel[3], pixel[0]]);
+    }
+    rgba
+}
+
+fn surfel_bytes_to_rgba(bytes: &[u8]) -> Vec<u8> {
+    assert_eq!(bytes.len() % 4, 0);
+    let mut rgba = Vec::with_capacity(bytes.len());
+    for pixel in bytes.chunks_exact(4) {
+        // The SDL RGBA8888 texture is stored as A,B,G,R bytes on little-endian
+        // targets. Convert to canonical R,G,B,A for PNG artifacts.
+        rgba.extend_from_slice(&[pixel[3], pixel[2], pixel[1], pixel[0]]);
+    }
+    rgba
+}
+
+fn mean_shading_byte_error(reference: &[u8], candidate: &[u8]) -> f64 {
+    assert_eq!(reference.len(), candidate.len());
+    assert_eq!(reference.len() % 4, 0);
+    let mut error_sum = 0u64;
+    let mut channel_count = 0usize;
+    for (reference_pixel, candidate_pixel) in
+        reference.chunks_exact(4).zip(candidate.chunks_exact(4))
+    {
+        if reference_pixel[0] == 0 || candidate_pixel[0] == 0 {
+            continue;
+        }
+        for channel in 1..4 {
+            error_sum += u64::from(reference_pixel[channel].abs_diff(candidate_pixel[channel]));
+            channel_count += 1;
+        }
+    }
+    if channel_count == 0 {
+        0.0
+    } else {
+        error_sum as f64 / channel_count as f64
+    }
+}
+
+
+#[derive(Clone, Copy, Debug)]
+struct ContourMetrics {
+    mean_pixels: f64,
+    p95_pixels: f64,
+    maximum_pixels: f64,
+}
+
+fn contour_points(frame: &[u8], width: u32, height: u32) -> Vec<(i32, i32)> {
+    assert_eq!(frame.len(), width as usize * height as usize * 4);
+    let opaque = |x: i32, y: i32| -> bool {
+        x >= 0
+            && y >= 0
+            && x < width as i32
+            && y < height as i32
+            && frame[(y as usize * width as usize + x as usize) * 4] != 0
+    };
+    let mut points = Vec::new();
+    for y in 0..height as i32 {
+        for x in 0..width as i32 {
+            if !opaque(x, y) {
+                continue;
+            }
+            let mut boundary = false;
+            for (dx, dy) in [
+                (-1, -1), (0, -1), (1, -1),
+                (-1, 0),             (1, 0),
+                (-1, 1),  (0, 1),  (1, 1),
+            ] {
+                if !opaque(x + dx, y + dy) {
+                    boundary = true;
+                    break;
+                }
+            }
+            if boundary {
+                points.push((x, y));
+            }
+        }
+    }
+    points
+}
+
+fn symmetric_contour_distance(
+    reference: &[u8],
+    candidate: &[u8],
+    width: u32,
+    height: u32,
+) -> Option<ContourMetrics> {
+    if reference.len() != candidate.len()
+        || reference.len() != width as usize * height as usize * 4
+    {
+        return None;
+    }
+    let reference_contour = contour_points(reference, width, height);
+    let candidate_contour = contour_points(candidate, width, height);
+    if reference_contour.is_empty() || candidate_contour.is_empty() {
+        return None;
+    }
+
+    let mut distances = Vec::with_capacity(reference_contour.len() + candidate_contour.len());
+    for (source, target) in [
+        (reference_contour.as_slice(), candidate_contour.as_slice()),
+        (candidate_contour.as_slice(), reference_contour.as_slice()),
+    ] {
+        for &(x, y) in source {
+            let nearest_squared = target
+                .iter()
+                .map(|&(other_x, other_y)| {
+                    let dx = (x - other_x) as f64;
+                    let dy = (y - other_y) as f64;
+                    dx * dx + dy * dy
+                })
+                .fold(f64::INFINITY, f64::min);
+            distances.push(nearest_squared.sqrt());
+        }
+    }
+    distances.sort_by(|a, b| a.partial_cmp(b).unwrap());
+    Some(ContourMetrics {
+        mean_pixels: distances.iter().sum::<f64>() / distances.len() as f64,
+        p95_pixels: percentile_nearest_rank(&distances, 95),
+        maximum_pixels: *distances.last().unwrap(),
+    })
+}
+
+fn qualification_view(
+    angles: (f32, f32, f32),
+    pixels_per_world_unit: f32,
+) -> ViewState {
+    let camera_z = 20.0;
+    ViewState {
+        angle_x: angles.0,
+        angle_y: angles.1,
+        angle_z: angles.2,
+        c_angle_x: 0.0,
+        c_angle_y: 0.0,
+        c_angle_z: 0.0,
+        l_angle_x: 0.0,
+        l_angle_y: 0.0,
+        l_angle_z: 0.0,
+        camera_x: 0.0,
+        camera_y: 0.0,
+        camera_z,
+        ref_x: 0.0,
+        ref_y: 0.0,
+        ref_z: 0.0,
+        z_offset: 1.0,
+        scale: pixels_per_world_unit * camera_z,
+    }
+}
+
+fn run_oriented_surfel_qualification(
+    shape: &str,
+    field: &FieldProgram,
+    result: &SamplingResult,
+    reference_points: &[Vec3],
+    target_error: f32,
+    width: u32,
+    height: u32,
+    pixels_per_world_unit: f32,
+    warmups: usize,
+    measured: usize,
+    output_directory: &PathBuf,
+) -> String {
+    let normal_epsilon = (target_error * 0.01).max(1.0e-5);
+    let normal_error = normal_error_metrics(field, &result.surfels, normal_epsilon);
+    let candidate_surfels = sampled_render_surfels(result);
+    let reference_surfels = reference_render_surfels(
+        field,
+        reference_points,
+        pixels_per_world_unit,
+        normal_epsilon,
+    );
+    let legacy_pixels = result.to_pixels(1, crate::geometry::demo::material_color);
+    let light = Light {
+        x: 2.5,
+        y: 1.8,
+        z: 3.2,
+        intensity: 3.5,
+    };
+
+    let views = [
+        ("front", (0.0, 0.0, 0.0)),
+        ("three-quarter", (0.35, 0.62, 0.12)),
+        ("grazing", (1.28, 0.18, 0.0)),
+        ("rotated", (-0.58, 0.92, 0.24)),
+    ];
+    let mut entries = Vec::with_capacity(views.len());
+
+    for (view_name, angles) in views {
+        let view = qualification_view(angles, pixels_per_world_unit);
+        let mut reference_renderer =
+            SurfelFrameRenderer::new(&reference_surfels, width, height, true);
+        let reference_frame = reference_renderer.render(&view, &light).to_vec();
+
+        let (candidate_frame, candidate_timing, preparation_ms, prepared_count) =
+            render_surfel_with_timings(
+                &candidate_surfels,
+                &view,
+                &light,
+                width,
+                height,
+                warmups,
+                measured,
+            );
+        let (legacy_frame, legacy_timing) =
+            render_with_timings(&legacy_pixels, &view, &light, width, height, warmups, measured);
+
+        let difference = compare_rendered_frames(&reference_frame, &candidate_frame)
+            .expect("analytic reference and candidate frame sizes must match");
+        let shading_error = mean_shading_byte_error(&reference_frame, &candidate_frame);
+        let contour_error = symmetric_contour_distance(
+            &reference_frame,
+            &candidate_frame,
+            width,
+            height,
+        )
+        .expect("both renders must produce a non-empty silhouette contour");
+        let false_hole_fraction = 1.0 - difference.reference_recall;
+
+        let reference_path = output_directory.join(format!("{shape}-{view_name}-analytic-reference.png"));
+        let candidate_path = output_directory.join(format!("{shape}-{view_name}-oriented-surfel.png"));
+        let legacy_path = output_directory.join(format!("{shape}-{view_name}-legacy-pixel.png"));
+        let difference_path = output_directory.join(format!("{shape}-{view_name}-difference.png"));
+        save_rgba_png(
+            &reference_path,
+            width,
+            height,
+            &surfel_bytes_to_rgba(&reference_frame),
+        );
+        save_rgba_png(
+            &candidate_path,
+            width,
+            height,
+            &surfel_bytes_to_rgba(&candidate_frame),
+        );
+        save_rgba_png(
+            &legacy_path,
+            width,
+            height,
+            &cpu_bytes_to_rgba(&legacy_frame),
+        );
+        save_rgba_png(
+            &difference_path,
+            width,
+            height,
+            &difference_visualization(&reference_frame, &candidate_frame),
+        );
+
+        let speed_ratio = if candidate_timing.mean_ms > 0.0 {
+            legacy_timing.mean_ms / candidate_timing.mean_ms
+        } else {
+            0.0
+        };
+        let reference_opaque = reference_frame
+            .chunks_exact(4)
+            .filter(|pixel| pixel[0] != 0)
+            .count();
+        entries.push(format!(
+            concat!(
+                "{{",
+                "\"view\":{},",
+                "\"object_rotation_radians\":[{:.6},{:.6},{:.6}],",
+                "\"reference_surfels\":{},",
+                "\"candidate_surfels\":{},",
+                "\"prepared_candidate_surfels\":{},",
+                "\"reference_opaque_pixels\":{},",
+                "\"candidate_opaque_pixels\":{},",
+                "\"mask_iou\":{:.8},",
+                "\"reference_recall\":{:.8},",
+                "\"candidate_precision\":{:.8},",
+                "\"false_hole_fraction_inside_reference\":{:.8},",
+                "\"symmetric_contour_distance_pixels\":{{\"mean\":{:.6},\"p95\":{:.6},\"max\":{:.6}}},",
+                "\"mean_shading_byte_error_on_overlap\":{:.8},",
+                "\"candidate_preparation_ms\":{:.6},",
+                "\"legacy_cpu_frame_ms\":{{\"mean\":{:.6},\"median\":{:.6},\"p95\":{:.6},\"max\":{:.6}}},",
+                "\"oriented_surfel_cpu_frame_ms\":{{\"mean\":{:.6},\"median\":{:.6},\"p95\":{:.6},\"max\":{:.6}}},",
+                "\"legacy_over_surfel_mean_frame_time_ratio\":{:.6},",
+                "\"reference_png\":{},",
+                "\"candidate_png\":{},",
+                "\"legacy_png\":{},",
+                "\"difference_png\":{}",
+                "}}"
+            ),
+            json_string(view_name),
+            angles.0, angles.1, angles.2,
+            reference_surfels.len(),
+            candidate_surfels.len(),
+            prepared_count,
+            reference_opaque,
+            difference.candidate_opaque_pixels,
+            difference.mask_iou,
+            difference.reference_recall,
+            difference.candidate_precision,
+            false_hole_fraction,
+            contour_error.mean_pixels,
+            contour_error.p95_pixels,
+            contour_error.maximum_pixels,
+            shading_error,
+            preparation_ms,
+            legacy_timing.mean_ms,
+            legacy_timing.median_ms,
+            legacy_timing.p95_ms,
+            legacy_timing.max_ms,
+            candidate_timing.mean_ms,
+            candidate_timing.median_ms,
+            candidate_timing.p95_ms,
+            candidate_timing.max_ms,
+            speed_ratio,
+            json_string(&reference_path.to_string_lossy()),
+            json_string(&candidate_path.to_string_lossy()),
+            json_string(&legacy_path.to_string_lossy()),
+            json_string(&difference_path.to_string_lossy()),
+        ));
+    }
+
+    format!(
+        concat!(
+            "{{",
+            "\"comparison_basis\":\"high-density field-surface samples with finite-difference field normals; not a legacy-renderer ground truth\",",
+            "\"normal_angular_error_degrees\":{{",
+                "\"compared_samples\":{},",
+                "\"mean\":{:.8},\"median\":{:.8},\"p95\":{:.8},\"max\":{:.8}",
+            "}},",
+            "\"lighting\":\"normal-based diffuse lighting with the production SurfelRenderer\",",
+            "\"views\":[{}]",
+            "}}"
+        ),
+        normal_error.compared,
+        normal_error.mean_degrees,
+        normal_error.median_degrees,
+        normal_error.p95_degrees,
+        normal_error.maximum_degrees,
+        entries.join(","),
     )
 }
 
 fn result_json(
     shape: &str,
+    commit_sha: &str,
     target_error: f32,
     warmups: usize,
     measured: usize,
@@ -1129,8 +1616,9 @@ fn result_json(
     format!(
         concat!(
             "{{\n",
-            "  \"schema_version\": 7,\n",
-            "  \"benchmark\": \"adaptive_surfel_generation\",\n",
+            "  \"schema_version\": 8,\n",
+            "  \"benchmark\": \"renderer_qualification\",\n",
+            "  \"commit_sha\": {},\n",
             "  \"shape\": \"{}\",\n",
             "  \"target_error\": {:.6},\n",
             "  \"warmup_runs\": {},\n",
@@ -1159,6 +1647,7 @@ fn result_json(
             "  \"render_comparison\": {}\n",
             "}}\n"
         ),
+        json_string(commit_sha),
         shape,
         target_error,
         warmups,
@@ -1197,6 +1686,7 @@ fn result_json(
 fn main() {
     let args: Vec<String> = env::args().collect();
     let shape = argument(&args, "--shape", "sphere");
+    let commit_sha = argument(&args, "--commit-sha", "unknown");
     let target_error = positive_f32(&args, "--target-error", 0.15);
     let extent = positive_f32(&args, "--bounds-extent", 1.5);
     let warmups = positive_usize(&args, "--warmup-runs", 1);
@@ -1339,6 +1829,7 @@ fn main() {
             &field,
             &result,
             extent,
+            target_error,
             render_width,
             render_height,
             render_pixels_per_unit,
@@ -1353,6 +1844,7 @@ fn main() {
     };
     let json = result_json(
         &shape,
+        &commit_sha,
         target_error,
         warmups,
         measured,
@@ -1387,7 +1879,8 @@ mod tests {
         build_field, bounds, composite_query_field, coverage_metrics, field_query_points,
         median, parse_positive_f32_list, parse_positive_usize_list, percentile_nearest_rank,
         reference_surface_points, run_field_query_case, run_sampled_sdf_case,
-        run_cache_update_comparison,
+        run_cache_update_comparison, normal_error_metrics, cpu_bytes_to_rgba,
+        surfel_bytes_to_rgba, mean_shading_byte_error,
     };
     use crate::geometry::{
         implicit::Vec3,
@@ -1395,6 +1888,9 @@ mod tests {
         sampling::{AdaptiveSurfelSampler, SamplerConfig, Surfel},
     };
     use crate::graphics::cpu_renderer::render_cpu_frame;
+    use crate::graphics::surfel_renderer::{
+        RenderSurfel, SurfelFrameRenderer, SurfelVec3,
+    };
     use crate::types::{light::Light, pixel::Pixel, view_state::ViewState};
 
     #[test]
@@ -1552,7 +2048,7 @@ mod tests {
 
     #[test]
     fn benchmark_fixtures_build_and_sample() {
-        for shape in ["sphere", "rounded-box", "capsule"] {
+        for shape in ["sphere", "rounded-box", "capsule", "composite"] {
             let field = build_field(shape);
             let sampler = AdaptiveSurfelSampler::new(SamplerConfig::for_error(0.25)).unwrap();
             let result = sampler.sample(&field, bounds(1.5)).unwrap();
@@ -1585,6 +2081,71 @@ mod tests {
                 assert!(residual <= 2.0e-6, "{shape} reference residual {residual}");
             }
         }
+    }
+
+
+    #[test]
+    fn analytic_normal_error_is_small_for_sphere_samples() {
+        let field = build_field("sphere");
+        let sampler = AdaptiveSurfelSampler::new(SamplerConfig::for_error(0.15)).unwrap();
+        let sampled = sampler.sample(&field, bounds(1.5)).unwrap();
+        let metrics = normal_error_metrics(&field, &sampled.surfels, 0.0015);
+        assert!(metrics.compared > 0);
+        assert!(metrics.mean_degrees < 2.0, "mean normal error: {}", metrics.mean_degrees);
+        assert!(metrics.p95_degrees < 5.0, "p95 normal error: {}", metrics.p95_degrees);
+    }
+
+    #[test]
+    fn offscreen_oriented_surfel_renderer_reuses_a_deterministic_frame_path() {
+        let surfels = [RenderSurfel {
+            position: SurfelVec3::new(0.0, 0.0, 0.0),
+            normal: SurfelVec3::new(0.0, 0.0, 1.0),
+            radius: 0.2,
+            color: [0.8, 0.4, 0.2, 1.0],
+        }];
+        let view = ViewState {
+            angle_x: 0.0, angle_y: 0.0, angle_z: 0.0,
+            c_angle_x: 0.0, c_angle_y: 0.0, c_angle_z: 0.0,
+            l_angle_x: 0.0, l_angle_y: 0.0, l_angle_z: 0.0,
+            camera_x: 0.0, camera_y: 0.0, camera_z: 20.0,
+            ref_x: 0.0, ref_y: 0.0, ref_z: 0.0,
+            z_offset: 1.0, scale: 640.0,
+        };
+        let light = Light { x: 0.0, y: 0.0, z: 4.0, intensity: 3.0 };
+        let mut renderer = SurfelFrameRenderer::new(&surfels, 64, 64, true);
+        assert_eq!(renderer.surfel_count(), 1);
+        let first = renderer.render(&view, &light).to_vec();
+        let second = renderer.render(&view, &light).to_vec();
+        assert_eq!(first, second);
+        assert_eq!(first.len(), 64 * 64 * 4);
+        assert!(first.chunks_exact(4).any(|pixel| pixel[0] != 0));
+    }
+
+    #[test]
+    fn symmetric_contour_distance_is_zero_for_identical_masks() {
+        let mut frame = vec![0u8; 8 * 8 * 4];
+        for y in 2..6 {
+            for x in 2..6 {
+                frame[(y * 8 + x) * 4] = 255;
+            }
+        }
+        let metrics = symmetric_contour_distance(&frame, &frame, 8, 8).unwrap();
+        assert_eq!(metrics.mean_pixels, 0.0);
+        assert_eq!(metrics.p95_pixels, 0.0);
+        assert_eq!(metrics.maximum_pixels, 0.0);
+    }
+
+    #[test]
+    fn frame_byte_order_conversion_produces_canonical_rgba() {
+        assert_eq!(cpu_bytes_to_rgba(&[10, 20, 30, 40]), vec![20, 30, 40, 10]);
+        assert_eq!(surfel_bytes_to_rgba(&[10, 40, 30, 20]), vec![20, 30, 40, 10]);
+    }
+
+    #[test]
+    fn shading_error_is_measured_only_where_both_frames_have_surface_coverage() {
+        let reference = [255, 10, 20, 30, 255, 40, 50, 60, 0, 0, 0, 0];
+        let candidate = [255, 10, 20, 30, 255, 45, 55, 65, 255, 90, 90, 90];
+        assert_eq!(mean_shading_byte_error(&reference, &candidate), 5.0);
     }
 
     #[test]
