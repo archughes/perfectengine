@@ -438,9 +438,13 @@ async fn main() {
         let event_callback = event_handler.handle_events(&mut view_state, &mut light);
         match event_callback {
             Some(EventCallback::Quit) => break 'running,
-            Some(EventCallback::Resized(w, h)) => {
+            Some(EventCallback::Resized(w, h)) if w > 0 && h > 0 => {
                 renderer.resize(w, h);
                 view_state.scale = SCALE * (w as f32 / width as f32).min(h as f32 / height as f32);
+            }
+            Some(EventCallback::Resized(_, _)) => {
+                // SDL can report a zero-sized drawable while a window is minimized.
+                // Keep the last valid render target until it becomes visible again.
             }
             None => {}
         }
