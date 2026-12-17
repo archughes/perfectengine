@@ -150,7 +150,7 @@ async fn main() {
             count
         );
         println!("GEOMETRY PATH: tea_pot.stp -> mesh_output.msh nodes/elements -> oriented surfels");
-        Box::new(SurfelRenderer::new(canvas, &texture_creator, surfels))
+        Box::new(SurfelRenderer::new_legacy_lighting(canvas, &texture_creator, surfels))
     } else if surfel_demo {
         let sampling_started = Instant::now();
         let scene = build_surfel_demo_scene()

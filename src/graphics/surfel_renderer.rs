@@ -120,6 +120,7 @@ pub struct SurfelRenderer<'a> {
     texture_creator: &'a TextureCreator<WindowContext>,
     texture: sdl2::render::Texture<'a>,
     surfels: Vec<PreparedSurfel>,
+    normal_lighting: bool,
     canvas_width: u32,
     canvas_height: u32,
     depth_buffer: Vec<f32>,
@@ -133,6 +134,24 @@ impl SurfelRenderer<'_> {
         canvas: sdl2::render::Canvas<sdl2::video::Window>,
         texture_creator: &'a TextureCreator<WindowContext>,
         surfels: Vec<RenderSurfel>,
+    ) -> SurfelRenderer<'a> {
+        Self::new_with_lighting(canvas, texture_creator, surfels, true)
+    }
+
+    /// Uses the legacy Pixel renderer's distance-only lighting for visual comparisons.
+    pub fn new_legacy_lighting<'a>(
+        canvas: sdl2::render::Canvas<sdl2::video::Window>,
+        texture_creator: &'a TextureCreator<WindowContext>,
+        surfels: Vec<RenderSurfel>,
+    ) -> SurfelRenderer<'a> {
+        Self::new_with_lighting(canvas, texture_creator, surfels, false)
+    }
+
+    fn new_with_lighting<'a>(
+        canvas: sdl2::render::Canvas<sdl2::video::Window>,
+        texture_creator: &'a TextureCreator<WindowContext>,
+        surfels: Vec<RenderSurfel>,
+        normal_lighting: bool,
     ) -> SurfelRenderer<'a> {
         let (canvas_width, canvas_height) = canvas.output_size().unwrap();
         let texture = texture_creator
@@ -149,6 +168,7 @@ impl SurfelRenderer<'_> {
             texture_creator,
             texture,
             surfels,
+            normal_lighting,
             canvas_width,
             canvas_height,
             depth_buffer: vec![f32::NEG_INFINITY; pixel_count],
@@ -164,6 +184,7 @@ impl Renderer<'_> for SurfelRenderer<'_> {
             &self.surfels,
             view_state,
             light,
+            self.normal_lighting,
             self.canvas_width,
             self.canvas_height,
             &mut self.depth_buffer,
@@ -226,6 +247,7 @@ pub(crate) fn render_surfel_frame(
         &prepared,
         view_state,
         light,
+        true,
         canvas_width,
         canvas_height,
         &mut depth_buffer,
@@ -239,6 +261,7 @@ fn render_prepared_surfel_frame_into(
     surfels: &[PreparedSurfel],
     view_state: &ViewState,
     light: &Light,
+    normal_lighting: bool,
     canvas_width: u32,
     canvas_height: u32,
     depth_buffer: &mut [f32],
@@ -303,7 +326,13 @@ fn render_prepared_surfel_frame_into(
         let center_x = center.0 as f32 + 0.5;
         let center_y = center.1 as f32 + 0.5;
 
-        let lit_color = shade_surfel(world_position, world_normal, surfel.color, light);
+        let lit_color = shade_surfel(
+            world_position,
+            world_normal,
+            surfel.color,
+            light,
+            normal_lighting,
+        );
 
         // Subpixel surfels are point samples at this resolution. Drawing a
         // one-pixel footprint is sharper and cheaper than testing a tiny ellipse
@@ -452,20 +481,39 @@ fn cross(left: SurfelVec3, right: SurfelVec3) -> SurfelVec3 {
     )
 }
 
-fn shade_surfel(position: SurfelVec3, normal: SurfelVec3, color: [f32; 4], light: &Light) -> [u8; 4] {
+fn shade_surfel(
+    position: SurfelVec3,
+    normal: SurfelVec3,
+    color: [f32; 4],
+    light: &Light,
+    normal_lighting: bool,
+) -> [u8; 4] {
     let to_light = SurfelVec3::new(light.x, light.y, light.z) - position;
-    let distance_sq = to_light.dot(to_light).max(1.0);
-    let inverse_distance = distance_sq.sqrt().recip();
-    let diffuse = (normal.dot(to_light) * inverse_distance).max(0.0);
-    let attenuation = (light.intensity.max(0.0) * inverse_distance).clamp(0.0, 1.0);
-    let brightness = 0.18 + 0.82 * diffuse * attenuation;
-    let red = (color[0] * brightness).clamp(0.0, 1.0);
-    let green = (color[1] * brightness).clamp(0.0, 1.0);
-    let blue = (color[2] * brightness).clamp(0.0, 1.0);
-    let alpha = color[3].clamp(0.0, 1.0);
+    let distance_sq = to_light.dot(to_light);
+    let inverse_distance = distance_sq.max(f32::MIN_POSITIVE).sqrt().recip();
+
+    let (red, green, blue) = if normal_lighting {
+        let diffuse = (normal.dot(to_light) * inverse_distance).max(0.0);
+        let attenuation = (light.intensity.max(0.0) * inverse_distance).clamp(0.0, 1.0);
+        let brightness = 0.18 + 0.82 * diffuse * attenuation;
+        (
+            (color[0] * brightness).clamp(0.0, 1.0),
+            (color[1] * brightness).clamp(0.0, 1.0),
+            (color[2] * brightness).clamp(0.0, 1.0),
+        )
+    } else {
+        // Match Operations::apply_lighting: color is attenuated by intensity /
+        // distance, without a normal term or an added ambient component.
+        let attenuation = light.intensity * inverse_distance;
+        (
+            (color[0] * attenuation).clamp(0.0, 1.0),
+            (color[1] * attenuation).clamp(0.0, 1.0),
+            (color[2] * attenuation).clamp(0.0, 1.0),
+        )
+    };
 
     [
-        (alpha * 255.0) as u8,
+        (color[3].clamp(0.0, 1.0) * 255.0) as u8,
         (blue * 255.0) as u8,
         (green * 255.0) as u8,
         (red * 255.0) as u8,
@@ -474,7 +522,7 @@ fn shade_surfel(position: SurfelVec3, normal: SurfelVec3, color: [f32; 4], light
 
 #[cfg(test)]
 mod tests {
-    use super::{RenderSurfel, Rotation3, SurfelVec3, render_surfel_frame};
+    use super::{RenderSurfel, Rotation3, SurfelVec3, render_surfel_frame, shade_surfel};
     use crate::graphics::operations::Operations;
     use crate::types::{light::Light, view_state::ViewState};
 
@@ -591,6 +639,27 @@ mod tests {
             occupied_pixels(&frame) > 1,
             "near-edge-on surfel vanished because its projected minor radius was subpixel"
         );
+    }
+
+    #[test]
+    fn teapot_legacy_lighting_matches_across_surface_normals() {
+        let position = SurfelVec3::new(0.0, 0.0, 0.0);
+        let color = [0.8, 0.4, 0.2, 1.0];
+        let front = shade_surfel(
+            position,
+            SurfelVec3::new(0.0, 0.0, 1.0),
+            color,
+            &light(),
+            false,
+        );
+        let back = shade_surfel(
+            position,
+            SurfelVec3::new(0.0, 0.0, -1.0),
+            color,
+            &light(),
+            false,
+        );
+        assert_eq!(front, back);
     }
 
     #[test]

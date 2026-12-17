@@ -102,7 +102,7 @@ cargo run --release -- teapot-surfel framerate
 cargo run --release -- cpu teapot framerate
 ```
 
-Both modes read the same `mesh_output.msh`, preserve its node positions and point count, use the same initial mesh rotation and application camera, and keep the original texture colors. The default `teapot` uses WGPU while `teapot-surfel` is the CPU reference path; use `cpu teapot` for a same-backend frame-time comparison. The surfel mode derives vertex normals from the MSH triangle/quad elements. At the default camera distance, subpixel surfels render as crisp one-pixel samples; when zoomed enough to resolve their area, they render as oriented disks. Tangent frames are prepared once at load time rather than rebuilt every frame.
+Both modes read the same `mesh_output.msh`, preserve its node positions and point count, use the same initial mesh rotation and application camera, and keep the original texture colors. The default `teapot` uses WGPU while `teapot-surfel` is the CPU reference path; use `cpu teapot` for a same-backend frame-time comparison. The surfel mode derives vertex normals from the MSH triangle/quad elements and renders an approximately equal-area disk for each original 2x2 Pixel sample at the default camera. It uses the original distance-only lighting for a fair appearance comparison; the implicit-field demo continues to use normal-based diffuse lighting. Tangent frames are prepared once at load time rather than rebuilt every frame.
 
 The original full application remains available with the existing command:
 

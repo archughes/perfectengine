@@ -129,9 +129,10 @@ pub async fn load_msh_file_as_surfels(id: u32) -> (Vec<RenderSurfel>, usize) {
         .map(|(pixel, normal)| RenderSurfel {
             position: SurfelVec3::new(pixel.x, pixel.y, pixel.z),
             normal,
-            // The original mesh path uses size_factor=1.0; surfel radius is
-            // half the corresponding diameter.
-            radius: pixel.size_factor.abs().max(1.0e-4) * 0.5,
+            // The original Pixel path paints a 2x2 block at the default
+            // camera. A radius of 0.8 gives an approximately equal-area disk
+            // after projection, rather than collapsing every sample to one pixel.
+            radius: pixel.size_factor.abs().max(1.0e-4) * 0.8,
             color: [pixel.r, pixel.g, pixel.b, pixel.a],
         })
         .collect();
