@@ -603,6 +603,7 @@ fn run_sampled_sdf_case(
         points.len() as f64 * 1000.0 / source_stats.mean_ms;
     let grid_queries_per_second =
         points.len() as f64 * 1000.0 / grid_stats.mean_ms;
+    let grid_speedup_vs_tree = source_stats.mean_ms / grid_stats.mean_ms;
     let checksum_delta = (source_checksum - grid_checksum).abs();
 
     format!(
@@ -621,6 +622,7 @@ fn run_sampled_sdf_case(
             "\"sampled_grid_query_ms\":{{\"mean\":{:.6},\"median\":{:.6},\"p95\":{:.6},\"max\":{:.6}}},",
             "\"source_tree_queries_per_second\":{:.2},",
             "\"sampled_grid_queries_per_second\":{:.2},",
+            "\"sampled_grid_speedup_vs_tree\":{:.6},",
             "\"query_checksum_delta\":{:.10},",
             "\"interpolation_error\":{{\"mean_absolute\":{:.10},\"rms\":{:.10},\"p95_absolute\":{:.10},\"max_absolute\":{:.10}}}",
             "}"
@@ -646,6 +648,7 @@ fn run_sampled_sdf_case(
         grid_stats.max_ms,
         source_queries_per_second,
         grid_queries_per_second,
+        grid_speedup_vs_tree,
         checksum_delta,
         mean_absolute_error,
         rms_error,
