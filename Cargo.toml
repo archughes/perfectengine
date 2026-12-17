@@ -16,8 +16,8 @@ sdl2 = "0.38.0"
 [target.'cfg(not(target_os = "android"))'.dependencies]
 sdl2 = { version = "0.38.0", features = ["bundled"] }
 
-[dependencies.wesl]
-version = "0.6.0"
+[dependencies.wesl-core]
+version = "0.1.0"
 
 [build-dependencies]
 wesl = "0.6.0"
