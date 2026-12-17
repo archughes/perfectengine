@@ -164,6 +164,7 @@ def main():
             "configuration_id", "renderer", "scene", "samples",
             "width", "height", "status", "initialization_ms",
             "geometry_generation_ms", "renderer_load_ms", "estimated_gpu_buffer_bytes",
+            "estimated_static_geometry_upload_bytes", "estimated_frame_input_upload_bytes_per_frame",
             "renderer_work_ms", "presentation_ms",
 
         ]
