@@ -43,7 +43,9 @@ struct TransformedSurfel {
 
 struct BatchParams {
     base_index: u32,
-    padding: vec3<u32>,
+    padding0: u32,
+    padding1: u32,
+    padding2: u32,
 };
 
 @group(0) @binding(0) var<uniform> uniforms: Uniforms;
