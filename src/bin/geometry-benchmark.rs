@@ -786,6 +786,7 @@ fn result_json(
     legacy_pixel_count: usize,
     legacy_pixel_bytes: usize,
     legacy_pixel_checksum: f64,
+    field_query_comparison: &str,
     render_comparison: &str,
 ) -> String {
     let mut sorted = timings.to_vec();
@@ -794,7 +795,7 @@ fn result_json(
     format!(
         concat!(
             "{{\n",
-            "  \"schema_version\": 4,\n",
+            "  \"schema_version\": 5,\n",
             "  \"benchmark\": \"adaptive_surfel_generation\",\n",
             "  \"shape\": \"{}\",\n",
             "  \"target_error\": {:.6},\n",
@@ -817,6 +818,7 @@ fn result_json(
             "  \"coverage_distance\": {{\"mean\": {:.8}, \"median\": {:.8}, \"p95\": {:.8}, \"max\": {:.8}}},\n",
             "  \"coverage_within_target_error_fraction\": {:.8},\n",
             "  \"coverage_max_distance_over_target_error\": {:.8},\n",
+            "  \"field_query_comparison\": {},\n",
             "  \"render_comparison\": {}\n",
             "}}\n"
         ),
@@ -835,6 +837,7 @@ fn result_json(
         size_of::<crate::types::pixel::Pixel>(),
         legacy_pixel_bytes,
         legacy_pixel_checksum,
+        field_query_comparison,
         result.visited_cells,
         result.rejected_cells,
         result.leaf_cells,
@@ -865,6 +868,10 @@ fn main() {
     );
     let output = argument(&args, "--output", "");
     let render_enabled = args.iter().any(|value| value == "--render-comparison");
+    let field_query_enabled = args.iter().any(|value| value == "--field-query-comparison");
+    let field_query_count = positive_usize(&args, "--field-query-count", 65_536);
+    let field_query_warmups = positive_usize(&args, "--field-query-warmup-runs", 2);
+    let field_query_measured = positive_usize(&args, "--field-query-measure-runs", 10);
     let render_width = positive_usize(&args, "--render-width", 512) as u32;
     let render_height = positive_usize(&args, "--render-height", 512) as u32;
     let render_pixels_per_unit =
@@ -913,6 +920,18 @@ fn main() {
             + f64::from(pixel.b) + f64::from(pixel.a)
             + f64::from(pixel.size_factor)
     });
+    let field_query_comparison = if field_query_enabled {
+        run_field_query_comparison(
+            &shape,
+            &field,
+            extent,
+            field_query_count,
+            field_query_warmups,
+            field_query_measured,
+        )
+    } else {
+        "null".to_string()
+    };
     let render_comparison = if render_enabled {
         run_render_comparison(
             &shape,
@@ -944,6 +963,7 @@ fn main() {
         legacy_pixels.len(),
         legacy_pixel_allocation_bytes,
         legacy_pixel_checksum,
+        &field_query_comparison,
         &render_comparison,
     );
 
