@@ -87,6 +87,7 @@ pub struct SurfelRenderer<'a> {
 }
 
 impl SurfelRenderer<'_> {
+    #[allow(dead_code)]
     pub fn new<'a>(
         canvas: sdl2::render::Canvas<sdl2::video::Window>,
         texture_creator: &'a TextureCreator<WindowContext>,

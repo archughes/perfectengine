@@ -433,14 +433,15 @@ impl SamplingState<'_> {
 
             // Edge crossings alone leave broad parts of each leaf supported only
             // by disks centered on its boundary. Project the leaf center as an
-            // additional coverage sample when it is not near an edge crossing.
+            // additional coverage sample only when the nearest edge sample's
+            // support disk does not already cover the projected center.
             if let Some(center_sample) = self.project_to_surface(cell.center(), cell)? {
                 let nearest_edge_sample = intersections
                     .iter()
                     .map(|point| (*point - center_sample).length())
                     .fold(f32::INFINITY, f32::min);
 
-                if nearest_edge_sample > 0.25 * diagonal {
+                if nearest_edge_sample > 0.5 * diagonal {
                     self.emit_surfel(center_sample, 0.5 * diagonal)?;
                 }
             }
