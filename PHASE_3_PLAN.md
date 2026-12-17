@@ -171,3 +171,32 @@ No Rapier dependency, collider integration, procedural world systems, or destruc
 - Pfister et al., **Surfels: Surface Elements as Rendering Primitives**, SIGGRAPH 2000. Defines surfels as surface primitives without explicit connectivity and discusses per-surfel depth, color, and normals: https://www.merl.com/publications/TR2000-10
 - Carrera et al., **Dual Contouring of Signed Distance Data**, SIGGRAPH 2026. Relevant to later extraction of explicit meshes from sampled distance data, especially sharp features: https://gatc.cs.columbia.edu/projects/dual-contouring-of-signed-distance-data.html
 - Rapier, **Colliders**. Reference for the separate future physics representation and collider-shape constraints: https://rapier.rs/docs/user_guides/rust/colliders/
+
+
+## 12. Implementation progress
+
+### 12.1 CPU implicit-field reference evaluator
+
+Added `src/geometry/implicit.rs` as the first Phase 3 implementation slice. It is CPU-only and does not alter the legacy renderers or WESL shaders.
+
+Current features:
+- `Vec3` math for geometry queries.
+- Exact primitive signed-distance evaluators for sphere, rounded box, and capsule.
+- Union, intersection, and subtraction composition with material selection.
+- Explicit `DistanceQuality` metadata: exact primitive distance versus approximate CSG distance.
+- A conservative Lipschitz bound carried with each sample.
+- Translation, X/Y/Z Euler rotation, and positive uniform-scale transforms.
+- Central-difference outward normal estimation.
+- Input validation and analytic unit tests for primitives, CSG, transforms, normals, and invalid inputs.
+
+The evaluator uses an expression tree rather than arbitrary closures. This keeps the CPU API testable while leaving a path to flatten the program into a GPU-friendly instruction representation later.
+
+**Validation status:** source and tests are committed on the Phase 3 branch, but have not yet been compiled or executed locally. Do not proceed to sampler integration or GPU field evaluation until the local test run passes and any failures are fixed.
+
+### 12.2 Immediate next work
+
+After the evaluator is validated:
+1. Add a bounded object-space AABB and deterministic adaptive surfel sampler.
+2. Measure surface coverage and maximum point-to-field error against analytic sphere, rounded box, and capsule fixtures.
+3. Convert the generated surfels into legacy `Pixel` splats through a comparison adapter.
+4. Only then benchmark and decide whether a packed WESL surfel/field representation is justified.
