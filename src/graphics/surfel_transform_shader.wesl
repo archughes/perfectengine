@@ -102,7 +102,10 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
     ) + vec3<f32>(uniforms.camera_x, uniforms.camera_y, uniforms.camera_z);
 
     let denominator = uniforms.camera_z - uniforms.ref_z;
-    let scale_factor = uniforms.scale / denominator;
+    var scale_factor = 0.0;
+    if (denominator != 0.0) {
+        scale_factor = uniforms.scale / denominator;
+    }
     var screen = vec4<f32>(0.0);
 
     if (uniforms.camera_z - camera_position.z >= uniforms.z_offset
