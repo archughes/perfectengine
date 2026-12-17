@@ -66,6 +66,9 @@ foreach ($mode in $modes) {
     if ($outputText -notmatch "SMOKE TEST COMPLETE: $SmokeFrames frames rendered") {
         throw "Renderer smoke test '$mode' did not complete the requested frame count."
     }
+    if ($outputText -match "Ignoring resize to") {
+        throw "Renderer smoke test '$mode' rejected the requested resize."
+    }
 
     if (-not $AllowGpuFallback -and $mode -in @("legacy-gpu", "surfel-gpu") -and $outputText -match "RENDERER FALLBACK:") {
         throw "Renderer '$mode' fell back to CPU on this target. Review the adapter/limit message; use -AllowGpuFallback only to validate fallback operation."
