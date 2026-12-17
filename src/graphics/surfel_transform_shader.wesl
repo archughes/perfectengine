@@ -41,17 +41,9 @@ struct TransformedSurfel {
     color: vec4<f32>,
 };
 
-struct BatchParams {
-    base_index: u32,
-    padding0: u32,
-    padding1: u32,
-    padding2: u32,
-};
-
 @group(0) @binding(0) var<uniform> uniforms: Uniforms;
 @group(0) @binding(1) var<storage, read> source_surfels: array<GpuSurfel>;
 @group(0) @binding(2) var<storage, read_write> transformed_surfels: array<TransformedSurfel>;
-@group(0) @binding(3) var<uniform> batch: BatchParams;
 
 fn rotate(v: vec3<f32>, angle: vec3<f32>) -> vec3<f32> {
     let cos_x = cos(angle.x);
