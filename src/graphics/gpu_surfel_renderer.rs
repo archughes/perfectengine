@@ -886,6 +886,12 @@ impl Renderer<'_> for GpuSurfelRenderer<'_> {
                 .texture_creator
                 .create_texture_streaming(PixelFormatEnum::RGBA8888, width, height)
                 .expect("could not recreate SDL texture after native surfel resize");
+        } else {
+            eprintln!(
+                "Ignoring resize to {}x{}: exceeds native surfel adapter limits; retaining the previous framebuffer.",
+                width,
+                height,
+            );
         }
     }
 
