@@ -5,7 +5,7 @@
 mod types;
 
 #[allow(dead_code)]
-#[path = "geometry_benchmark_graphics.rs"]
+#[path = "geometry_benchmark_graphics/mod.rs"]
 mod graphics;
 
 #[allow(dead_code)]
@@ -670,7 +670,7 @@ mod tests {
         reference_surface_points,
     };
     use crate::geometry::{
-        implicit::{FieldProgram, Vec3},
+        implicit::Vec3,
         sampling::{AdaptiveSurfelSampler, SamplerConfig, Surfel},
     };
     use crate::graphics::cpu_renderer::render_cpu_frame;
