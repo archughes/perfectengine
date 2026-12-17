@@ -111,8 +111,8 @@ async fn main() {
     let mut width: Option<u32> = None;
     let mut height: Option<u32> = None;
 
-    let width_regex = Regex::new(r"^w=(\\d+)$").unwrap();
-    let height_regex = Regex::new(r"^h=(\\d+)$").unwrap();
+    let width_regex = Regex::new(r"^w=(\d+)$").unwrap();
+    let height_regex = Regex::new(r"^h=(\d+)$").unwrap();
 
     let args: Vec<String> = env::args().collect();
     let renderer_mode = parse_renderer_mode(&args[1..]).unwrap_or_else(|error| {
@@ -328,7 +328,7 @@ async fn main() {
         intensity: 500.0,
     };
 
-    println!("\\nFULLSCREEN:   {}\\t\\tWIDTH: {}\\t\\tHEIGHT: {}", fullscreen, width, height);
+    println!("\nFULLSCREEN:   {}\t\tWIDTH: {}\t\tHEIGHT: {}", fullscreen, width, height);
     println!("FPS LIMIT: {:5}\\t\\tSAMPLE COUNT: {:10}", FPS, sample_count);
     'running: loop {
         let process_start = Instant::now();
@@ -348,7 +348,7 @@ async fn main() {
         let process_duration = process_start.elapsed();
         if framerate_log {
             print!(
-                "\\rFRAME TIME: {:4}ms\\t\\tFRAME RATE: {:4}",
+                "\rFRAME TIME: {:4}ms\t\tFRAME RATE: {:4}",
                 process_duration.as_millis(),
                 1000 / process_duration.as_millis().max(1)
             )
