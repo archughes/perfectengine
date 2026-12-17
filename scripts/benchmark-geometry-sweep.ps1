@@ -22,10 +22,16 @@ if ($MeasureRuns -lt 1) {
 if ($ReferenceSamples -lt 1) {
     throw "ReferenceSamples must be at least 1."
 }
-if ($TargetErrors.Count -eq 0 -or @($TargetErrors | Where-Object { $_ -le 0 }) .Count -gt 0) {
-    throw "TargetErrors must contain only positive values."
+$invalidTargets = @($TargetErrors | Where-Object {
+    $_ -le 0 -or [double]::IsNaN($_) -or [double]::IsInfinity($_)
+})
+if ($TargetErrors.Count -eq 0 -or $invalidTargets.Count -gt 0) {
+    throw "TargetErrors must contain only finite positive values."
 }
-if ($Shapes.Count -eq 0 -or @($Shapes | Where-Object { $_ -notin @("sphere", "rounded-box", "capsule") }).Count -gt 0) {
+$invalidShapes = @($Shapes | Where-Object {
+    $_ -notin @("sphere", "rounded-box", "capsule")
+})
+if ($Shapes.Count -eq 0 -or $invalidShapes.Count -gt 0) {
     throw "Shapes may contain only sphere, rounded-box, and capsule."
 }
 
@@ -94,7 +100,7 @@ try {
                 WithinTargetPercent = [Math]::Round(100.0 * $metrics.coverage_within_target_error_fraction, 2)
                 MaxCoverageOverTarget = $metrics.coverage_max_distance_over_target_error
                 MaximumSurfaceResidual = $metrics.maximum_surface_residual
-                JsonFile = [System.IO.Path]::GetRelativePath($repoRoot, $jsonPath)
+                JsonFile = $jsonPath
             }
         }
     }
