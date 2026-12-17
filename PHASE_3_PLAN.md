@@ -333,3 +333,16 @@ Added four tests to probe cases not represented by the original three convex fix
 - **Close parallel surfaces:** thin subtractive spherical shell; verifies both inner and outer zero surfaces are sampled and covered.
 
 These tests are intended to expose limitations in cell rejection, edge intersection, projection fallback, and deduplication. They have been committed but are not yet locally validated. A failure should be treated as a sampler defect to investigate, not weakened by relaxing tolerances without geometric justification.
+
+
+### 12.11 User-reported adversarial test validation
+
+The user ran the three test binaries after adding the four adversarial sampler tests. All passed:
+
+| Test binary | Passed |
+|---|---:|
+| `perfectengine` | 32 |
+| `perfectengine-benchmark` | 24 |
+| `geometry-benchmark` | 23 |
+
+The `perfectengine` count includes the four new sampler tests for disconnected unions, thin capsules, CSG intersections, and thin subtractive shells. The 23 geometry-benchmark tests include the geometry module's tests compiled through the standalone benchmark target. These are user-reported test results; this handback did not include a fresh `cargo check --all-targets` output or updated release benchmark timings after the adversarial tests.
