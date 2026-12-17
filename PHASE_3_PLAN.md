@@ -249,3 +249,8 @@ Six sampler tests are included:
 - invalid configuration and insufficient subdivision depth are reported.
 
 **Sampler validation status:** committed to the Phase 3 branch but not yet compiled or executed on the user's machine. The sampler test additions raise the expected `perfectengine` test count to 27 (10 existing + 7 implicit + 4 texture-coordinate regression + 6 sampler tests). The benchmark binary does not import `geometry`; its expected count is 24 (20 existing + 4 texture-coordinate regression tests). Confirm actual counts from local output rather than treating these expectations as test results.
+
+
+### 12.5 Legacy Pixel comparison adapter
+
+Added `SamplingResult::to_pixels` as a deliberately narrow bridge to the existing point-splat renderer. Callers provide a material-ID-to-RGBA mapping; the adapter preserves object ID and sample positions, and maps the surfel diameter to the legacy `size_factor`. The current renderer has no normal or material system, so normals are not represented in the converted Pixel data. One adapter test checks the mapping. This enables controlled visual comparison without replacing or modifying the renderer.
