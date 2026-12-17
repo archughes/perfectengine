@@ -25,6 +25,9 @@ pub struct SurfelRenderer<'a> {
     surfels: Vec<RenderSurfel>,
     canvas_width: u32,
     canvas_height: u32,
+    depth_buffer: Vec<f32>,
+    color_buffer: Vec<[u8; 4]>,
+    frame_rgba: Vec<u8>,
 }
 
 impl SurfelRenderer<'_> {
@@ -38,6 +41,7 @@ impl SurfelRenderer<'_> {
             .create_texture_streaming(PixelFormatEnum::RGBA8888, canvas_width, canvas_height)
             .unwrap();
 
+        let pixel_count = canvas_width as usize * canvas_height as usize;
         SurfelRenderer {
             canvas,
             texture_creator,
@@ -45,22 +49,28 @@ impl SurfelRenderer<'_> {
             surfels,
             canvas_width,
             canvas_height,
+            depth_buffer: vec![f32::NEG_INFINITY; pixel_count],
+            color_buffer: vec![[0; 4]; pixel_count],
+            frame_rgba: Vec::with_capacity(pixel_count * 4),
         }
     }
 }
 
 impl Renderer<'_> for SurfelRenderer<'_> {
     fn render(&mut self, view_state: &ViewState, light: &Light) {
-        let pixel_data = render_surfel_frame(
+        render_surfel_frame_into(
             &self.surfels,
             view_state,
             light,
             self.canvas_width,
             self.canvas_height,
+            &mut self.depth_buffer,
+            &mut self.color_buffer,
+            &mut self.frame_rgba,
         );
 
         self.texture
-            .update(None, &pixel_data, self.canvas_width as usize * 4)
+            .update(None, &self.frame_rgba, self.canvas_width as usize * 4)
             .unwrap();
         self.canvas.clear();
         self.canvas.copy(&self.texture, None, None).unwrap();
@@ -79,6 +89,11 @@ impl Renderer<'_> for SurfelRenderer<'_> {
     fn resize(&mut self, width: u32, height: u32) {
         self.canvas_width = width;
         self.canvas_height = height;
+        let pixel_count = width as usize * height as usize;
+        self.depth_buffer.resize(pixel_count, f32::NEG_INFINITY);
+        self.color_buffer.resize(pixel_count, [0; 4]);
+        self.frame_rgba.clear();
+        self.frame_rgba.reserve(pixel_count.saturating_mul(4));
         self.texture = self
             .texture_creator
             .create_texture_streaming(PixelFormatEnum::RGBA8888, width, height)
@@ -94,12 +109,41 @@ pub(crate) fn render_surfel_frame(
     canvas_height: u32,
 ) -> Vec<u8> {
     let pixel_count = canvas_width as usize * canvas_height as usize;
-    if canvas_width == 0 || canvas_height == 0 {
-        return Vec::new();
-    }
-
     let mut depth_buffer = vec![f32::NEG_INFINITY; pixel_count];
     let mut color_buffer = vec![[0u8; 4]; pixel_count];
+    let mut rgba = Vec::with_capacity(pixel_count * 4);
+    render_surfel_frame_into(
+        surfels,
+        view_state,
+        light,
+        canvas_width,
+        canvas_height,
+        &mut depth_buffer,
+        &mut color_buffer,
+        &mut rgba,
+    );
+    rgba
+}
+
+fn render_surfel_frame_into(
+    surfels: &[RenderSurfel],
+    view_state: &ViewState,
+    light: &Light,
+    canvas_width: u32,
+    canvas_height: u32,
+    depth_buffer: &mut [f32],
+    color_buffer: &mut [[u8; 4]],
+    rgba: &mut Vec<u8>,
+) {
+    let pixel_count = canvas_width as usize * canvas_height as usize;
+    if canvas_width == 0 || canvas_height == 0 {
+        rgba.clear();
+        return;
+    }
+    assert_eq!(depth_buffer.len(), pixel_count);
+    assert_eq!(color_buffer.len(), pixel_count);
+    depth_buffer.fill(f32::NEG_INFINITY);
+    color_buffer.fill([0; 4]);
     let object_angles = Vec3::new(view_state.angle_x, view_state.angle_y, view_state.angle_z);
     let camera_angles = Vec3::new(
         -view_state.c_angle_x,
@@ -108,7 +152,8 @@ pub(crate) fn render_surfel_frame(
     );
     let scale_factor = view_state.scale / (view_state.camera_z - view_state.ref_z);
     if !scale_factor.is_finite() || scale_factor == 0.0 {
-        return vec![0; pixel_count * 4];
+        rgba.clear();
+        return;
     }
 
     for surfel in surfels {
@@ -116,6 +161,9 @@ pub(crate) fn render_surfel_frame(
             continue;
         }
         let Some(normal) = surfel.normal.normalized() else {
+            continue;
+        };
+        let Some(world_normal) = rotate(normal, object_angles).normalized() else {
             continue;
         };
         if !surfel.position.x.is_finite()
@@ -196,7 +244,7 @@ pub(crate) fn render_surfel_frame(
             continue;
         }
 
-        let lit_color = shade_surfel(world_position, normal, surfel.color, light);
+        let lit_color = shade_surfel(world_position, world_normal, surfel.color, light);
         let axis_u_length_sq = axis_u.0 * axis_u.0 + axis_u.1 * axis_u.1;
         let axis_v_length_sq = axis_v.0 * axis_v.0 + axis_v.1 * axis_v.1;
         let line_axis = if axis_u_length_sq >= axis_v_length_sq {
@@ -237,11 +285,10 @@ pub(crate) fn render_surfel_frame(
         }
     }
 
-    let mut rgba = Vec::with_capacity(pixel_count * 4);
-    for color in color_buffer {
-        rgba.extend_from_slice(&color);
+    rgba.clear();
+    for color in color_buffer.iter() {
+        rgba.extend_from_slice(color);
     }
-    rgba
 }
 
 fn rotate(value: Vec3, angles: Vec3) -> Vec3 {
