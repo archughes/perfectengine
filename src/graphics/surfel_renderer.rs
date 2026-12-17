@@ -1,0 +1,382 @@
+use sdl2::{pixels::PixelFormatEnum, render::TextureCreator, video::WindowContext};
+
+use crate::geometry::implicit::Vec3;
+use crate::types::{
+    light::Light,
+    pixel::Pixel,
+    renderer::Renderer,
+    view_state::ViewState,
+};
+use super::operations::Operations;
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct RenderSurfel {
+    pub position: Vec3,
+    pub normal: Vec3,
+    pub radius: f32,
+    pub color: [f32; 4],
+}
+
+pub struct SurfelRenderer<'a> {
+    canvas: sdl2::render::Canvas<sdl2::video::Window>,
+    #[allow(dead_code)]
+    texture_creator: &'a TextureCreator<WindowContext>,
+    texture: sdl2::render::Texture<'a>,
+    surfels: Vec<RenderSurfel>,
+    canvas_width: u32,
+    canvas_height: u32,
+}
+
+impl SurfelRenderer<'_> {
+    pub fn new<'a>(
+        canvas: sdl2::render::Canvas<sdl2::video::Window>,
+        texture_creator: &'a TextureCreator<WindowContext>,
+        surfels: Vec<RenderSurfel>,
+    ) -> SurfelRenderer<'a> {
+        let (canvas_width, canvas_height) = canvas.output_size().unwrap();
+        let texture = texture_creator
+            .create_texture_streaming(PixelFormatEnum::RGBA8888, canvas_width, canvas_height)
+            .unwrap();
+
+        SurfelRenderer {
+            canvas,
+            texture_creator,
+            texture,
+            surfels,
+            canvas_width,
+            canvas_height,
+        }
+    }
+}
+
+impl Renderer<'_> for SurfelRenderer<'_> {
+    fn render(&mut self, view_state: &ViewState, light: &Light) {
+        let pixel_data = render_surfel_frame(
+            &self.surfels,
+            view_state,
+            light,
+            self.canvas_width,
+            self.canvas_height,
+        );
+
+        self.texture
+            .update(None, &pixel_data, self.canvas_width as usize * 4)
+            .unwrap();
+        self.canvas.clear();
+        self.canvas.copy(&self.texture, None, None).unwrap();
+        self.canvas.present();
+    }
+
+    fn load_pixels(&mut self, new_pixels: Vec<Pixel>) {
+        self.surfels.extend(new_pixels.into_iter().map(|pixel| RenderSurfel {
+            position: Vec3::new(pixel.x, pixel.y, pixel.z),
+            normal: Vec3::new(0.0, 0.0, 1.0),
+            radius: pixel.size_factor.abs().max(1.0e-4) * 0.5,
+            color: [pixel.r, pixel.g, pixel.b, pixel.a],
+        }));
+    }
+
+    fn resize(&mut self, width: u32, height: u32) {
+        self.canvas_width = width;
+        self.canvas_height = height;
+        self.texture = self
+            .texture_creator
+            .create_texture_streaming(PixelFormatEnum::RGBA8888, width, height)
+            .unwrap();
+    }
+}
+
+pub(crate) fn render_surfel_frame(
+    surfels: &[RenderSurfel],
+    view_state: &ViewState,
+    light: &Light,
+    canvas_width: u32,
+    canvas_height: u32,
+) -> Vec<u8> {
+    let pixel_count = canvas_width as usize * canvas_height as usize;
+    if canvas_width == 0 || canvas_height == 0 {
+        return Vec::new();
+    }
+
+    let mut depth_buffer = vec![f32::NEG_INFINITY; pixel_count];
+    let mut color_buffer = vec![[0u8; 4]; pixel_count];
+    let object_angles = Vec3::new(view_state.angle_x, view_state.angle_y, view_state.angle_z);
+    let camera_angles = Vec3::new(
+        -view_state.c_angle_x,
+        -view_state.c_angle_y,
+        -view_state.c_angle_z,
+    );
+    let scale_factor = view_state.scale / (view_state.camera_z - view_state.ref_z);
+    if !scale_factor.is_finite() || scale_factor == 0.0 {
+        return vec![0; pixel_count * 4];
+    }
+
+    for surfel in surfels {
+        if !surfel.radius.is_finite() || surfel.radius <= 0.0 {
+            continue;
+        }
+        let Some(normal) = surfel.normal.normalized() else {
+            continue;
+        };
+        if !surfel.position.x.is_finite()
+            || !surfel.position.y.is_finite()
+            || !surfel.position.z.is_finite()
+        {
+            continue;
+        }
+
+        let rotated_position = rotate(surfel.position, object_angles);
+        let world_position = rotated_position
+            + Vec3::new(view_state.ref_x, view_state.ref_y, view_state.ref_z);
+        // Match the established CPU renderer: camera translation is applied
+        // after camera rotation, while the depth offset is applied before it.
+        let camera_position = rotate(
+            Vec3::new(
+                world_position.x,
+                world_position.y,
+                world_position.z - view_state.camera_z,
+            ),
+            camera_angles,
+        ) + Vec3::new(
+            view_state.camera_x,
+            view_state.camera_y,
+            view_state.camera_z,
+        );
+
+        if view_state.camera_z - camera_position.z < view_state.z_offset {
+            continue;
+        }
+
+        let center = Operations::project(
+            (camera_position.x, camera_position.y, camera_position.z),
+            scale_factor,
+            canvas_width as f32,
+            canvas_height as f32,
+        );
+        let center_x = center.0 as f32 + 0.5;
+        let center_y = center.1 as f32 + 0.5;
+
+        let helper = if normal.x.abs() < 0.8 {
+            Vec3::new(1.0, 0.0, 0.0)
+        } else {
+            Vec3::new(0.0, 1.0, 0.0)
+        };
+        let Some(tangent) = cross(normal, helper).normalized() else {
+            continue;
+        };
+        let Some(bitangent) = cross(normal, tangent).normalized() else {
+            continue;
+        };
+
+        let tangent_world = rotate(tangent * surfel.radius, object_angles);
+        let bitangent_world = rotate(bitangent * surfel.radius, object_angles);
+        let tangent_camera = rotate(tangent_world, camera_angles);
+        let bitangent_camera = rotate(bitangent_world, camera_angles);
+        let axis_u = (
+            tangent_camera.x * scale_factor,
+            -tangent_camera.y * scale_factor,
+        );
+        let axis_v = (
+            bitangent_camera.x * scale_factor,
+            -bitangent_camera.y * scale_factor,
+        );
+        let determinant = axis_u.0 * axis_v.1 - axis_u.1 * axis_v.0;
+
+        let extent_x = (axis_u.0.abs() + axis_v.0.abs())
+            .max(0.5)
+            .min(canvas_width as f32);
+        let extent_y = (axis_u.1.abs() + axis_v.1.abs())
+            .max(0.5)
+            .min(canvas_height as f32);
+        let min_x = ((center_x - extent_x).floor() as i32).max(0);
+        let max_x = ((center_x + extent_x).ceil() as i32).min(canvas_width as i32 - 1);
+        let min_y = ((center_y - extent_y).floor() as i32).max(0);
+        let max_y = ((center_y + extent_y).ceil() as i32).min(canvas_height as i32 - 1);
+        if min_x > max_x || min_y > max_y {
+            continue;
+        }
+
+        let lit_color = shade_surfel(world_position, normal, surfel.color, light);
+        let axis_u_length_sq = axis_u.0 * axis_u.0 + axis_u.1 * axis_u.1;
+        let axis_v_length_sq = axis_v.0 * axis_v.0 + axis_v.1 * axis_v.1;
+        let line_axis = if axis_u_length_sq >= axis_v_length_sq {
+            axis_u
+        } else {
+            axis_v
+        };
+        let line_length_sq =
+            (line_axis.0 * line_axis.0 + line_axis.1 * line_axis.1).max(1.0e-8);
+
+        for y in min_y..=max_y {
+            for x in min_x..=max_x {
+                let dx = x as f32 + 0.5 - center_x;
+                let dy = y as f32 + 0.5 - center_y;
+                let inside = if determinant.abs() > 1.0e-5 {
+                    let u = (dx * axis_v.1 - dy * axis_v.0) / determinant;
+                    let v = (axis_u.0 * dy - axis_u.1 * dx) / determinant;
+                    u * u + v * v <= 1.0
+                } else {
+                    let t = (dx * line_axis.0 + dy * line_axis.1) / line_length_sq;
+                    let clamped_t = t.clamp(-1.0, 1.0);
+                    let nearest_x = clamped_t * line_axis.0;
+                    let nearest_y = clamped_t * line_axis.1;
+                    let ex = dx - nearest_x;
+                    let ey = dy - nearest_y;
+                    t.abs() <= 1.0 && ex * ex + ey * ey <= 0.25
+                };
+
+                if !inside {
+                    continue;
+                }
+                let index = y as usize * canvas_width as usize + x as usize;
+                if camera_position.z > depth_buffer[index] {
+                    depth_buffer[index] = camera_position.z;
+                    color_buffer[index] = lit_color;
+                }
+            }
+        }
+    }
+
+    let mut rgba = Vec::with_capacity(pixel_count * 4);
+    for color in color_buffer {
+        rgba.extend_from_slice(&color);
+    }
+    rgba
+}
+
+fn rotate(value: Vec3, angles: Vec3) -> Vec3 {
+    let rotated = Operations::rotate(
+        (value.x, value.y, value.z),
+        (angles.x, angles.y, angles.z),
+    );
+    Vec3::new(rotated.0, rotated.1, rotated.2)
+}
+
+fn cross(left: Vec3, right: Vec3) -> Vec3 {
+    Vec3::new(
+        left.y * right.z - left.z * right.y,
+        left.z * right.x - left.x * right.z,
+        left.x * right.y - left.y * right.x,
+    )
+}
+
+fn shade_surfel(position: Vec3, normal: Vec3, color: [f32; 4], light: &Light) -> [u8; 4] {
+    let to_light = Vec3::new(light.x, light.y, light.z) - position;
+    let distance = to_light.length().max(1.0);
+    let diffuse = to_light
+        .normalized()
+        .map(|direction| normal.dot(direction).max(0.0))
+        .unwrap_or(1.0);
+    let attenuation = (light.intensity.max(0.0) / distance).clamp(0.0, 1.0);
+    let brightness = 0.18 + 0.82 * diffuse * attenuation;
+    let red = (color[0] * brightness).clamp(0.0, 1.0);
+    let green = (color[1] * brightness).clamp(0.0, 1.0);
+    let blue = (color[2] * brightness).clamp(0.0, 1.0);
+    let alpha = color[3].clamp(0.0, 1.0);
+
+    [
+        (alpha * 255.0) as u8,
+        (blue * 255.0) as u8,
+        (green * 255.0) as u8,
+        (red * 255.0) as u8,
+    ]
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{RenderSurfel, render_surfel_frame};
+    use crate::geometry::implicit::Vec3;
+    use crate::types::{light::Light, view_state::ViewState};
+
+    fn view_state() -> ViewState {
+        ViewState {
+            angle_x: 0.0,
+            angle_y: 0.0,
+            angle_z: 0.0,
+            c_angle_x: 0.0,
+            c_angle_y: 0.0,
+            c_angle_z: 0.0,
+            l_angle_x: 0.0,
+            l_angle_y: 0.0,
+            l_angle_z: 0.0,
+            camera_x: 0.0,
+            camera_y: 0.0,
+            camera_z: 10.0,
+            ref_x: 0.0,
+            ref_y: 0.0,
+            ref_z: 0.0,
+            z_offset: 1.0,
+            scale: 10.0,
+        }
+    }
+
+    fn light() -> Light {
+        Light { x: 0.0, y: 0.0, z: 10.0, intensity: 10.0 }
+    }
+
+    fn surfel(normal: Vec3, z: f32) -> RenderSurfel {
+        RenderSurfel {
+            position: Vec3::new(0.0, 0.0, z),
+            normal,
+            radius: 2.0,
+            color: [1.0, 0.0, 0.0, 1.0],
+        }
+    }
+
+    fn occupied_pixels(frame: &[u8]) -> usize {
+        frame.chunks_exact(4).filter(|pixel| pixel[0] > 0).count()
+    }
+
+    #[test]
+    fn empty_scene_is_transparent() {
+        let frame = render_surfel_frame(&[], &view_state(), &light(), 16, 16);
+        assert_eq!(frame, vec![0; 16 * 16 * 4]);
+    }
+
+    #[test]
+    fn front_facing_surfel_renders_a_filled_disk() {
+        let frame = render_surfel_frame(
+            &[surfel(Vec3::new(0.0, 0.0, 1.0), 0.0)],
+            &view_state(),
+            &light(),
+            16,
+            16,
+        );
+        assert!(occupied_pixels(&frame) > 4);
+    }
+
+    #[test]
+    fn edge_on_surfel_keeps_a_thin_projected_support() {
+        let frame = render_surfel_frame(
+            &[surfel(Vec3::new(1.0, 0.0, 0.0), 0.0)],
+            &view_state(),
+            &light(),
+            16,
+            16,
+        );
+        let occupied = occupied_pixels(&frame);
+        assert!(occupied >= 2);
+        assert!(occupied <= 8);
+    }
+
+    #[test]
+    fn surfel_normals_affect_diffuse_lighting() {
+        let front = render_surfel_frame(
+            &[surfel(Vec3::new(0.0, 0.0, 1.0), 0.0)],
+            &view_state(),
+            &light(),
+            16,
+            16,
+        );
+        let back = render_surfel_frame(
+            &[surfel(Vec3::new(0.0, 0.0, -1.0), 0.0)],
+            &view_state(),
+            &light(),
+            16,
+            16,
+        );
+        let front_red = front.chunks_exact(4).map(|pixel| pixel[3]).max().unwrap();
+        let back_red = back.chunks_exact(4).map(|pixel| pixel[3]).max().unwrap();
+        assert!(front_red > back_red);
+    }
+}
