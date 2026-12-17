@@ -57,6 +57,7 @@ WGPU initialization now has a fallible path. If adapter selection, device creati
 - The selected mode and fallback reason are printed to the console.
 - CPU-selected modes do not attempt WGPU initialization.
 - The original launch command still selects legacy WGPU Pixel/WESL by default.
+- All four modes preserve their last valid render target when SDL texture reallocation or GPU adapter limits reject a resize; zero-sized minimized-window events are ignored.
 
 ## Outstanding validation
 
