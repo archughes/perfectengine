@@ -42,7 +42,7 @@ struct BatchParams {
 
 @group(0) @binding(0) var<uniform> uniforms: Uniforms;
 @group(0) @binding(1) var<storage, read> surfels: array<TransformedSurfel>;
-@group(0) @binding(2) var<storage, read> owner_buffer: array<atomic<u32>>;
+@group(0) @binding(2) var<storage, read_write> owner_buffer: array<atomic<u32>>;
 @group(0) @binding(3) var<storage, read_write> output_image: array<u32>;
 @group(0) @binding(4) var<uniform> batch: BatchParams;
 
