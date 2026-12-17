@@ -192,12 +192,11 @@ pub struct SamplingResult {
 }
 
 impl SamplingResult {
-    /// Converts sampled geometry to the legacy point-splat format.
+    /// Converts sampled geometry to calibrated legacy square splats.
     ///
     /// The legacy renderer has no normal or material system, so normals are
     /// intentionally discarded and callers provide the material-to-RGBA map.
-    /// The surfel diameter becomes the legacy screen-space size multiplier.
-    /// Converts surfels using the calibrated default legacy square-splat footprint.
+    /// The surfel diameter is multiplied by the empirical legacy footprint scale.
     pub fn to_pixels<F>(
         &self,
         object_id: u32,
