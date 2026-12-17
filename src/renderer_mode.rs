@@ -19,6 +19,10 @@ impl RendererMode {
         }
     }
 
+    pub fn uses_gpu(self) -> bool {
+        matches!(self, Self::LegacyGpu | Self::OrientedSurfelGpu)
+    }
+
     pub fn cpu_fallback(self) -> Self {
         match self {
             Self::LegacyGpu => Self::LegacyCpu,
