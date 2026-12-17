@@ -58,8 +58,13 @@ async fn create_renderer<'a>(
     match mode {
         RendererMode::LegacyGpu if force_gpu_fallback => {
             println!("RENDERER FALLBACK: forced smoke-test fallback.");
-            println!("RENDERER FALLBACK: using legacy CPU Pixel renderer.");
-            Box::new(CpuRenderer::new(canvas, texture_creator))
+            match mode.cpu_fallback() {
+                RendererMode::LegacyCpu => {
+                    println!("RENDERER FALLBACK: using legacy CPU Pixel renderer.");
+                    Box::new(CpuRenderer::new(canvas, texture_creator))
+                }
+                _ => unreachable!("legacy WGPU mode must fall back to legacy CPU"),
+            }
         }
         RendererMode::LegacyCpu => Box::new(CpuRenderer::new(canvas, texture_creator)),
         RendererMode::LegacyGpu => {
@@ -85,13 +90,18 @@ async fn create_renderer<'a>(
         )),
         RendererMode::OrientedSurfelGpu if force_gpu_fallback => {
             println!("RENDERER FALLBACK: forced smoke-test fallback.");
-            println!("RENDERER FALLBACK: using CPU oriented-surfel reference renderer.");
-            Box::new(cpu_surfel_renderer(
-                canvas,
-                texture_creator,
-                initial_surfels,
-                legacy_teapot_lighting,
-            ))
+            match mode.cpu_fallback() {
+                RendererMode::OrientedSurfelCpu => {
+                    println!("RENDERER FALLBACK: using CPU oriented-surfel reference renderer.");
+                    Box::new(cpu_surfel_renderer(
+                        canvas,
+                        texture_creator,
+                        initial_surfels,
+                        legacy_teapot_lighting,
+                    ))
+                }
+                _ => unreachable!("native surfel WGPU mode must fall back to CPU surfels"),
+            }
         }
         RendererMode::OrientedSurfelGpu => {
             match GpuSurfelRenderer::try_new(canvas, texture_creator, initial_surfels).await {
