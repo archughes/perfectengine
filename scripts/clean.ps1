@@ -15,9 +15,9 @@ $targetPath = Join-Path $repoRoot "target"
 function Format-Size {
     param([long]$Bytes)
 
-    if ($Bytes -ge 1GB) { return "{0:N2} GB" -f ($Bytes / 1GB) }
-    if ($Bytes -ge 1MB) { return "{0:N2} MB" -f ($Bytes / 1MB) }
-    if ($Bytes -ge 1KB) { return "{0:N2} KB" -f ($Bytes / 1KB) }
+    if ($Bytes -ge 1GB) { return ("{0:N2} GB" -f ($Bytes / 1GB)) }
+    if ($Bytes -ge 1MB) { return ("{0:N2} MB" -f ($Bytes / 1MB)) }
+    if ($Bytes -ge 1KB) { return ("{0:N2} KB" -f ($Bytes / 1KB)) }
     return "$Bytes bytes"
 }
 
@@ -35,14 +35,14 @@ Write-Host "Space currently used: $(Format-Size -Bytes $totalBytes)"
 
 if ($DryRun) {
     Write-Host "Dry run: no files were removed."
-    exit 0
+    return
 }
 
 if (-not $Force) {
     $answer = Read-Host "Remove this project's target directory with 'cargo clean'? [y/N]"
     if ($answer -notin @("y", "Y", "yes", "YES", "Yes")) {
         Write-Host "Cancelled. No files were removed."
-        exit 0
+        return
     }
 }
 
