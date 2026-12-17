@@ -17,16 +17,20 @@ pub struct Aabb {
 
 impl Aabb {
     pub fn new(min: Vec3, max: Vec3) -> Result<Self, SamplingError> {
-        if !min.is_finite() || !max.is_finite()
-            || min.x >= max.x || min.y >= max.y || min.z >= max.z
-        {
+        let finite = min.x.is_finite() && min.y.is_finite() && min.z.is_finite()
+            && max.x.is_finite() && max.y.is_finite() && max.z.is_finite();
+        if !finite || min.x >= max.x || min.y >= max.y || min.z >= max.z {
+            return Err(SamplingError::InvalidBounds);
+        }
+        let extent = max - min;
+        if !extent.x.is_finite() || !extent.y.is_finite() || !extent.z.is_finite() {
             return Err(SamplingError::InvalidBounds);
         }
         Ok(Self { min, max })
     }
 
     fn center(self) -> Vec3 {
-        (self.min + self.max) * 0.5
+        self.min + self.extent() * 0.5
     }
 
     fn extent(self) -> Vec3 {
@@ -35,12 +39,6 @@ impl Aabb {
 
     fn diagonal(self) -> f32 {
         self.extent().length()
-    }
-
-    fn contains(self, point: Vec3) -> bool {
-        point.x >= self.min.x && point.x <= self.max.x
-            && point.y >= self.min.y && point.y <= self.max.y
-            && point.z >= self.min.z && point.z <= self.max.z
     }
 
     fn clamp(self, point: Vec3) -> Vec3 {
@@ -201,6 +199,7 @@ impl AdaptiveSurfelSampler {
         let mut state = SamplingState {
             field,
             config: self.config,
+            bounds_min: bounds.min,
             surfels: Vec::new(),
             occupied_bins: BTreeSet::new(),
             visited_cells: 0,
@@ -225,6 +224,7 @@ impl AdaptiveSurfelSampler {
 struct SamplingState<'a> {
     field: &'a FieldProgram,
     config: SamplerConfig,
+    bounds_min: Vec3,
     surfels: Vec<Surfel>,
     // A tree set provides stable deduplication without making output order depend on hashing.
     occupied_bins: BTreeSet<(i64, i64, i64)>,
@@ -378,9 +378,9 @@ impl SamplingState<'_> {
 
         let bin_width = self.config.target_error * 0.25;
         let bin = (
-            quantize(position.x, self.bounds_min_x(), bin_width)?,
-            quantize(position.y, self.bounds_min_y(), bin_width)?,
-            quantize(position.z, self.bounds_min_z(), bin_width)?,
+            quantize(position.x, self.bounds_min.x, bin_width)?,
+            quantize(position.y, self.bounds_min.y, bin_width)?,
+            quantize(position.z, self.bounds_min.z, bin_width)?,
         );
         if !self.occupied_bins.insert(bin) {
             return Ok(());
@@ -403,19 +403,6 @@ impl SamplingState<'_> {
         Ok(())
     }
 
-    // Bounds origins are captured from the first sampling cell. The root cell is
-    // visited first and its minimum is stable throughout the recursion.
-    fn bounds_min_x(&self) -> f32 {
-        self.bounds_min.x
-    }
-
-    fn bounds_min_y(&self) -> f32 {
-        self.bounds_min.y
-    }
-
-    fn bounds_min_z(&self) -> f32 {
-        self.bounds_min.z
-    }
 }
 
 fn quantize(value: f32, origin: f32, bin_width: f32) -> Result<i64, SamplingError> {
