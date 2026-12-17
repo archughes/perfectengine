@@ -1,6 +1,6 @@
 # Phase 3 — Function-generated surfel/implicit-field architecture
 
-**Status:** Implementation complete; final local validation pending. Phase 3 remains isolated from the production renderer.  
+**Status:** Complete. Final local compile, test, sampled-grid, and cache-update validation passed on 2026-12-17. Phase 3 remains isolated from the production renderer.  
 **Base:** `main` at `aef541ed544afaaa2424245c2670dff584c3fd1a`.  
 **Working branch:** `phase/03-surfel-sdf-architecture`.
 
@@ -696,18 +696,62 @@ cargo run --release --bin geometry-benchmark -- --shape sphere --target-error 0.
 
 ### 12.27 Additional surfel-normal qualification
 
-Added explicit orientation checks for rounded-box faces/corners, capsule radial surfaces, disconnected CSG union components, CSG intersection patches, and both sides of a thin subtractive shell. The shell assertions distinguish outward normals on the exterior from inward-facing normals on the cavity surface. These tests are committed but await the consolidated local validation below.
+Added explicit orientation checks for rounded-box faces/corners, capsule radial surfaces, disconnected CSG union components, CSG intersection patches, and both sides of a thin subtractive shell. The shell assertions distinguish outward normals on the exterior from inward-facing normals on the cavity surface. The user reports the full final test batch passed.
 
-### 12.28 Consolidated local validation
+### 12.28 Consolidated local validation — passed 2026-12-17
 
-The final user-side validation batch is consolidated into one entry point:
+The user ran the consolidated validation entry point after pulling the final implementation:
 
 ```powershell
 git pull --ff-only
-.\scripts\validate-phase3.ps1
+.\\scripts\\validate-phase3.ps1
 ```
 
-The validation script runs `cargo check --all-targets`, all three test binaries, then the release sampled-grid/cache-update comparison runner. Based on the previous clean baseline, expected latest counts are 47 (`perfectengine`), 24 (`perfectengine-benchmark`), and 55 (`geometry-benchmark`); confirm the actual counts in the handback. Pass `-SkipBenchmarks` to run only the compile and test portion. The benchmark runner builds the release geometry benchmark once and covers sphere, rounded-box, and capsule. It saves one JSON file per fixture plus a consolidated CSV under `results/local/phase3-final`. The previous user-reported GTX 650 Vulkan field-query qualification and the earlier render-footprint calibration remain valid evidence for their respective revisions; the new baseline/cache code and expanded normal tests require this final-head validation.
+The user reports that all steps passed: `cargo check --all-targets`, `cargo test --bin perfectengine`, `cargo test --bin perfectengine-benchmark`, `cargo test --bin geometry-benchmark`, and the release sampled-grid/cache-update runner for sphere, rounded-box, and capsule.
+
+#### Sampled-grid versus adaptive surfel measurements
+
+Each field was tested on a shared 65,536-point deterministic volume query set. Grid resolutions are node counts per axis. Grid payloads contain one `f32` per sample: 32³ = 128 KiB, 64³ = 1 MiB, and 128³ = 8 MiB. The table below records the reported means and measured speedup (source-tree query time divided by sampled-grid query time).
+
+| Fixture | Resolution | Grid build ms | Grid query ms | Grid speedup vs tree | Mean absolute field error |
+|---|---:|---:|---:|---:|---:|
+| Sphere | 32³ | 1.109 | 6.546 | 0.235× | 0.00123843 |
+| Sphere | 64³ | 5.345 | 7.229 | 0.171× | 0.00029977 |
+| Sphere | 128³ | 47.750 | 12.656 | 0.083× | 0.00007375 |
+| Rounded box | 32³ | 1.591 | 5.878 | 0.302× | 0.00137613 |
+| Rounded box | 64³ | 7.504 | 9.904 | 0.179× | 0.00032911 |
+| Rounded box | 128³ | 55.948 | 18.897 | 0.110× | 0.00008364 |
+| Capsule | 32³ | 1.920 | 6.348 | 0.274× | 0.00123198 |
+| Capsule | 64³ | 10.898 | 7.556 | 0.266× | 0.00029905 |
+| Capsule | 128³ | 92.707 | 13.258 | 0.136× | 0.00007347 |
+
+The sampled grid did not beat direct tree evaluation for these individual primitives: measured speedup was 0.083–0.302×. Increasing resolution improved mean absolute interpolation error by roughly 16–17× from 32³ to 128³, at the cost of 64× scalar storage and increasing build/query cost.
+
+The same grid resolutions were tested against the shared composite CSG/transform fixture:
+
+| Resolution | Grid build ms (range across three runs) | Grid query ms (range) | Grid speedup vs tree (range) | Mean absolute field error |
+|---|---:|---:|---:|---:|
+| 32³ | 13.686–14.749 | 5.701–7.060 | 4.311–4.948× | 0.00173804 |
+| 64³ | 115.864–127.571 | 6.506–8.693 | 3.741–4.917× | 0.00043922 |
+| 128³ | 888.817–1,090.943 | 14.138–15.632 | 2.090–2.194× | 0.00011112 |
+
+This exposes the tradeoff: a sampled grid can make repeated composite queries materially cheaper, but its build cost becomes substantial at high resolution. It is not a universal replacement for the expression tree. A sensible future use is a cached acceleration representation for expensive composite fields when query reuse amortizes the build.
+
+#### Surfel and cache-update measurements
+
+| Fixture | Adaptive surfel generation mean ms | Surfels | Surfel allocation bytes | Whole-object rebuild mean ms |
+|---|---:|---:|---:|---:|
+| Sphere | 82.847 | 5,958 | 262,144 | 95.425 |
+| Rounded box | 197.714 | 6,690 | 262,144 | 177.654 |
+| Capsule | 40.248 | 2,058 | 131,072 | 43.317 |
+
+The cache benchmark also confirmed field replacement invalidates the previous cache and rebuilds fresh output. Initial cache builds were 73.812 ms (sphere), 198.352 ms (rounded box), and 41.797 ms (capsule). The displayed summary does not include the separate invalidation latency column; the JSON artifacts retain the detailed `invalidation_ms` statistics.
+
+The adaptive sampler is therefore most appropriate for cached geometry rather than regenerating every frame. Whole-object invalidation is simple and correct for this prototype; partial spatial/CSG invalidation should only be introduced if a later workload demonstrates that full rebuild latency is a bottleneck.
+
+#### Qualification boundary
+
+These are local measurements on the user's current machine and fixtures, not universal performance claims. Grid interpolation error is measured against the source field over the benchmark query set; it is not a Hausdorff surface-distance guarantee. The user confirmed the final validation runner completed successfully.
 
 ### 12.29 Phase 3 migration decision
 
@@ -727,4 +771,4 @@ Evidence against production migration now:
 - measured sampler generation costs are material and need to be weighed against the sampled-grid build/query results from the final local run;
 - the sampler's reference-coverage metrics are empirical fixture tests, not a formal Hausdorff or universal surface-completeness guarantee.
 
-Provisional exit decision: once the final local validation batch passes, close Phase 3 as an architecture prototype and comparison harness, not as a production renderer migration. The production renderer remains the control. Do not formally close the phase or merge PR #12 until the final local batch passes and its sampled-grid/cache measurements are reviewed.
+Phase 3 exits as a completed architecture prototype and comparison harness, not as a production renderer migration. The production renderer remains the control. PR #12 is ready for review; merging remains a separate action.
