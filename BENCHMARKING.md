@@ -51,3 +51,16 @@ The full runner also produces a numerical teapot parity capture from the actual 
 - The existing WGPU benchmark is a legacy Pixel baseline. It is not a native WGPU oriented-surfel comparison.
 
 Generated artifacts under results/ are local-only and intentionally not committed.
+
+
+## Phase 8 native WGPU surfel qualification
+
+Run:
+
+```powershell
+.\scripts\qualify-phase8.ps1
+```
+
+The runner builds/tests the application and benchmark, then uses the same sampled surfel records in the CPU oriented-surfel renderer and native WGPU compute renderer across sphere, rounded-box, capsule, and composite fixtures. It records image-mask, contour, byte/shading, and timing metrics for four orientations and two light positions per fixture, along with adapter/driver metadata. It also checks empty input, a 350,000-surfel multi-batch workload, repeated-frame determinism, and resize.
+
+The GPU frame wall time includes submission and blocking readback, not just device execution. It is not directly comparable to a presentation-inclusive application frame time. The runner writes `results/phase8/REPORT.md` and local JSON/PNG artifacts; no automatic renderer winner or performance claim is produced.
