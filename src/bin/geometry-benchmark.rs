@@ -2230,10 +2230,37 @@ fn result_json(
 }
 
 
+fn benchmark_native_gpu_frames(
+    renderer: &mut GpuSurfelFrameRenderer,
+    view: &ViewState,
+    light: &Light,
+    warmups: usize,
+    measured: usize,
+) -> (Vec<u8>, TimingStats, Vec<GpuStageTimings>) {
+    for _ in 0..warmups {
+        let _ = renderer.render(view, light);
+    }
+
+    let mut wall_timings = Vec::with_capacity(measured);
+    let mut stage_samples = Vec::with_capacity(measured);
+    let mut frame = Vec::new();
+    for _ in 0..measured {
+        let started = Instant::now();
+        frame = renderer.render(view, light).to_vec();
+        wall_timings.push(started.elapsed().as_secs_f64() * 1000.0);
+        if let Some(stages) = renderer.stage_timings() {
+            stage_samples.push(stages);
+        }
+    }
+    (frame, summarize_timings(&wall_timings), stage_samples)
+}
+
 fn run_gpu_surfel_capacity_smoke(commit_sha: &str, build_profile: &str) -> String {
     const WIDTH: u32 = 512;
     const HEIGHT: u32 = 512;
     const SURFEL_BUDGET: usize = 350_000;
+    const WARMUP_FRAMES: usize = 30;
+    const MEASURE_FRAMES: usize = 120;
 
     let light = Light {
         x: 0.0,
@@ -2242,13 +2269,6 @@ fn run_gpu_surfel_capacity_smoke(commit_sha: &str, build_profile: &str) -> Strin
         intensity: 3.0,
     };
     let view = qualification_view((0.0, 0.0, 0.0), 64.0);
-    let mut gpu = async_std::task::block_on(
-        GpuSurfelFrameRenderer::new(&[], WIDTH, HEIGHT),
-    );
-
-    let empty_frame = gpu.render(&view, &light).to_vec();
-    assert_eq!(empty_frame.len(), WIDTH as usize * HEIGHT as usize * 4);
-    assert!(empty_frame.iter().all(|byte| *byte == 0), "empty GPU scene was not transparent");
 
     let points = field_query_points(SURFEL_BUDGET, 1.0);
     let surfels: Vec<RenderSurfel> = points
@@ -2266,42 +2286,74 @@ fn run_gpu_surfel_capacity_smoke(commit_sha: &str, build_profile: &str) -> Strin
             }
         })
         .collect();
-    gpu.append_surfels(&surfels);
-    assert_eq!(gpu.surfel_count(), SURFEL_BUDGET);
-    let batch_count = gpu.batch_count();
-    assert!(batch_count > 1, "350k-surfel smoke test did not exercise multi-batch dispatch");
 
-    let first = gpu.render(&view, &light).to_vec();
-    let second = gpu.render(&view, &light).to_vec();
-    assert_eq!(first, second, "repeated GPU frames were not deterministic");
-    let nontransparent_pixels = first.chunks_exact(4)
+    // Preserve the Phase 8 command stream as an A/B baseline. The grouped mode
+    // changes only pass boundaries; both paths use identical data and shaders.
+    let mut per_batch = async_std::task::block_on(
+        GpuSurfelFrameRenderer::new_profiled_per_batch(&[], WIDTH, HEIGHT),
+    );
+    let empty_frame = per_batch.render(&view, &light).to_vec();
+    assert_eq!(empty_frame.len(), WIDTH as usize * HEIGHT as usize * 4);
+    assert!(empty_frame.iter().all(|byte| *byte == 0), "empty GPU scene was not transparent");
+    per_batch.append_surfels(&surfels);
+    assert_eq!(per_batch.surfel_count(), SURFEL_BUDGET);
+    let per_batch_count = per_batch.batch_count();
+    assert!(per_batch_count > 1, "350k-surfel smoke test did not exercise multi-batch dispatch");
+    let (baseline_frame, baseline_wall, baseline_stages) = benchmark_native_gpu_frames(
+        &mut per_batch, &view, &light, WARMUP_FRAMES, MEASURE_FRAMES,
+    );
+    drop(per_batch);
+
+    let mut grouped = async_std::task::block_on(
+        GpuSurfelFrameRenderer::new_profiled(&[], WIDTH, HEIGHT),
+    );
+    grouped.append_surfels(&surfels);
+    assert_eq!(grouped.surfel_count(), SURFEL_BUDGET);
+    let grouped_batch_count = grouped.batch_count();
+    assert_eq!(grouped_batch_count, per_batch_count, "A/B paths must use identical batch partitioning");
+    let (grouped_frame, grouped_wall, grouped_stages) = benchmark_native_gpu_frames(
+        &mut grouped, &view, &light, WARMUP_FRAMES, MEASURE_FRAMES,
+    );
+    assert_eq!(
+        baseline_frame, grouped_frame,
+        "grouping batch dispatches changed the rendered output"
+    );
+    let nontransparent_pixels = grouped_frame.chunks_exact(4)
         .filter(|pixel| pixel[0] != 0)
         .count();
     assert!(nontransparent_pixels > 0, "max-budget scene produced no visible pixels");
 
-    assert!(gpu.resize(640, 480), "supported framebuffer resize was rejected");
-    let resized = gpu.render(&view, &light).to_vec();
+    assert!(grouped.resize(640, 480), "supported framebuffer resize was rejected");
+    let resized = grouped.render(&view, &light).to_vec();
     assert_eq!(resized.len(), 640 * 480 * 4);
     assert!(
         resized.chunks_exact(4).any(|pixel| pixel[0] != 0),
         "resized max-budget frame produced no visible pixels"
     );
 
-    let adapter = gpu.diagnostics();
+    let adapter = grouped.diagnostics();
+    let p95_improvement_percent = if baseline_wall.p95_ms > 0.0 {
+        (baseline_wall.p95_ms - grouped_wall.p95_ms) / baseline_wall.p95_ms * 100.0
+    } else {
+        0.0
+    };
     format!(
         concat!(
             "{{",
-            "\"schema_version\":1,",
-            "\"benchmark\":\"native_wgpu_surfel_capacity_smoke\",",
+            "\"schema_version\":2,",
+            "\"benchmark\":\"native_wgpu_surfel_capacity_ab\",",
             "\"commit_sha\":{},\"build_profile\":{},",
             "\"adapter\":{{\"name\":{},\"backend\":{},\"device_type\":{},\"driver\":{},\"driver_info\":{},",
             "\"vendor_id\":{},\"device_id\":{},\"max_storage_buffer_binding_size\":{},",
             "\"max_buffer_size\":{},\"max_compute_workgroups_per_dimension\":{},",
             "\"timestamp_queries_supported\":{}}},",
             "\"empty_scene_transparent\":true,",
-            "\"surfel_budget\":{},",
-            "\"batch_count\":{},",
-            "\"repeated_frame_deterministic\":true,",
+            "\"surfel_budget\":{},\"batch_count\":{},",
+            "\"warmup_frames\":{},\"measured_frames\":{},",
+            "\"per_batch_passes\":{{\"wall_ms\":{{\"mean\":{:.6},\"median\":{:.6},\"p95\":{:.6},\"max\":{:.6}}},\"gpu_compute_stage_ms\":{}}},",
+            "\"grouped_passes\":{{\"wall_ms\":{{\"mean\":{:.6},\"median\":{:.6},\"p95\":{:.6},\"max\":{:.6}}},\"gpu_compute_stage_ms\":{}}},",
+            "\"p95_wall_improvement_percent\":{:.4},",
+            "\"outputs_identical\":true,",
             "\"nontransparent_pixels\":{},",
             "\"resize_640x480_passed\":true",
             "}}"
@@ -2320,7 +2372,20 @@ fn run_gpu_surfel_capacity_smoke(commit_sha: &str, build_profile: &str) -> Strin
         adapter.max_compute_workgroups_per_dimension,
         adapter.adapter_supports_timestamp_queries,
         SURFEL_BUDGET,
-        batch_count,
+        grouped_batch_count,
+        WARMUP_FRAMES,
+        MEASURE_FRAMES,
+        baseline_wall.mean_ms,
+        baseline_wall.median_ms,
+        baseline_wall.p95_ms,
+        baseline_wall.max_ms,
+        gpu_stage_timing_json(&baseline_stages),
+        grouped_wall.mean_ms,
+        grouped_wall.median_ms,
+        grouped_wall.p95_ms,
+        grouped_wall.max_ms,
+        gpu_stage_timing_json(&grouped_stages),
+        p95_improvement_percent,
         nontransparent_pixels,
     )
 }
