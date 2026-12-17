@@ -47,7 +47,8 @@ struct BatchParams {
 @group(0) @binding(4) var<uniform> batch: BatchParams;
 
 fn ordered_float_bits(value: f32) -> u32 {
-    let bits = bitcast<u32>(value);
+    // CPU depth comparison treats negative and positive zero as equal.
+    let bits = select(bitcast<u32>(value), 0u, value == 0.0);
     if ((bits & 0x80000000u) != 0u) {
         return ~bits;
     }
