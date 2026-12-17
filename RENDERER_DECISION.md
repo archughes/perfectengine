@@ -60,7 +60,7 @@ WGPU initialization now has a fallible path. If adapter selection, device creati
 
 ## Outstanding validation
 
-1. Run `scripts/qualify-phase10.ps1` on the Windows target. It runs all-target tests, builds the app, then launches all four renderer modes using a small deterministic scene, checks a rendered frame sequence, resizes the render target, and confirms clean shutdown.
+1. Run `scripts/qualify-phase10.ps1` on the Windows target. It runs all-target tests, builds the app, launches all four renderer modes using a small deterministic scene, checks frame rendering and resize, and then separately forces each GPU-to-CPU fallback mapping to confirm it selects the correct CPU renderer.
 2. Review the Phase 8/9 PNG captures manually. They remain in the local `results/phase9/quality` tree and were not committed.
 3. Confirm mouse camera/light interaction and ordinary interactive resize behavior in the integrated application.
 
