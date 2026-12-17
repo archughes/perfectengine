@@ -97,11 +97,12 @@ That compatibility route converts surfels through the calibrated Phase 3 Pixel a
 For a direct comparison against the original teapot render, launch:
 
 ```powershell
-cargo run --release -- teapot
-cargo run --release -- teapot-surfel
+cargo run --release -- teapot framerate
+cargo run --release -- teapot-surfel framerate
+cargo run --release -- cpu teapot framerate
 ```
 
-Both modes read the same `mesh_output.msh`, preserve its node positions and point count, use the same initial mesh rotation and application camera, and keep the original texture colors. The surfel mode derives vertex normals from the MSH triangle/quad elements. At the default camera distance, subpixel surfels render as crisp one-pixel samples; when zoomed enough to resolve their area, they render as oriented disks. Tangent frames are prepared once at load time rather than rebuilt every frame.
+Both modes read the same `mesh_output.msh`, preserve its node positions and point count, use the same initial mesh rotation and application camera, and keep the original texture colors. The default `teapot` uses WGPU while `teapot-surfel` is the CPU reference path; use `cpu teapot` for a same-backend frame-time comparison. The surfel mode derives vertex normals from the MSH triangle/quad elements. At the default camera distance, subpixel surfels render as crisp one-pixel samples; when zoomed enough to resolve their area, they render as oriented disks. Tangent frames are prepared once at load time rather than rebuilt every frame.
 
 The original full application remains available with the existing command:
 

@@ -33,8 +33,9 @@ Launch both field-generated application paths:
 
     cargo run --release -- surfel-demo
     cargo run --release -- gpu surfel-demo gpu-info framerate
-    cargo run --release -- teapot
-    cargo run --release -- teapot-surfel
+    cargo run --release -- teapot framerate
+    cargo run --release -- teapot-surfel framerate
+    cargo run --release -- cpu teapot framerate
 
 Also launch the unchanged legacy app:
 
@@ -48,6 +49,7 @@ Check the following:
 - Resizing the window preserves the expected projection and updates the texture dimensions.
 - The WGPU compatibility path produces the same sampled geometry with the expected legacy square-splat appearance; it is not a native oriented-surfel implementation.
 - The original teapot and teapot-surfel modes use the same MSH nodes, point count, initial mesh rotation, camera, and source texture colors; compare silhouette, coverage, and grazing-angle behavior.
+- The default `teapot` is WGPU; `teapot-surfel` is CPU. Use `cpu teapot framerate` against `teapot-surfel framerate` to isolate representation from backend performance.
 - The legacy default path still loads the cube and Gmsh asset.
 - Record startup sampling time, emitted surfel count, CPU frame time, and GPU compatibility frame time.
 
