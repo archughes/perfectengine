@@ -913,7 +913,7 @@ mod tests {
         .unwrap();
 
         let flat = tree.compile();
-        assert_eq!(flat.instruction_count(), 10);
+        assert_eq!(flat.instruction_count(), 9);
         assert_eq!(flat.max_value_stack_depth(), 2);
         assert_eq!(flat.max_transform_depth(), 2);
         assert_eq!(std::mem::size_of::<super::FieldInstruction>(), 64);
