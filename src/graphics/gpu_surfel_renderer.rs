@@ -156,7 +156,9 @@ impl FrameBuffers {
 }
 
 struct SurfelBatch {
+    input: Buffer,
     transformed: Buffer,
+    params_buffer: Buffer,
     transform_bind_group: wgpu::BindGroup,
     depth_bind_group: wgpu::BindGroup,
     owner_bind_group: wgpu::BindGroup,
@@ -487,7 +489,9 @@ impl GpuSurfelFrameRenderer {
         );
         self.frame_bytes.clear();
         self.frame_bytes.reserve(width as usize * height as usize * size_of::<u32>());
-        self.rebuild_batches();
+        // Rebind the existing, immutable geometry buffers to the new frame buffers.
+        // A window resize must not re-upload surfel records or rebuild tangent data.
+        self.rebind_batches();
         true
     }
 
@@ -513,6 +517,24 @@ impl GpuSurfelFrameRenderer {
             &self.surfels,
             self.batch_capacity,
         );
+    }
+
+    fn rebind_batches(&mut self) {
+        for batch in &mut self.batches {
+            let (transform, depth, owner, resolve) = create_batch_bind_groups(
+                &self.device,
+                &self.pipelines,
+                &self.uniforms,
+                &self.frame_buffers,
+                &batch.input,
+                &batch.transformed,
+                &batch.params_buffer,
+            );
+            batch.transform_bind_group = transform;
+            batch.depth_bind_group = depth;
+            batch.owner_bind_group = owner;
+            batch.resolve_bind_group = resolve;
+        }
     }
 }
 
@@ -710,6 +732,76 @@ fn create_clear_bind_group(
     })
 }
 
+fn create_batch_bind_groups(
+    device: &wgpu::Device,
+    pipelines: &SurfelPipelines,
+    uniforms: &Buffer,
+    frame_buffers: &FrameBuffers,
+    input: &Buffer,
+    transformed: &Buffer,
+    params_buffer: &Buffer,
+) -> (
+    wgpu::BindGroup,
+    wgpu::BindGroup,
+    wgpu::BindGroup,
+    wgpu::BindGroup,
+) {
+    let transform_layout = pipelines.transform.get_bind_group_layout(0);
+    let transform_bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+        label: Some("Native Surfel Transform Bind Group"),
+        layout: &transform_layout,
+        entries: &[
+            wgpu::BindGroupEntry { binding: 0, resource: uniforms.as_entire_binding() },
+            wgpu::BindGroupEntry { binding: 1, resource: input.as_entire_binding() },
+            wgpu::BindGroupEntry { binding: 2, resource: transformed.as_entire_binding() },
+            wgpu::BindGroupEntry { binding: 3, resource: params_buffer.as_entire_binding() },
+        ],
+    });
+
+    let make_raster_group = |label: &'static str, pipeline: &wgpu::ComputePipeline| {
+        let layout = pipeline.get_bind_group_layout(0);
+        device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some(label),
+            layout: &layout,
+            entries: &[
+                wgpu::BindGroupEntry { binding: 0, resource: uniforms.as_entire_binding() },
+                wgpu::BindGroupEntry { binding: 1, resource: transformed.as_entire_binding() },
+                wgpu::BindGroupEntry { binding: 2, resource: frame_buffers.depth.as_entire_binding() },
+                wgpu::BindGroupEntry { binding: 3, resource: frame_buffers.owners.as_entire_binding() },
+                wgpu::BindGroupEntry { binding: 4, resource: params_buffer.as_entire_binding() },
+            ],
+        })
+    };
+    let depth_bind_group = make_raster_group(
+        "Native Surfel Depth Bind Group",
+        &pipelines.depth,
+    );
+    let owner_bind_group = make_raster_group(
+        "Native Surfel Owner Bind Group",
+        &pipelines.owner,
+    );
+
+    let resolve_layout = pipelines.resolve.get_bind_group_layout(0);
+    let resolve_bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+        label: Some("Native Surfel Resolve Bind Group"),
+        layout: &resolve_layout,
+        entries: &[
+            wgpu::BindGroupEntry { binding: 0, resource: uniforms.as_entire_binding() },
+            wgpu::BindGroupEntry { binding: 1, resource: transformed.as_entire_binding() },
+            wgpu::BindGroupEntry { binding: 2, resource: frame_buffers.owners.as_entire_binding() },
+            wgpu::BindGroupEntry { binding: 3, resource: frame_buffers.image.as_entire_binding() },
+            wgpu::BindGroupEntry { binding: 4, resource: params_buffer.as_entire_binding() },
+        ],
+    });
+
+    (
+        transform_bind_group,
+        depth_bind_group,
+        owner_bind_group,
+        resolve_bind_group,
+    )
+}
+
 fn build_batches(
     device: &wgpu::Device,
     pipelines: &SurfelPipelines,
@@ -743,57 +835,21 @@ fn build_batches(
             contents: bytemuck::cast_slice(&[params]),
             usage: wgpu::BufferUsages::UNIFORM,
         });
-
-        let transform_layout = pipelines.transform.get_bind_group_layout(0);
-        let transform_bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("Native Surfel Transform Bind Group"),
-            layout: &transform_layout,
-            entries: &[
-                wgpu::BindGroupEntry { binding: 0, resource: uniforms.as_entire_binding() },
-                wgpu::BindGroupEntry { binding: 1, resource: input.as_entire_binding() },
-                wgpu::BindGroupEntry { binding: 2, resource: transformed.as_entire_binding() },
-                wgpu::BindGroupEntry { binding: 3, resource: params_buffer.as_entire_binding() },
-            ],
-        });
-
-        let make_raster_group = |label: &'static str, pipeline: &wgpu::ComputePipeline| {
-            let layout = pipeline.get_bind_group_layout(0);
-            device.create_bind_group(&wgpu::BindGroupDescriptor {
-                label: Some(label),
-                layout: &layout,
-                entries: &[
-                    wgpu::BindGroupEntry { binding: 0, resource: uniforms.as_entire_binding() },
-                    wgpu::BindGroupEntry { binding: 1, resource: transformed.as_entire_binding() },
-                    wgpu::BindGroupEntry { binding: 2, resource: frame_buffers.depth.as_entire_binding() },
-                    wgpu::BindGroupEntry { binding: 3, resource: frame_buffers.owners.as_entire_binding() },
-                    wgpu::BindGroupEntry { binding: 4, resource: params_buffer.as_entire_binding() },
-                ],
-            })
-        };
-        let depth_bind_group = make_raster_group(
-            "Native Surfel Depth Bind Group",
-            &pipelines.depth,
-        );
-        let owner_bind_group = make_raster_group(
-            "Native Surfel Owner Bind Group",
-            &pipelines.owner,
-        );
-
-        let resolve_layout = pipelines.resolve.get_bind_group_layout(0);
-        let resolve_bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("Native Surfel Resolve Bind Group"),
-            layout: &resolve_layout,
-            entries: &[
-                wgpu::BindGroupEntry { binding: 0, resource: uniforms.as_entire_binding() },
-                wgpu::BindGroupEntry { binding: 1, resource: transformed.as_entire_binding() },
-                wgpu::BindGroupEntry { binding: 2, resource: frame_buffers.owners.as_entire_binding() },
-                wgpu::BindGroupEntry { binding: 3, resource: frame_buffers.image.as_entire_binding() },
-                wgpu::BindGroupEntry { binding: 4, resource: params_buffer.as_entire_binding() },
-            ],
-        });
+        let (transform_bind_group, depth_bind_group, owner_bind_group, resolve_bind_group) =
+            create_batch_bind_groups(
+                device,
+                pipelines,
+                uniforms,
+                frame_buffers,
+                &input,
+                &transformed,
+                &params_buffer,
+            );
 
         batches.push(SurfelBatch {
+            input,
             transformed,
+            params_buffer,
             transform_bind_group,
             depth_bind_group,
             owner_bind_group,
