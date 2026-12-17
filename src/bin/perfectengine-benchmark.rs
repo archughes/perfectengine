@@ -2,7 +2,11 @@
 #[path = "../graphics/mod.rs"] mod graphics;
 #[path = "../helpers/mod.rs"] mod helpers;
 use std::{env, fs, path::PathBuf, time::Instant};
-use graphics::{cpu_renderer::{CpuRenderer, render_cpu_frame}, gpu_renderer::GpuRenderer};
+use graphics::{
+    cpu_renderer::{CpuRenderer, render_cpu_frame},
+    gpu_renderer::GpuRenderer,
+    gpu_surfel_renderer::GpuSurfelRenderer,
+};
 use types::{light::Light, pixel::Pixel, renderer::{Renderer, RendererDiagnostics}, view_state::ViewState};
 
 fn arg(a:&[String], n:&str, d:&str)->String { a.iter().position(|v|v==n).and_then(|i|a.get(i+1)).cloned().unwrap_or_else(||d.into()) }
@@ -114,7 +118,10 @@ async fn main(){
  let renderer_name=arg(&a,"--renderer","cpu");let scene=arg(&a,"--scene","synthetic-sphere");
  let count=num(&a,"--samples",100_000) as usize;let width=num(&a,"--width",800);let height=num(&a,"--height",600);
  let warm=num(&a,"--warmup-frames",10);let measured=num(&a,"--measure-frames",30);let output=PathBuf::from(arg(&a,"--output","results/local/benchmark-worker.json"));
- assert!(renderer_name=="cpu" || renderer_name=="gpu","renderer must be cpu or gpu");
+ assert!(
+     ["cpu", "gpu", "gpu-surfel"].contains(&renderer_name.as_str()),
+     "renderer must be cpu, gpu, or gpu-surfel"
+ );
  assert!(["synthetic-sphere","synthetic-cube","high-overlap","large-splat"].contains(&scene.as_str()),"unsupported benchmark scene");
  assert!(count>0&&width>0&&height>0&&measured>0,"samples, dimensions and measured frames must be positive");
  if let Some(parent) = output.parent().filter(|p| !p.as_os_str().is_empty()) {
@@ -123,7 +130,11 @@ async fn main(){
  let started=Instant::now();let sdl=sdl2::init().expect("SDL init failed");let video=sdl.video().expect("SDL video init failed");
  let window=video.window("PerfectEngine benchmark",width,height).hidden().vulkan().build().expect("window creation failed");
  let canvas=window.into_canvas().build().expect("canvas creation failed");let creator=canvas.texture_creator();
- let mut renderer:Box<dyn Renderer<'_>>=if renderer_name=="gpu"{Box::new(GpuRenderer::new(canvas,&creator).await)}else{Box::new(CpuRenderer::new(canvas,&creator))};
+ let mut renderer:Box<dyn Renderer<'_>>=match renderer_name.as_str(){
+     "gpu"=>Box::new(GpuRenderer::new(canvas,&creator).await),
+     "gpu-surfel"=>Box::new(GpuSurfelRenderer::new(canvas,&creator,&[]).await),
+     _=>Box::new(CpuRenderer::new(canvas,&creator)),
+ };
  let init_ms=started.elapsed().as_secs_f64()*1000.0;renderer.load_pixels(generate(&scene,count));
  let view=ViewState{angle_x:0.0,angle_y:0.0,angle_z:0.0,c_angle_x:0.0,c_angle_y:0.0,c_angle_z:0.0,l_angle_x:0.0,l_angle_y:0.0,l_angle_z:0.0,camera_x:0.0,camera_y:0.0,camera_z:700.0,ref_x:0.0,ref_y:0.0,ref_z:0.0,z_offset:50.0,scale:1000.0};
  let light=Light{x:0.0,y:0.0,z:700.0,intensity:500.0};
@@ -135,9 +146,13 @@ async fn main(){
  fs::write(&csv_path,csv).expect("CSV write failed");
  let mut sorted:Vec<f64>=rows.iter().map(|r|r.1).collect();sorted.sort_by(|a,b|a.partial_cmp(b).unwrap());
  let mean=sorted.iter().sum::<f64>()/sorted.len() as f64;let median=median(&sorted);let p95=percentile_nearest_rank(&sorted,95);let max=*sorted.last().unwrap();
- let status=if renderer_name=="gpu"{"gpu_dispatch_corrected_unverified"}else{"cpu_legacy_renderer"};
+ let status=match renderer_name.as_str(){
+     "gpu"=>"gpu_dispatch_corrected_unverified",
+     "gpu-surfel"=>"native_wgpu_oriented_surfel",
+     _=>"cpu_legacy_renderer",
+ };
  let gpu_adapter_json = diagnostics_json(renderer.diagnostics());
- let frame_comparison_json = if renderer_name == "gpu" {
+ let frame_comparison_json = if renderer_name != "cpu" {
      let cpu = render_cpu_frame(
          &generate(&scene, count),
          &view,
@@ -153,7 +168,7 @@ async fn main(){
          None => "null".to_string(),
      }
  } else { "null".to_string() };
- let json=format!("{{\n  \"schema_version\":1,\n  \"status\":\"{}\",\n  \"renderer\":{},\n  \"scene\":{},\n  \"samples\":{},\n  \"width\":{},\n  \"height\":{},\n  \"warmup_frames\":{},\n  \"measured_frames\":{},\n  \"initialization_ms\":{:.6},\n  \"frame_total_ms\":{{\"mean\":{:.6},\"median\":{:.6},\"p95\":{:.6},\"max\":{:.6}}},\n  \"gpu_adapter\":{},\n  \"cpu_gpu_comparison\":{},\n  \"gpu_compute_ms\":null,\n  \"gpu_compute_unavailable_reason\":\"timestamp_queries_not_implemented_in_initial_worker\",\n  \"frame_csv\":{}\n}}\n",status,json_string(&renderer_name),json_string(&scene),count,width,height,warm,measured,init_ms,mean,median,p95,max,gpu_adapter_json,frame_comparison_json,json_string(&csv_path.display().to_string()));
+ let json=format!("{{\n  \"schema_version\":1,\n  \"status\":\"{}\",\n  \"renderer\":{},\n  \"scene\":{},\n  \"samples\":{},\n  \"width\":{},\n  \"height\":{},\n  \"warmup_frames\":{},\n  \"measured_frames\":{},\n  \"initialization_ms\":{:.6},\n  \"frame_total_ms\":{{\"mean\":{:.6},\"median\":{:.6},\"p95\":{:.6},\"max\":{:.6}}},\n  \"gpu_adapter\":{},\n  \"cpu_gpu_comparison\":{},\n  \"gpu_compute_ms\":null,\n  \"gpu_compute_unavailable_reason\":\"frame worker records end-to-end host time; use geometry-benchmark GPU stage timestamps for native WGPU compute stages\",\n  \"frame_csv\":{}\n}}\n",status,json_string(&renderer_name),json_string(&scene),count,width,height,warm,measured,init_ms,mean,median,p95,max,gpu_adapter_json,frame_comparison_json,json_string(&csv_path.display().to_string()));
  fs::write(&output,json).expect("JSON write failed");
 }
 
