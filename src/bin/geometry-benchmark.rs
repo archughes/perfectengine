@@ -2603,6 +2603,40 @@ fn main() {
         print!("{json}");
         return;
     }
+
+    if args.iter().any(|value| value == "--gpu-surfel-teapot") {
+        let output_directory = argument(
+            &args,
+            "--gpu-surfel-teapot-output-dir",
+            "results/phase9/quality/teapot",
+        );
+        let output_json = argument(
+            &args,
+            "--gpu-surfel-teapot-output",
+            "results/phase9/quality/teapot-native-gpu.json",
+        );
+        let width = positive_usize(&args, "--gpu-surfel-teapot-width", 800) as u32;
+        let height = positive_usize(&args, "--gpu-surfel-teapot-height", 600) as u32;
+        let warmups = positive_usize(&args, "--gpu-surfel-teapot-warmup-frames", 30);
+        let measured = positive_usize(&args, "--gpu-surfel-teapot-measure-frames", 120);
+        let json = run_gpu_surfel_teapot_comparison(
+            &commit_sha,
+            &build_profile,
+            width,
+            height,
+            warmups,
+            measured,
+            &output_directory,
+        );
+        let path = PathBuf::from(output_json);
+        if let Some(parent) = path.parent().filter(|parent| !parent.as_os_str().is_empty()) {
+            fs::create_dir_all(parent).expect("could not create native GPU teapot JSON directory");
+        }
+        fs::write(&path, &json).expect("could not write native GPU teapot JSON");
+        println!("Native GPU teapot comparison: {}", path.display());
+        print!("{json}");
+        return;
+    }
     if args.iter().any(|value| value == "--teapot-parity") {
         let output_directory = argument(
             &args,
