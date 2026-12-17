@@ -1,8 +1,11 @@
+// The standalone benchmark uses only a subset of this module's public API.
+// The engine binary and geometry unit tests exercise the remaining field operations.
+#[allow(dead_code)]
 #[path = "../geometry/mod.rs"]
 mod geometry;
 
-// The geometry module's legacy adapter is generic over appearance but targets
-// the engine's Pixel record. Keep this benchmark binary independent of SDL.
+// The geometry module's legacy adapter targets the engine's Pixel record.
+// Keep this benchmark binary independent of SDL.
 mod types {
     pub mod pixel {
         #[derive(Clone, Copy, Debug)]
@@ -30,6 +33,9 @@ use std::{
     path::PathBuf,
     time::Instant,
 };
+
+const DEFAULT_REFERENCE_SAMPLES: usize = 2048;
+const GOLDEN_ANGLE: f32 = 2.399_963_1;
 
 fn argument(args: &[String], name: &str, default: &str) -> String {
     args.iter()
@@ -97,13 +103,110 @@ fn median(sorted: &[f64]) -> f64 {
     }
 }
 
+/// Builds a deterministic, quasi-uniform reference point set by radial
+/// bisection from the fixture origin. The benchmark fixtures are convex and
+/// contain the origin, so each direction has one outward surface crossing.
+fn reference_surface_points(
+    field: &FieldProgram,
+    bounds_extent: f32,
+    sample_count: usize,
+) -> Vec<Vec3> {
+    let origin_value = field.sample(Vec3::ZERO)
+        .expect("reference origin query failed").value;
+    assert!(
+        origin_value < 0.0,
+        "reference ray origin must be inside the fixture"
+    );
+
+    let high_distance = bounds_extent * 3.0_f32.sqrt();
+    let high_value = field.sample(Vec3::new(high_distance, 0.0, 0.0))
+        .expect("reference extent query failed").value;
+    assert!(
+        high_value > 0.0,
+        "reference extent does not enclose the fixture; increase --bounds-extent"
+    );
+
+    let mut points = Vec::with_capacity(sample_count);
+    for index in 0..sample_count {
+        let fraction = (index as f32 + 0.5) / sample_count as f32;
+        let y = 1.0 - 2.0 * fraction;
+        let radial = (1.0 - y * y).max(0.0).sqrt();
+        let angle = GOLDEN_ANGLE * index as f32;
+        let direction = Vec3::new(radial * angle.cos(), y, radial * angle.sin());
+
+        let mut low = 0.0_f32;
+        let mut high = high_distance;
+        for _ in 0..32 {
+            let middle = (low + high) * 0.5;
+            let position = direction * middle;
+            let value = field.sample(position)
+                .expect("reference ray query failed").value;
+            if value < 0.0 {
+                low = middle;
+            } else {
+                high = middle;
+            }
+        }
+        points.push(direction * ((low + high) * 0.5));
+    }
+    points
+}
+
+#[derive(Clone, Copy, Debug)]
+struct CoverageMetrics {
+    mean_distance: f64,
+    median_distance: f64,
+    p95_distance: f64,
+    maximum_distance: f64,
+    within_target_error_fraction: f64,
+    maximum_distance_over_target_error: f64,
+}
+
+/// Measures directed reference-surface-to-nearest-sample distance. This is a
+/// deterministic coverage diagnostic, not a symmetric Hausdorff guarantee.
+fn coverage_metrics(
+    reference_points: &[Vec3],
+    surfels: &[Surfel],
+    target_error: f32,
+) -> CoverageMetrics {
+    assert!(!reference_points.is_empty());
+    assert!(!surfels.is_empty());
+
+    let mut distances: Vec<f64> = reference_points
+        .iter()
+        .map(|point| {
+            surfels.iter()
+                .map(|surfel| f64::from((surfel.position - *point).length()))
+                .fold(f64::INFINITY, f64::min)
+        })
+        .collect();
+    distances.sort_by(|a, b| a.partial_cmp(b).unwrap());
+
+    let within_target = distances.iter()
+        .filter(|distance| **distance <= f64::from(target_error))
+        .count();
+    let mean_distance = distances.iter().sum::<f64>() / distances.len() as f64;
+    let maximum_distance = distances[distances.len() - 1];
+
+    CoverageMetrics {
+        mean_distance,
+        median_distance: median(&distances),
+        p95_distance: percentile_nearest_rank(&distances, 95),
+        maximum_distance,
+        within_target_error_fraction: within_target as f64 / distances.len() as f64,
+        maximum_distance_over_target_error: maximum_distance / f64::from(target_error),
+    }
+}
+
 fn result_json(
     shape: &str,
     target_error: f32,
     warmups: usize,
     measured: usize,
+    reference_sample_count: usize,
     timings: &[f64],
     result: &SamplingResult,
+    coverage: CoverageMetrics,
     surfel_bytes: usize,
     legacy_pixel_count: usize,
     legacy_pixel_bytes: usize,
@@ -115,7 +218,7 @@ fn result_json(
     format!(
         concat!(
             "{{\n",
-            "  \"schema_version\": 1,\n",
+            "  \"schema_version\": 2,\n",
             "  \"benchmark\": \"adaptive_surfel_generation\",\n",
             "  \"shape\": \"{}\",\n",
             "  \"target_error\": {:.6},\n",
@@ -133,7 +236,11 @@ fn result_json(
             "  \"rejected_cells\": {},\n",
             "  \"leaf_cells\": {},\n",
             "  \"maximum_leaf_diagonal\": {:.8},\n",
-            "  \"maximum_surface_residual\": {:.8}\n",
+            "  \"maximum_surface_residual\": {:.8},\n",
+            "  \"reference_surface_samples\": {},\n",
+            "  \"coverage_distance\": {{\"mean\": {:.8}, \"median\": {:.8}, \"p95\": {:.8}, \"max\": {:.8}}},\n",
+            "  \"coverage_within_target_error_fraction\": {:.8},\n",
+            "  \"coverage_max_distance_over_target_error\": {:.8}\n",
             "}}\n"
         ),
         shape,
@@ -156,6 +263,13 @@ fn result_json(
         result.leaf_cells,
         result.maximum_cell_diagonal,
         result.maximum_surface_residual,
+        reference_sample_count,
+        coverage.mean_distance,
+        coverage.median_distance,
+        coverage.p95_distance,
+        coverage.maximum_distance,
+        coverage.within_target_error_fraction,
+        coverage.maximum_distance_over_target_error,
     )
 }
 
@@ -166,6 +280,11 @@ fn main() {
     let extent = positive_f32(&args, "--bounds-extent", 1.5);
     let warmups = positive_usize(&args, "--warmup-runs", 1);
     let measured = positive_usize(&args, "--measure-runs", 5);
+    let reference_samples = positive_usize(
+        &args,
+        "--reference-samples",
+        DEFAULT_REFERENCE_SAMPLES,
+    );
     let output = argument(&args, "--output", "");
 
     let field = build_field(&shape);
@@ -188,6 +307,8 @@ fn main() {
     }
 
     let result = final_result.expect("at least one measured run is required");
+    let reference_points = reference_surface_points(&field, extent, reference_samples);
+    let coverage = coverage_metrics(&reference_points, &result.surfels, target_error);
     let allocation_bytes = result.surfels.capacity() * size_of::<Surfel>();
     let legacy_pixels = result.to_pixels(1, |_| [0.8, 0.8, 0.8, 1.0]);
     let legacy_pixel_allocation_bytes = legacy_pixels.capacity()
@@ -204,8 +325,10 @@ fn main() {
         target_error,
         warmups,
         measured,
+        reference_samples,
         &timings,
         &result,
+        coverage,
         allocation_bytes,
         legacy_pixels.len(),
         legacy_pixel_allocation_bytes,
@@ -224,8 +347,14 @@ fn main() {
 
 #[cfg(test)]
 mod tests {
-    use super::{build_field, bounds, median, percentile_nearest_rank};
-    use crate::geometry::{implicit::Vec3, sampling::{AdaptiveSurfelSampler, SamplerConfig}};
+    use super::{
+        build_field, bounds, coverage_metrics, median, percentile_nearest_rank,
+        reference_surface_points,
+    };
+    use crate::geometry::{
+        implicit::{FieldProgram, Vec3},
+        sampling::{AdaptiveSurfelSampler, SamplerConfig, Surfel},
+    };
 
     #[test]
     fn benchmark_fixtures_build_and_sample() {
@@ -249,5 +378,44 @@ mod tests {
         let field = build_field("sphere");
         assert!(field.sample(Vec3::ZERO).unwrap().value < 0.0);
         assert!(bounds(1.5).min.x < 0.0);
+    }
+
+    #[test]
+    fn radial_reference_samples_lie_on_the_fixture_zero_set() {
+        for shape in ["sphere", "rounded-box", "capsule"] {
+            let field = build_field(shape);
+            let points = reference_surface_points(&field, 1.5, 128);
+            assert_eq!(points.len(), 128);
+            for point in points {
+                let residual = field.sample(point).unwrap().value.abs();
+                assert!(residual <= 2.0e-6, "{shape} reference residual {residual}");
+            }
+        }
+    }
+
+    #[test]
+    fn coverage_reports_nearest_sample_distance_and_fraction() {
+        let references = [
+            Vec3::new(0.0, 0.0, 0.0),
+            Vec3::new(1.0, 0.0, 0.0),
+        ];
+        let surfels = [
+            Surfel {
+                position: Vec3::new(0.1, 0.0, 0.0),
+                normal: Vec3::new(1.0, 0.0, 0.0),
+                radius: 0.05,
+                material_id: 0,
+            },
+            Surfel {
+                position: Vec3::new(0.9, 0.0, 0.0),
+                normal: Vec3::new(1.0, 0.0, 0.0),
+                radius: 0.05,
+                material_id: 0,
+            },
+        ];
+        let metrics = coverage_metrics(&references, &surfels, 0.15);
+        assert!((metrics.mean_distance - 0.1).abs() < 1.0e-6);
+        assert_eq!(metrics.maximum_distance_over_target_error, 2.0 / 3.0);
+        assert_eq!(metrics.within_target_error_fraction, 1.0);
     }
 }
