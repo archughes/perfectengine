@@ -819,6 +819,27 @@ mod tests {
             assert!(radial.dot(surfel.normal) > 0.3 * radial.length());
         }
 
+        let intersection_left = FieldProgram::sphere(
+            Vec3::new(-0.25, 0.0, 0.0), 0.55, 41
+        ).unwrap();
+        let intersection_right = FieldProgram::sphere(
+            Vec3::new(0.25, 0.0, 0.0), 0.55, 42
+        ).unwrap();
+        let intersection = FieldProgram::intersection(intersection_left, intersection_right);
+        let intersection_result = sampler(0.10).sample(&intersection, bounds(1.0)).unwrap();
+        for surfel in &intersection_result.surfels {
+            let center = if surfel.material_id == 41 {
+                Vec3::new(-0.25, 0.0, 0.0)
+            } else {
+                Vec3::new(0.25, 0.0, 0.0)
+            };
+            let radial = surfel.position - center;
+            assert!(
+                radial.dot(surfel.normal) > 0.25 * radial.length(),
+                "intersection boundary normal must point outward from its active sphere"
+            );
+        }
+
         let outer = FieldProgram::sphere(Vec3::ZERO, 0.50, 51).unwrap();
         let inner = FieldProgram::sphere(Vec3::ZERO, 0.47, 52).unwrap();
         let shell = FieldProgram::difference(outer, inner, 99);
