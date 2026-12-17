@@ -189,3 +189,38 @@ Run the full Windows suite:
 ```
 
 Defaults are 30 warmup frames, 120 measured frames, and two matrix repetitions. It records the 350,000-sample high-overlap 1280x720 p95 gate and checks other representative configurations for regressions, and estimates static/per-frame input upload volume for both GPU paths. Use `-Skip1080p` to omit the optional 1920x1080 analytic and hidden-window probes; `-SkipWindowMatrix` produces partial profiles and cannot pass the Phase 9 performance gate. Results remain local under `results/phase9`; see `PHASE_9_PLAN.md` and `BENCHMARKING.md`. No default-renderer change is made in Phase 9.
+
+## Phase 10 renderer selection and adoption decision
+
+The application exposes four renderer modes independently of the selected scene. The legacy WGPU Pixel/WESL mode remains the default so existing launches keep their previous behavior.
+
+```powershell
+# The default; equivalent to renderer=legacy-gpu
+cargo run --release --
+
+# Explicit renderer choices
+cargo run --release -- renderer=legacy-gpu
+cargo run --release -- renderer=legacy-cpu
+cargo run --release -- renderer=surfel-cpu
+cargo run --release -- renderer=surfel-gpu
+
+# Select a renderer independently of the scene
+cargo run --release -- renderer=surfel-gpu surfel-demo
+cargo run --release -- renderer=legacy-cpu surfel-demo
+cargo run --release -- renderer=surfel-gpu teapot
+cargo run --release -- renderer=surfel-cpu teapot
+```
+
+The historical aliases remain available: `gpu`, `cpu`, `surfel-demo`, `gpu-surfel-demo`, `teapot`, and `teapot-surfel`. Do not combine `renderer=...` with the legacy `gpu` or `cpu` backend switch.
+
+If WGPU adapter/device creation or required limits fail, legacy WGPU falls back to legacy CPU Pixel, while native WGPU surfels fall back to the CPU oriented-surfel reference. The console reports the reason and fallback mode. The surfel path uses actual sampled normals for the field demo and element-derived normals for MSH teapot data; normal-free Pixel records are adapted as front-facing surfels.
+
+Run the Phase 10 target build, tests, and four-mode render/resize/shutdown smoke suite:
+
+```powershell
+.\scripts\qualify-phase10.ps1
+```
+
+The script checks the WGPU paths on the current target by default. Use `-AllowGpuFallback` only on hardware where WGPU is intentionally unavailable; that option verifies fallback execution, not native-GPU mode qualification.
+
+**Adoption decision:** native WGPU surfels remain opt-in. Phase 9 passed its numerical performance matrix on the GTX 650/Vulkan target, but the Phase 8/9 PNGs still need manual review and the integrated Phase 10 smoke suite remains to be run. See `RENDERER_DECISION.md` for the measured results, limits, fallback policy, and current no-go decision on replacing the default.
