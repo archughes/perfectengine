@@ -761,6 +761,85 @@ mod tests {
         assert!(result.surfels.iter().all(|s| s.material_id == 9));
     }
 
+
+    #[test]
+    fn rounded_box_surfel_normals_point_outward() {
+        let field = FieldProgram::rounded_box(
+            Vec3::ZERO,
+            Vec3::new(0.8, 0.6, 0.5),
+            0.15,
+            3,
+        ).unwrap();
+        let result = sampler(0.25).sample(&field, bounds(1.2)).unwrap();
+        for surfel in &result.surfels {
+            assert!(
+                surfel.position.dot(surfel.normal) > 0.25,
+                "rounded-box normal points inward or tangentially: {:?} at {:?}",
+                surfel.normal,
+                surfel.position
+            );
+        }
+    }
+
+    #[test]
+    fn capsule_surfel_normals_point_away_from_the_segment_axis() {
+        let lower = -0.5_f32;
+        let upper = 0.5_f32;
+        let field = FieldProgram::capsule(
+            Vec3::new(0.0, lower, 0.0),
+            Vec3::new(0.0, upper, 0.0),
+            0.4,
+            9,
+        ).unwrap();
+        let result = sampler(0.2).sample(&field, bounds(1.0)).unwrap();
+        for surfel in &result.surfels {
+            let axis_y = surfel.position.y.clamp(lower, upper);
+            let radial = Vec3::new(surfel.position.x, surfel.position.y - axis_y, surfel.position.z);
+            assert!(
+                radial.dot(surfel.normal) > 0.35 * radial.length(),
+                "capsule normal is not outward from segment axis"
+            );
+        }
+    }
+
+    #[test]
+    fn csg_surfel_normals_follow_the_active_boolean_surface() {
+        let left_center = Vec3::new(-0.48, 0.0, 0.0);
+        let right_center = Vec3::new(0.48, 0.0, 0.0);
+        let radius = 0.22;
+        let left = FieldProgram::sphere(left_center, radius, 11).unwrap();
+        let right = FieldProgram::sphere(right_center, radius, 22).unwrap();
+        let union = FieldProgram::union(left, right);
+        let union_result = sampler(0.12).sample(&union, bounds(1.0)).unwrap();
+
+        for surfel in &union_result.surfels {
+            let left_radial = surfel.position - left_center;
+            let right_radial = surfel.position - right_center;
+            let radial = if surfel.material_id == 11 { left_radial } else { right_radial };
+            assert!(radial.dot(surfel.normal) > 0.3 * radial.length());
+        }
+
+        let outer = FieldProgram::sphere(Vec3::ZERO, 0.50, 51).unwrap();
+        let inner = FieldProgram::sphere(Vec3::ZERO, 0.47, 52).unwrap();
+        let shell = FieldProgram::difference(outer, inner, 99);
+        let shell_result = sampler(0.08).sample(&shell, bounds(0.8)).unwrap();
+        let mut inner_count = 0usize;
+        let mut outer_count = 0usize;
+
+        for surfel in &shell_result.surfels {
+            let radial = surfel.position.normalized().unwrap();
+            let alignment = radial.dot(surfel.normal);
+            if surfel.material_id == 99 {
+                inner_count += 1;
+                assert!(alignment < -0.8, "cut-surface normal must point into the cavity");
+            } else {
+                outer_count += 1;
+                assert!(alignment > 0.8, "outer-shell normal must point outward");
+            }
+        }
+        assert!(inner_count > 0 && outer_count > 0);
+    }
+
     #[test]
     fn invalid_configuration_and_insufficient_depth_are_reported() {
         assert!(matches!(
