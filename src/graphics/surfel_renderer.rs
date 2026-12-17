@@ -604,6 +604,16 @@ mod tests {
     }
 
     #[test]
+    fn comparison_scale_surfel_uses_equivalent_area_disk_coverage() {
+        let mut view = view_state();
+        view.scale = 15.0;
+        let mut sample = surfel(SurfelVec3::new(0.0, 0.0, 1.0), 0.0);
+        sample.radius = 0.8;
+        let frame = render_surfel_frame(&[sample], &view, &light(), 16, 16);
+        assert_eq!(occupied_pixels(&frame), 5);
+    }
+
+    #[test]
     fn subpixel_surfel_collapses_to_one_crisp_pixel() {
         let mut sample = surfel(SurfelVec3::new(0.0, 0.0, 1.0), 0.0);
         sample.radius = 0.5;
@@ -659,7 +669,22 @@ mod tests {
             &light(),
             false,
         );
+        let expected = Operations::apply_lighting(
+            (position.x, position.y, position.z),
+            (color[0], color[1], color[2]),
+            (light().x, light().y, light().z),
+            light().intensity,
+        );
         assert_eq!(front, back);
+        assert_eq!(
+            front,
+            [
+                255,
+                (expected.0 * 255.0) as u8,
+                (expected.1 * 255.0) as u8,
+                (expected.2 * 255.0) as u8,
+            ]
+        );
     }
 
     #[test]
