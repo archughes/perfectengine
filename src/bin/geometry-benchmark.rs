@@ -229,7 +229,6 @@ struct RenderDifference {
     mean_absolute_byte_error: f64,
     max_byte_error: u8,
     different_bytes: usize,
-    reference_opaque_pixels: usize,
     candidate_opaque_pixels: usize,
     intersection_pixels: usize,
     union_pixels: usize,
@@ -360,7 +359,6 @@ fn compare_rendered_frames(reference: &[u8], candidate: &[u8]) -> Option<RenderD
         mean_absolute_byte_error: absolute_sum as f64 / reference.len() as f64,
         max_byte_error,
         different_bytes,
-        reference_opaque_pixels,
         candidate_opaque_pixels,
         intersection_pixels,
         union_pixels,
@@ -427,7 +425,9 @@ fn run_render_comparison(
     let reference_points =
         reference_surface_points(field, bounds_extent, reference_sample_count);
     let reference = reference_pixels(&reference_points, pixels_per_world_unit);
-    let candidate_base = result.to_pixels(1, |_| [1.0, 1.0, 1.0, 1.0]);
+    let candidate_base = result
+        .to_pixels_with_footprint_scale(1, 1.0, |_| [1.0, 1.0, 1.0, 1.0])
+        .expect("the benchmark baseline footprint scale is valid");
     assert!(!footprint_scales.is_empty(), "at least one footprint scale is required");
 
     // This exactly matches the current CPU renderer's constant projection scale.
@@ -760,7 +760,6 @@ mod tests {
             255, 30, 30, 30,
         ];
         let metrics = super::compare_rendered_frames(&reference, &candidate).unwrap();
-        assert_eq!(metrics.reference_opaque_pixels, 2);
         assert_eq!(metrics.candidate_opaque_pixels, 2);
         assert_eq!(metrics.intersection_pixels, 1);
         assert_eq!(metrics.union_pixels, 3);
