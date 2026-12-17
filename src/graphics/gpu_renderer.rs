@@ -490,6 +490,9 @@ impl Renderer<'_> for GpuRenderer<'_> {
     }
 
     fn resize(&mut self, width: u32, height: u32) {
+        if width == 0 || height == 0 {
+            return;
+        }
         let limits = self.device.limits();
         if !framebuffer_fits_limits(
             width,
@@ -505,12 +508,21 @@ impl Renderer<'_> for GpuRenderer<'_> {
             );
             return;
         }
+        let texture = match self.texture_creator.create_texture_streaming(
+            PixelFormatEnum::RGBA8888,
+            width,
+            height,
+        ) {
+            Ok(texture) => texture,
+            Err(error) => {
+                eprintln!("Ignoring resize to {}x{}: SDL texture creation failed: {error}", width, height);
+                return;
+            }
+        };
         self.frame_buffers = FrameBuffers::new(&self.device, width as usize * height as usize);
         self.canvas_width = width as f32;
         self.canvas_height = height as f32;
-        self.texture = self.texture_creator
-        .create_texture_streaming(PixelFormatEnum::RGBA8888, width, height)
-        .unwrap();
+        self.texture = texture;
     }
 }
 
