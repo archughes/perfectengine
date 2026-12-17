@@ -1016,8 +1016,8 @@ mod tests {
             2,
         );
         assert!(output.contains("\"checksums_match\":true"));
-        assert!(output.contains("\\"instruction_record_bytes\\":64"));
-        assert!(output.contains("\\"instruction_count\\":"));
+        assert!(output.contains("\"instruction_record_bytes\":64"));
+        assert!(output.contains("\"instruction_count\":"));
     }
 
     #[test]
