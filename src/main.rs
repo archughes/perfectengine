@@ -15,7 +15,7 @@ use graphics::surfel_renderer::{RenderSurfel, SurfelRenderer, SurfelVec3};
 use graphics::gpu_surfel_renderer::GpuSurfelRenderer;
 use regex::Regex;
 use renderer_mode::{parse_renderer_mode, RendererMode};
-use types::renderer::Renderer;
+use types::{pixel::Pixel, renderer::Renderer};
 use std::env;
 use sdl2::{
     render::{Canvas, TextureCreator},
@@ -109,6 +109,46 @@ fn field_scene_surfels(scene: &geometry::demo::SurfelDemoScene) -> Vec<RenderSur
     }).collect()
 }
 
+/// Small deterministic scene used by the Phase 10 launch/render/resize smoke runner.
+fn renderer_smoke_data() -> (Vec<Pixel>, Vec<RenderSurfel>) {
+    let count = 256usize;
+    let mut pixels = Vec::with_capacity(count);
+    let mut surfels = Vec::with_capacity(count);
+    for index in 0..count {
+        let angle = index as f32 * std::f32::consts::TAU / count as f32;
+        let ring = 62.0 + (index % 7) as f32 * 5.0;
+        let x = angle.cos() * ring;
+        let y = angle.sin() * ring;
+        let z = ((index % 17) as f32 - 8.0) * 4.0;
+        let color = [
+            0.25 + 0.7 * ((index * 17 % 251) as f32 / 250.0),
+            0.25 + 0.7 * ((index * 37 % 241) as f32 / 240.0),
+            0.25 + 0.7 * ((index * 67 % 239) as f32 / 238.0),
+            1.0,
+        ];
+        let normal_length = (x * x + y * y + 225.0).sqrt().max(1.0e-6);
+        let normal = SurfelVec3::new(x / normal_length, y / normal_length, 15.0 / normal_length);
+        pixels.push(Pixel {
+            id: 1,
+            x,
+            y,
+            z,
+            r: color[0],
+            g: color[1],
+            b: color[2],
+            a: color[3],
+            size_factor: 10.0,
+        });
+        surfels.push(RenderSurfel {
+            position: SurfelVec3::new(x, y, z),
+            normal,
+            radius: 5.0,
+            color,
+        });
+    }
+    (pixels, surfels)
+}
+
 #[async_std::main]
 async fn main() {
     let mut framerate_log = false;
@@ -120,9 +160,14 @@ async fn main() {
     let mut plain_teapot_alias = false;
     let mut width: Option<u32> = None;
     let mut height: Option<u32> = None;
+    let mut renderer_smoke = false;
+    let mut smoke_test_frames: Option<u32> = None;
+    let mut smoke_test_resize: Option<(u32, u32)> = None;
 
     let width_regex = Regex::new(r"^w=(\d+)$").unwrap();
     let height_regex = Regex::new(r"^h=(\d+)$").unwrap();
+    let smoke_frames_regex = Regex::new(r"^smoke-test-frames=(\d+)$").unwrap();
+    let smoke_resize_regex = Regex::new(r"^smoke-test-resize=(\d+)x(\d+)$").unwrap();
 
     let args: Vec<String> = env::args().collect();
     let renderer_mode = parse_renderer_mode(&args[1..]).unwrap_or_else(|error| {
@@ -135,6 +180,7 @@ async fn main() {
         match arg.as_str() {
             "gpu" | "cpu" => {}
             "surfel-demo" | "gpu-surfel-demo" => field_demo = true,
+            "renderer-smoke" => renderer_smoke = true,
             "teapot" => {
                 teapot_only = true;
                 plain_teapot_alias = true;
@@ -157,6 +203,22 @@ async fn main() {
                     height = caps.get(1).map(|m| m.as_str().parse().unwrap());
                 }
             }
+            _ if smoke_frames_regex.is_match(arg) => {
+                let frames = smoke_frames_regex.captures(arg).unwrap()[1].parse::<u32>().unwrap();
+                if frames == 0 {
+                    panic!("smoke-test-frames must be greater than zero.");
+                }
+                smoke_test_frames = Some(frames);
+            }
+            _ if smoke_resize_regex.is_match(arg) => {
+                let caps = smoke_resize_regex.captures(arg).unwrap();
+                let target_width = caps[1].parse::<u32>().unwrap();
+                let target_height = caps[2].parse::<u32>().unwrap();
+                if target_width == 0 || target_height == 0 {
+                    panic!("smoke-test-resize dimensions must be greater than zero.");
+                }
+                smoke_test_resize = Some((target_width, target_height));
+            }
             _ => panic!(
                 "Invalid argument: {}. Use renderer=legacy-gpu|legacy-cpu|surfel-cpu|surfel-gpu, gpu, cpu, surfel-demo, gpu-surfel-demo, teapot, teapot-surfel, gpu-info, framerate, fullscreen, w={{}}, or h={{}}.",
                 arg
@@ -164,11 +226,23 @@ async fn main() {
         }
     }
 
-    if field_demo && teapot_only {
-        panic!("Choose only one scene: 'surfel-demo' or 'teapot'/'teapot-surfel'.");
+    if field_demo && (teapot_only || renderer_smoke) {
+        panic!("Choose only one scene: 'renderer-smoke', 'surfel-demo', or 'teapot'/'teapot-surfel'.");
+    }
+    if renderer_smoke && teapot_only {
+        panic!("Choose only one scene: 'renderer-smoke' or 'teapot'/'teapot-surfel'.");
     }
     if plain_teapot_alias && teapot_surfel_alias {
         panic!("Choose either 'teapot' or 'teapot-surfel', not both.");
+    }
+    if renderer_smoke != smoke_test_frames.is_some() {
+        panic!("'renderer-smoke' and 'smoke-test-frames=N' must be supplied together.");
+    }
+    if smoke_test_resize.is_some() && !renderer_smoke {
+        panic!("'smoke-test-resize=WxH' is only valid with 'renderer-smoke'.");
+    }
+    if smoke_test_resize.is_some() && smoke_test_frames.unwrap_or(0) < 2 {
+        panic!("At least two smoke-test frames are required to render after resize.");
     }
 
     let sdl_context = sdl2::init().unwrap();
@@ -182,7 +256,9 @@ async fn main() {
         if fullscreen { display_mode.h as u32 } else { DEFAULT_HEIGHT }
     });
 
-    let scene_label = if field_demo {
+    let scene_label = if renderer_smoke {
+        "Renderer Smoke"
+    } else if field_demo {
         "Field Demo"
     } else if teapot_only {
         "Teapot"
@@ -212,7 +288,18 @@ async fn main() {
     let texture_creator = canvas.texture_creator();
     let mut sample_count = 0usize;
 
-    let mut renderer: Box<dyn Renderer<'_>> = if field_demo {
+    let mut renderer: Box<dyn Renderer<'_>> = if renderer_smoke {
+        let (pixels, surfels) = renderer_smoke_data();
+        if renderer_mode.uses_oriented_surfels() {
+            sample_count = surfels.len();
+            create_renderer(renderer_mode, canvas, &texture_creator, &surfels, false).await
+        } else {
+            sample_count = pixels.len();
+            let mut renderer = create_renderer(renderer_mode, canvas, &texture_creator, &[], false).await;
+            renderer.load_pixels(pixels);
+            renderer
+        }
+    } else if field_demo {
         let sampling_started = Instant::now();
         let scene = build_surfel_demo_scene()
             .unwrap_or_else(|error| panic!("Failed to build the implicit-field demo: {error}"));
@@ -267,7 +354,7 @@ async fn main() {
     // The historical default scene retains its original geometry and ordering.
     // The surfel modes use element-derived teapot normals and adapt the cube's
     // normal-free Pixel samples as front-facing surfels through load_pixels().
-    if !field_demo {
+    if !field_demo && !renderer_smoke {
         if !teapot_only {
             let (pixels, count) = helpers::test_helper::generate_cube_pixels(1, 1_000_000, 23.0);
             sample_count += count;
@@ -339,7 +426,12 @@ async fn main() {
     };
 
     println!("\nFULLSCREEN:   {}\t\tWIDTH: {}\t\tHEIGHT: {}", fullscreen, width, height);
-    println!("FPS LIMIT: {:5}\\t\\tSAMPLE COUNT: {:10}", FPS, sample_count);
+    println!("FPS LIMIT: {:5}\t\tSAMPLE COUNT: {:10}", FPS, sample_count);
+    if renderer_smoke {
+        println!("SMOKE TEST: rendering {} frames.", smoke_test_frames.unwrap());
+    }
+    let mut rendered_frames = 0u32;
+    let mut smoke_resize_applied = false;
     'running: loop {
         let process_start = Instant::now();
 
@@ -354,6 +446,22 @@ async fn main() {
         }
 
         renderer.render(&view_state, &light);
+        rendered_frames += 1;
+
+        if !smoke_resize_applied {
+            if let Some((resize_width, resize_height)) = smoke_test_resize {
+                renderer.resize(resize_width, resize_height);
+                view_state.scale = SCALE
+                    * (resize_width as f32 / width as f32)
+                        .min(resize_height as f32 / height as f32);
+                smoke_resize_applied = true;
+                println!("SMOKE RESIZE: {}x{} applied.", resize_width, resize_height);
+            }
+        }
+        if renderer_smoke && rendered_frames >= smoke_test_frames.unwrap() {
+            println!("SMOKE TEST COMPLETE: {} frames rendered; renderer shut down cleanly.", rendered_frames);
+            break 'running;
+        }
 
         let process_duration = process_start.elapsed();
         if framerate_log {
