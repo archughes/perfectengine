@@ -390,6 +390,7 @@ impl GpuSurfelFrameRenderer {
             return Err("Adapter cannot bind even one native GPU surfel.".to_string());
         }
 
+        device.push_error_scope(wgpu::ErrorFilter::Validation);
         let pipelines = create_pipelines(&device);
         let frame_buffers = FrameBuffers::new(
             &device,
@@ -426,6 +427,9 @@ impl GpuSurfelFrameRenderer {
             group_batch_dispatches,
         };
         renderer.set_surfels(surfels);
+        if let Some(error) = renderer.device.pop_error_scope().await {
+            return Err(format!("Native surfel WGPU pipeline/resource validation failed: {error}"));
+        }
         Ok(renderer)
     }
 
