@@ -1,5 +1,5 @@
-// Compile the engine's real CPU projection path into this standalone benchmark.
-// No SDL window is created and the WGPU renderer is not used.
+// Compile the engine's real CPU projection path and an isolated WGPU field-query kernel.
+// No SDL window or production renderer is created.
 #[allow(dead_code)]
 #[path = "../types/mod.rs"]
 mod types;
@@ -268,7 +268,7 @@ fn radical_inverse(mut index: u32, base: u32) -> f32 {
 
 /// Deterministic low-discrepancy points spanning the full query volume.
 fn field_query_points(count: usize, extent: f32) -> Vec<Vec3> {
-    assert!(count > 0 && count <= u32::MAX as usize);
+    assert!(count > 0 && count < u32::MAX as usize);
     assert!(extent.is_finite() && extent > 0.0);
     (0..count)
         .map(|index| {
