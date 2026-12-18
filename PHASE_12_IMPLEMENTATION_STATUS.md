@@ -20,6 +20,7 @@
 - Removed redundant `Field Object: Sphere`, `Field Object: Rounded Box`, and `Field Object: Capsule` aliases; removed the misleading `Field Object: Cutout` entry, which was only a small solid sphere.
 - Added benchmark profiles for a 350k synthetic sphere, synthetic cube, high-overlap data, large splats, and 8x duplicated independent-overlap layers.
 - The live viewer still uses coarser sampling where appropriate; qualification inputs are built separately with caller-selected sampling error so the selector is compared at Phase 11's 0.15 normalized sampling target by default.
+- Projection defaults are mode-aware: geometry fixtures scaled by 100 use 0.64 pixels per scaled world unit (64 pixels per original unit); the retained unit-scale `--shape` benchmark uses 18 pixels per unit. `-ProjectionScale` overrides auto selection.
 - HUD input is kept separate from camera dragging; mouse wheel scrolls the open menu and retains its normal light-intensity behavior when the menu is closed.
 - All four renderer modes draw the overlay through SDL after presenting the scene texture. Legacy Pixel renderers receive the calibrated surfel-to-Pixel adapter for geometry fixtures.
 - The default fixed-density renderer path is unchanged; the Phase 12 hierarchy is not enabled by scene selection.
