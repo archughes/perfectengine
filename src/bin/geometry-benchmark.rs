@@ -3265,8 +3265,12 @@ mod tests {
             assert_eq!(a.radius, b.radius);
             assert_eq!(a.color, b.color);
         }
-        let distinct_colors: std::collections::HashSet<_> =
-            first.iter().map(|surfel| surfel.color).collect();
+        let mut distinct_colors = Vec::new();
+        for surfel in &first {
+            if !distinct_colors.contains(&surfel.color) {
+                distinct_colors.push(surfel.color);
+            }
+        }
         assert_eq!(distinct_colors.len(), 3, "expected three material colors");
     }
 
