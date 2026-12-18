@@ -793,7 +793,7 @@ mod tests {
                 .select(
                     visibility_view,
                     SelectionConfig {
-                        target_projected_diameter_pixels: 0.0001,
+                        enable_cluster_collapse: false,
                         ..SelectionConfig::default()
                     },
                 )
@@ -842,7 +842,7 @@ mod tests {
                 .select(
                     visibility_view,
                     SelectionConfig {
-                        target_projected_diameter_pixels: 0.0001,
+                        enable_cluster_collapse: false,
                         ..SelectionConfig::default()
                     },
                 )
