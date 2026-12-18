@@ -126,3 +126,10 @@ The new dense-patch and isolated-gap tests, explicit fixed-density control, and 
 The first runtime test using the new proxy-coverage metric reduced Field Demo output from 163,988 to 103,533 surfels (36.87%) with 2,596 collapsed clusters and no culling. The user reported the image was splotchy. Treat this as a failed image-quality result, not an optimization pass.
 
 The live runtime's maximum proxy-coverage error was reduced from 4 px to 1 px for the next validation. The two stale scene-cache fixed-density test configurations were also changed to set `enable_cluster_collapse: false` explicitly. Both changes await Windows validation. Do not increase the error allowance merely to improve the reduction percentage. The representative selection strategy needs to preserve image continuity, not only bound center displacement.
+
+
+## Follow-up — variable-count proxy coverage
+
+The live adaptive CPU selector now uses deterministic farthest-point coverage instead of a fixed 4-by-3 / twelve-proxy grid. It starts from a central source surfel and adds the source with the largest remaining screen-space footprint gap until the configured error bound is met. It can use up to 48 source proxies per cluster, but always fewer than the cluster's source count; if the cap is reached before satisfying the bound, the node is not collapsed.
+
+This is intended to spend additional representatives only where needed, retaining a tight coverage bound without imposing twelve representatives on every small patch. The 1 px runtime limit remains unchanged. Tests cover one-pixel planar collapse, isolated regions, and grids requiring more than twelve proxies. The user has confirmed the prior fixture-corrected all-target test suite is green; this newer selector implementation is **not yet Windows-validated**. Keep fixed-density as the reference and adaptive mode opt-in until the new tests and Field Demo image review pass.
