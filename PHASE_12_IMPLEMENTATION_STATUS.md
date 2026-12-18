@@ -642,3 +642,15 @@ git pull --ff-only
 ```
 
 Compare image recall and contour p95 against the prior four-proxy 24 px baseline (recall 0.916–0.931; contour p95 23.3–43.8 px), as well as selected counts and selector/build timing. Reject the new representation if it does not improve the quality/utility tradeoff. Keep production renderers and defaults unchanged.
+
+
+### Eight-proxy validation — diagnostics fixture corrected after first test run
+
+User-reported Windows test run after the eight-proxy change:
+
+- cargo test --all-targets stopped in the geometry-benchmark test binary: 124 passed, 1 failed.
+- Failure: geometry::visibility::tests::rejection_diagnostics_count_first_failure_at_each_visited_depth, at the expected material_mismatch first-failure assertion.
+- Cause: this diagnostic unit test still used eight mixed-material surfels. The new selector correctly rejects clusters with fewer than nine sources before checking material uniformity, so TooFewSources became the first rejection and the test no longer reached its intended gate.
+- Corrective change: increase the diagnostic fixture to 12 mixed-material surfels and set leaf capacity to 12. This preserves a single root node above the nine-source minimum, so mixed material remains the first failing gate. No selector behavior or production code was changed.
+- Fix committed as e487d90b4d6d9bde1aaa16bb7726067a4294ce34.
+- The full test suite and Sphere render comparison have NOT yet completed with this correction. Re-run the same full validation command before drawing conclusions about the eight-proxy representation.
