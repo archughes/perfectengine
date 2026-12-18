@@ -279,7 +279,7 @@ fn render_surfel_is_valid(surfel: RenderSurfel) -> bool {
         && surfel.normal.y.is_finite()
         && surfel.normal.z.is_finite()
         && normal_length_sq.is_finite()
-        && normal_length_sq > f32::EPSILON
+        && normal_length_sq > f32::EPSILON * f32::EPSILON
         && surfel.radius.is_finite()
         && surfel.radius > 0.0
         && surfel.color.iter().all(|value| value.is_finite())
