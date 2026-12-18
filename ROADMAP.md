@@ -35,15 +35,15 @@ The new collider research below is a separately scoped effort. It does not retro
 
 ### Phase 11 — Renderer Stabilization and Visual Coverage
 
-**Status:** In progress on `phase/11-renderer-stabilization`. The original 11-fixture suite and target-machine visual/interactive checks were reported complete by the user. The current branch extends coverage with a hierarchical procedural-object scene, explicit coplanar ownership, and a documented single-front-layer transparency rule; the expanded 14-fixture suite still needs a fresh run.
+**Status:** In progress on `phase/11-renderer-stabilization`. The original 11-fixture suite and target-machine visual/interactive checks were reported complete by the user. The current branch extends coverage with a hierarchical procedural-object scene, explicit coplanar ownership, and a documented single-front-layer transparency rule; the expanded 17-fixture suite (136 camera/light views) still needs a fresh run.
 
 **Goal:** establish where the adopted renderer is reliable, where it has visual limitations, and which defects should drive subsequent work.
 
 **Work:**
 - Preserve the user-reported completed historical Phase 8/9 visual review and native/legacy GPU camera, light, resize, minimize/restore, and shutdown checks.
-- Extend deterministic qualification with independently cached transformed objects, equal-depth ownership, and an explicit alpha contract.
-- Capture repeatable CPU/GPU/difference images for the expanded fixture set and inspect the new scene/tie/transparency cases.
-- Keep explicit limitations: no hierarchical scene graph, only one transparent layer per pixel, and no closed-cavity/narrow-channel qualification.
+- Extend deterministic qualification with a parent/child procedural scene graph, independently cached transformed geometry, equal-depth ownership, and an explicit alpha contract.
+- Capture repeatable CPU/GPU/difference images for the 17-fixture set, including a 4.2:1 scale sweep, closed cavity, and enclosed narrow channel.
+- Keep explicit limitations: single-front-layer transparency only; shared GPU asset/instancing resources, spatial culling, and the full scene/asset pipeline remain future work.
 - Fix demonstrated correctness defects before adding major visual features.
 
 **Deliverables:** a visual qualification scene set, reference captures, a defect/limitation log, and a repeatable manual/automated regression procedure.
@@ -225,4 +225,4 @@ A complete custom physics solver is not required for a collider GO. It must earn
 
 ## Immediate next step
 
-Start Phase 11 with the outstanding manual renderer checks and broader visual fixture design. Keep implementation bounded to defects and qualification findings; use its scenes and measurements as the baseline for Phase 12 and the later collider competition.
+Finish the expanded Phase 11 build/test/capture run and inspect its newly added scene, tie, transparency, scale, cavity, and channel artifacts. Preserve the user-reported historical visual and interactive checks; use the completed fixture set as the baseline for Phase 12 and the later collider competition.
