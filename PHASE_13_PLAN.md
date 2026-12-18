@@ -87,7 +87,7 @@ The material-aware source path is now:
 
 **Implemented checkpoint:** validated Material/MaterialId/MaterialTable and Light contracts; canonical demo palette; stable-ID transport through scene adapters; material-aware CPU preparation; shared GPU material storage and lookup in opaque/transparent resolve; explicit legacy RGBA sentinel; and tests for validation, fallback, retained CPU parameters, GPU ID packing, and storage layouts. Existing RenderSurfel APIs and legacy lighting equations remain unchanged.
 
-**Remaining 13A work:** adversarial review of the full transport and binding path, including shader validation and Windows build/test evidence. The current GPU shader fetches material base color and opacity; roughness, metallic, and specular are stored in the shared table but intentionally unused until 13B. No BRDF or visual shading change has been made.
+**Remaining 13A work:** source-level adversarial review has checked the CPU/GPU ID transport, legacy sentinel behavior, buffer limits, and matching Rust/WESL strides. Runtime shader validation and Windows build/test evidence are still outstanding. The current GPU shader fetches material base color and opacity; roughness, metallic, and specular are stored in the shared table but intentionally unused until 13B. No BRDF or visual shading change has been made.
 
 ## Next implementation task
 
