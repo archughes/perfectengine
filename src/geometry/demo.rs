@@ -9,6 +9,9 @@ use crate::types::pixel::Pixel;
 /// Geometry generated from implicit fields for the interactive application demo.
 pub struct SurfelDemoScene {
     pub samples: SamplingResult,
+    pub procedural_scene: ProceduralScene,
+    pub sampler_config: SamplerConfig,
+    pub bounds: Aabb,
 }
 
 impl SurfelDemoScene {
@@ -72,15 +75,34 @@ fn build_surfel_demo_scene_with_config(
         Vec3::new(195.0, 180.0, 125.0),
     )
     .map_err(|error| format!("surfel bounds are invalid: {error:?}"))?;
-    let samples = sampler
-        .sample(&field, bounds)
-        .map_err(|error| format!("implicit-field sampling failed: {error:?}"))?;
+    // Sample through the same scene graph/cache that the adaptive runtime will
+    // consume. This avoids a parallel standalone hierarchy built from a flattened copy.
+    let mut procedural_scene = ProceduralScene::with_objects([
+        ProceduralGeometry::new(field),
+    ]);
+    procedural_scene
+        .rebuild_surfels(&sampler, bounds)
+        .map_err(|error| format!("implicit-field scene sampling failed: {error:?}"))?;
+
+    let cached_results = procedural_scene
+        .cached_sampling_results(&sampler, bounds)
+        .ok_or_else(|| "implicit-field scene cache was not fresh after sampling".to_owned())?;
+    let samples = cached_results
+        .first()
+        .copied()
+        .cloned()
+        .ok_or_else(|| "implicit-field sampling produced no geometry".to_owned())?;
 
     if samples.surfels.is_empty() {
         return Err("implicit-field sampling produced an empty scene".to_owned());
     }
 
-    Ok(SurfelDemoScene { samples })
+    Ok(SurfelDemoScene {
+        samples,
+        procedural_scene,
+        sampler_config: config,
+        bounds,
+    })
 }
 
 /// Shared material palette for the oriented-surfel and legacy Pixel paths.
