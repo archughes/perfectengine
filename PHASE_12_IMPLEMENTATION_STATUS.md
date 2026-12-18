@@ -542,3 +542,34 @@ Next use a selector-only diagnostic at **24 px** to establish whether the projec
 ```
 
 If 24 px still yields the same set, stop threshold tuning: the remaining quality defect is intrinsic to the four-quadrant proxy representation at the currently admitted clusters, and the next development step should change proxy coverage/representation rather than loosen the other rejection gates.
+
+
+### Sphere — 24 px threshold changes selection and reduces orbit churn
+
+User-reported Windows selector-only release run:
+
+- Parameters: Sphere; target projected diameter 24 px; maximum depth span 301; minimum normal cosine 0.975; default silhouette guard.
+- Source: 5,067 surfels; 511 hierarchy nodes; hierarchy build 5.449 ms.
+- All views now select different sets from the 32 px / 41 px runs:
+  - Front: 3,110 outputs; 124 collapsed clusters; 38.62% reduction.
+  - Three-quarter: 3,064 outputs; 127 collapsed clusters; 39.53% reduction.
+  - Grazing: 3,083 outputs; 126 collapsed clusters; 39.16% reduction.
+  - Rotated: 2,940 outputs; 135 collapsed clusters; 41.98% reduction.
+- Aggregate: 12,197 adaptive outputs versus 20,268 visible fixed-density samples, a **39.82% selected-count reduction**.
+- The projected-size gate is now active:
+  - At depth 7, all 81 nodes that passed normal-cone coherence fail projected diameter; 47 other nodes fail normal-cone coherence.
+  - At depth 8, 70 nodes fail projected diameter in each view; 51–62 fail silhouette protection; 124–135 are accepted.
+  - No nodes were culled; depth-span, source-count, material, and invalid-normal failures remain zero.
+- Orbit: maximum adjacent selected-count delta **204**; maximum Jaccard membership churn **31.31%**, improved from 49.37% at 41/32 px.
+- Aggregate selector query time was 10.522 ms fixed versus 10.902 ms adaptive; adaptive query was about 3.6% slower, and hierarchy build adds another 5.449 ms. This remains a selector-only diagnostic, not an end-to-end performance result.
+- No image comparison was run.
+
+Interpretation: unlike 32 px, the 24 px threshold changes the accepted set, prevents depth-7 collapses, reduces the aggregate count reduction to about 40%, and lowers orbit membership churn. The selector timing is still slightly slower than fixed selection, and hierarchy construction is additional. This operating point is not qualified until image coverage and contour fidelity are measured.
+
+Next run the CPU render comparison at these exact parameters. This is the first threshold change that materially alters selection since 41 px, so image comparison is necessary:
+
+```powershell
+.\scripts\benchmark-phase12-visibility.ps1 -SkipTests -Fixture "Sphere" -TargetPixels 24 -MaximumDepthSpan 301 -MinimumNormalCosine 0.975 -RenderComparison
+```
+
+Evaluate all eight images for reference recall, candidate precision, contour p95, alpha coverage, and shared-pixel shading error. Keep production settings and renderers unchanged.
