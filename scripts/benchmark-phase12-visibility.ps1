@@ -14,6 +14,9 @@ $ErrorActionPreference = "Stop"
 if ($AllFixtures -and -not [string]::IsNullOrWhiteSpace($Fixture)) {
     throw "Use either -AllFixtures or -Fixture, not both."
 }
+if ($ProjectionScale -lt 0) {
+    throw "ProjectionScale must be positive; omit it or use 0 for the mode-specific default."
+}
 
 Write-Host "== Phase 12: Rust test suite =="
 cargo test --all-targets
