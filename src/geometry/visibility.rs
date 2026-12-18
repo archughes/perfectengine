@@ -1390,19 +1390,32 @@ mod tests {
 
 
     #[test]
-    fn overflowing_projection_bounds_fail_open_instead_of_culling() {
-        let source = [surfel(
-            Vec3::ZERO,
-            Vec3::new(0.0, 0.0, 1.0),
-            4.0,
-            1,
-        )];
+    fn overflowing_proxy_coverage_calculation_fails_open_without_culling() {
+        let source: Vec<Surfel> = (0..20)
+            .map(|_| {
+                surfel(
+                    Vec3::ZERO,
+                    Vec3::new(0.0, 0.0, 1.0),
+                    4.0,
+                    1,
+                )
+            })
+            .collect();
         let tree = SurfelClusterTree::build(&source, ClusterBuildConfig::default()).unwrap();
         let mut extreme_view = view();
         extreme_view.projection_scale = f32::MAX;
-        let result = tree.select(extreme_view, SelectionConfig::default()).unwrap();
+        let result = tree
+            .select_with_diagnostics(extreme_view, SelectionConfig::default())
+            .unwrap();
         assert_eq!(result.surfels, source);
         assert_eq!(result.stats.culled_surfels, 0);
+        assert_eq!(result.stats.collapsed_clusters, 0);
+        assert_eq!(result.stats.rejections_by_depth[0].proxy_coverage_error, 1);
+        assert!(
+            result.stats.rejections_by_depth[0]
+                .maximum_proxy_coverage_error_pixels
+                .is_infinite()
+        );
     }
 
     #[test]
