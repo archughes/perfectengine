@@ -684,3 +684,25 @@ User-reported Windows validation of the eight-proxy implementation:
 Interpretation: source-preserving representatives materially improve coverage compared with averaged subgroup proxies. Recall is now 97.0–98.1% and selector query time was faster in this run, with a 29.72% sample reduction. However, contour p95 remains 23–43 px, hierarchy construction adds cost, and no native WGPU or end-to-end result exists. The eight-proxy representation is promising but not qualified for production.
 
 Next preserve the same selection gates and test a denser **sixteen source-preserving proxy** representation (4-by-4 screen-space quantile bins). This should test whether the remaining contour gaps are caused by insufficient representative coverage, at the expected cost of lower reduction. Run the full test suite and the same Sphere eight-image comparison. Do not integrate into production even if the CPU result improves.
+
+
+### Prototype — sixteen source-preserving representatives per accepted cluster
+
+Code update committed for Windows validation:
+
+- Increased the deterministic projected quantile partition from 4-by-2 to **4-by-4**, producing up to sixteen actual source-surfel representatives per accepted cluster.
+- Raised the minimum source count for collapse from nine to seventeen, ensuring a sixteen-surfel output is a strict reduction.
+- Updated the planar test to use 20 source surfels and assert sixteen distinct outputs, each copied exactly from the source set.
+- Updated the no-collapse boundary test to retain all sixteen sources and the mixed-material diagnostics fixture to use twenty sources so its intended first-failure gate remains testable.
+- Selection gates, support-sphere logic, representative source properties, production renderer, and default settings are otherwise unchanged.
+- Code commit: `409791e37a57c27618088bfc8c34d7ad2e743c6e`.
+- No Windows build/test or image comparison has yet validated this sixteen-proxy prototype.
+
+Next qualification uses the same Sphere fixture and 24 px / 301 depth-span / 0.975 normal-cosine settings as the eight-proxy baseline. Run the full suite and all eight CPU image comparisons:
+
+```powershell
+git pull --ff-only
+.\scripts\benchmark-phase12-visibility.ps1 -Fixture "Sphere" -TargetPixels 24 -MaximumDepthSpan 301 -MinimumNormalCosine 0.975 -RenderComparison
+```
+
+Compare recall, contour p95, selected output count, selector query time, and hierarchy build time against the eight-proxy baseline: 29.72% selected-count reduction, 97.0–98.1% recall, 23.0–42.5 px contour p95, 7.486 ms adaptive query total, and 5.321 ms hierarchy build. Do not promote based on coverage alone; 16 proxies are expected to reduce the savings further.
