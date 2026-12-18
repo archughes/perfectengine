@@ -646,9 +646,12 @@ impl GpuSurfelFrameRenderer {
             }
         }
 
-        // Select the nearest translucent surface that is in front of the
-        // nearest opaque surface. This remains order-independent in dispatch.
-        if self.group_batch_dispatches || self.batches.is_empty() {
+        // Opaque-only production frames bypass the three transparency passes.
+        // Profiled qualification still records empty-stage timings as baselines.
+        if self.has_translucent_surfels || profiler.is_some() {
+            // Select the nearest translucent surface that is in front of the
+            // nearest opaque surface. This remains order-independent in dispatch.
+            if self.group_batch_dispatches || self.batches.is_empty() {
             let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
                 label: Some("Rasterize Native Transparent Depth"),
                 timestamp_writes: compute_pass_timestamp_writes(profiler, Some(10), Some(11)),
@@ -735,6 +738,7 @@ impl GpuSurfelFrameRenderer {
             }
         }
 
+        }
         if let Some(profiler) = profiler {
             encoder.resolve_query_set(
                 &profiler.query_set,
