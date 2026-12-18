@@ -1063,3 +1063,6 @@ Additional assertions that encoded the retired twelve-proxy output count were up
 - The one-pixel planar fixtures were aligned to the same raster row so the one-proxy expectation tests a genuinely one-pixel source footprint.
 
 Follow-up commits: `4dde251` and `eb2031c`. These are part of the same unvalidated variable-proxy change; rerun all targets on Windows after pulling the latest branch.
+
+
+A final cap-exhaustion regression was added in commit `5c47b2a`: a dense grid requiring more than 48 proxies must not collapse; the selector must retain the full source set and report the remaining coverage error. This completes the intended fail-open behavior at the representative cap. It is included in the pending Windows validation.
