@@ -523,41 +523,45 @@ fn render_prepared_surfel_frame_into(
     // Blend exactly the nearest translucent layer over the nearest opaque
     // surface (or the transparent background). Strict depth comparison means
     // opaque samples win equal-depth ties; transparent ties keep first input.
-    for (pixel_index, owner) in transparent_owner_buffer.iter().copied().enumerate() {
-        if owner == u32::MAX {
-            continue;
-        }
-        let surfel = &surfels[owner as usize];
-        let world_position = object_rotation.apply(surfel.position)
-            + SurfelVec3::new(view_state.ref_x, view_state.ref_y, view_state.ref_z);
-        let world_normal = object_rotation.apply(surfel.normal);
-        let foreground = shade_surfel(
-            world_position,
-            world_normal,
-            surfel.color,
-            light,
-            normal_lighting,
-        );
-        let alpha = surfel.color[3].clamp(0.0, 1.0);
-        let inverse_alpha = 1.0 - alpha;
-        let background = color_buffer[pixel_index];
-        let background_alpha = background[0] as f32 / 255.0;
-        let output_alpha = alpha + background_alpha * inverse_alpha;
-        let blend_channel = |foreground: u8, background: u8| {
-            if output_alpha <= 0.0 {
-                0
-            } else {
-                ((foreground as f32 * alpha
-                    + background as f32 * background_alpha * inverse_alpha)
-                    / output_alpha) as u8
+    // The owner buffer is intentionally left untouched on opaque-only frames,
+    // so never resolve it unless this frame actually rasterized translucency.
+    if has_translucent_surfels {
+        for (pixel_index, owner) in transparent_owner_buffer.iter().copied().enumerate() {
+            if owner == u32::MAX {
+                continue;
             }
-        };
-        color_buffer[pixel_index] = [
-            (output_alpha * 255.0) as u8,
-            blend_channel(foreground[1], background[1]),
-            blend_channel(foreground[2], background[2]),
-            blend_channel(foreground[3], background[3]),
-        ];
+            let surfel = &surfels[owner as usize];
+            let world_position = object_rotation.apply(surfel.position)
+                + SurfelVec3::new(view_state.ref_x, view_state.ref_y, view_state.ref_z);
+            let world_normal = object_rotation.apply(surfel.normal);
+            let foreground = shade_surfel(
+                world_position,
+                world_normal,
+                surfel.color,
+                light,
+                normal_lighting,
+            );
+            let alpha = surfel.color[3].clamp(0.0, 1.0);
+            let inverse_alpha = 1.0 - alpha;
+            let background = color_buffer[pixel_index];
+            let background_alpha = background[0] as f32 / 255.0;
+            let output_alpha = alpha + background_alpha * inverse_alpha;
+            let blend_channel = |foreground: u8, background: u8| {
+                if output_alpha <= 0.0 {
+                    0
+                } else {
+                    ((foreground as f32 * alpha
+                        + background as f32 * background_alpha * inverse_alpha)
+                        / output_alpha) as u8
+                }
+            };
+            color_buffer[pixel_index] = [
+                (output_alpha * 255.0) as u8,
+                blend_channel(foreground[1], background[1]),
+                blend_channel(foreground[2], background[2]),
+                blend_channel(foreground[3], background[3]),
+            ];
+        }
     }
 
     rgba.clear();
