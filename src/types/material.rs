@@ -122,12 +122,17 @@ pub struct MaterialTable {
 
 impl Default for MaterialTable {
     fn default() -> Self {
-        Self { materials: vec![Material::default()] }
+        Self::with_default(Material::default())
     }
 }
 
 impl MaterialTable {
     pub fn new() -> Self { Self::default() }
+
+    /// Creates a table with a caller-selected fallback material at reserved ID zero.
+    pub fn with_default(default: Material) -> Self {
+        Self { materials: vec![default] }
+    }
 
     /// Appends a material and returns its permanent table index.
     pub fn insert(&mut self, material: Material) -> Result<MaterialId, MaterialError> {
