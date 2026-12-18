@@ -82,34 +82,53 @@ $pass1 = Join-Path $OutputRoot "quality/pass-1"
 Invoke-Checked "powershell" @("-NoProfile", "-ExecutionPolicy", "Bypass", "-File",
     (Join-Path $PSScriptRoot "qualify-phase8.ps1"), "-OutputRoot", $pass1)
 
-# Add Phase 11 fixtures through the existing Phase 8 CPU/GPU comparison and metrics.
+# Add Phase 11 fixtures through the existing CPU/GPU comparison and metric pipeline.
 $geometryBenchmark = Join-Path $repoRoot "target/release/geometry-benchmark.exe"
 if (-not (Test-Path -LiteralPath $geometryBenchmark -PathType Leaf)) {
     throw "Release geometry benchmark binary not found: $geometryBenchmark"
 }
-$fixtureRoot = Join-Path $outputPath "quality/phase11-fixtures"
-foreach ($shape in @("hard-edge-box", "thin-cross")) {
-    $jsonPath = Join-Path $fixtureRoot "$shape.json"
-    $arguments = @(
-        "--shape", $shape,
-        "--commit-sha", $commit,
-        "--build-profile", "release",
-        "--target-error", "0.15",
-        "--bounds-extent", "1.5",
-        "--warmup-runs", "2",
-        "--measure-runs", "10",
-        "--reference-samples", "2048",
-        "--gpu-surfel-comparison",
-        "--gpu-surfel-output", $jsonPath,
-        "--gpu-surfel-warmup-frames", "2",
-        "--gpu-surfel-measure-frames", "10",
-        "--render-width", "512",
-        "--render-height", "512",
-        "--render-pixels-per-world-unit", "64",
-        "--output", (Join-Path $fixtureRoot "$shape-sampling.json")
-    )
-    Write-Host "Phase 11 deterministic fixture: $shape"
-    Invoke-Checked $geometryBenchmark $arguments
+
+$fixtures = @(
+    [pscustomobject]@{ Name = "hard-edge-box"; Category = "hard_edges" },
+    [pscustomobject]@{ Name = "narrow-bevel-box"; Category = "hard_edges" },
+    [pscustomobject]@{ Name = "thin-cross"; Category = "thin_geometry" },
+    [pscustomobject]@{ Name = "thin-strip"; Category = "thin_geometry" },
+    [pscustomobject]@{ Name = "thin-rod"; Category = "thin_geometry" },
+    [pscustomobject]@{ Name = "concave-notch"; Category = "concave_geometry" },
+    [pscustomobject]@{ Name = "overlap-lobes"; Category = "overlapping_surfaces" },
+    [pscustomobject]@{ Name = "depth-scale"; Category = "depth_and_scale" },
+    [pscustomobject]@{ Name = "small-detail"; Category = "depth_and_scale" }
+)
+
+$visualPasses = @("pass-1")
+if (-not $SkipSecondVisualPass) { $visualPasses += "pass-2" }
+foreach ($pass in $visualPasses) {
+    foreach ($fixture in $fixtures) {
+        $fixtureDirectory = Join-Path $OutputRoot "quality/$pass/phase11-fixtures/$($fixture.Category)"
+        New-Item -ItemType Directory -Force -Path (Join-Path $repoRoot $fixtureDirectory) | Out-Null
+        $jsonPath = Join-Path $fixtureDirectory "$($fixture.Name)-gpu.json"
+        $samplingPath = Join-Path $fixtureDirectory "$($fixture.Name)-sampling.json"
+        $arguments = @(
+            "--shape", $fixture.Name,
+            "--commit-sha", $commit,
+            "--build-profile", "release",
+            "--target-error", "0.15",
+            "--bounds-extent", "1.5",
+            "--warmup-runs", "2",
+            "--measure-runs", "10",
+            "--reference-samples", "2048",
+            "--gpu-surfel-comparison",
+            "--gpu-surfel-output", $jsonPath,
+            "--gpu-surfel-warmup-frames", "2",
+            "--gpu-surfel-measure-frames", "10",
+            "--render-width", "512",
+            "--render-height", "512",
+            "--render-pixels-per-world-unit", "64",
+            "--output", $samplingPath
+        )
+        Write-Host "Phase 11 fixture ($pass): $($fixture.Name)"
+        Invoke-Checked $geometryBenchmark $arguments
+    }
 }
 
 if (-not $SkipSecondVisualPass) {
