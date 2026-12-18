@@ -1,46 +1,61 @@
 # Phase 11 — Renderer Stabilization and Visual Coverage
 
-**Status:** In progress — initial audit, two deterministic analytic fixtures, and qualification orchestration committed; no target-machine qualification evidence yet.
+**Status:** In progress — expanded analytic fixtures and repeatable GPU/CPU capture orchestration implemented; target-machine qualification and visual review remain outstanding.
 **Branch:** `phase/11-renderer-stabilization`
 **Base:** `048a84b2180fa61785aa39264f3615a743147490`
 
-## Initial repository audit
+## Repository audit
 
-- The four renderer modes and historical aliases are retained in the application entry point.
-- Phase 7 defines the original analytic fixture and image-metric conventions.
-- Phase 8 compares native WGPU oriented surfels with the CPU oriented-surfel reference and emits CPU, GPU, and difference PNGs. Its baseline fixture set is sphere, rounded box, capsule, and composite.
-- Phase 9 owns the repeated performance matrix. It is not rerun by the Phase 11 script.
-- Phase 10 validates all four renderer modes, resize smoke, and both forced GPU fallback mappings.
-- Phase 8/9 captures are local artifacts and are not assumed to exist in a clean repository checkout.
+- Phase 7 provides the analytic fixture and image-metric conventions.
+- Phase 8 compares native WGPU oriented surfels against the CPU oriented-surfel renderer and captures eight camera/light combinations per fixture.
+- Phase 9 owns the repeated performance matrix and is not rerun here.
+- Phase 10 covers four renderer modes, automated resize smoke, and both forced fallback mappings.
+- Historical Phase 8/9 captures are local artifacts and are not assumed to be present in a clean checkout.
 
-## Implemented
+## Phase 11 implementation
 
-1. Added `hard-edge-box` (zero-radius analytic box) and `thin-cross` (union of two narrow orthogonal walls) to the existing geometry benchmark fixture selector.
-2. Added a deterministic surfel-generation regression test for both fixtures.
-3. Added `scripts/qualify-phase11.ps1`:
-   - invokes the established Phase 8 CPU/native-GPU comparison harness twice by default;
-   - SHA-256 compares repeated PNG outputs;
-   - runs CPU/native parity and sampling metrics for the new hard-edge and thin-cross fixtures;
-   - runs `cargo test --all-targets` and a release application build;
-   - exercises all four renderer modes, resize smoke, and both forced GPU fallback mappings;
-   - inventories retained Phase 8/9 report availability.
-4. Added `PHASE_11_REVIEW.md` with the historical capture review and interactive target-machine checklist.
+The existing `geometry-benchmark` fixture selector now includes:
 
-The script preserves the existing Phase 7/8 quality thresholds. It does not rerun Phase 9's expensive performance matrix.
+| Category | Fixtures |
+|---|---|
+| Hard edges | `hard-edge-box`, `narrow-bevel-box` |
+| Thin geometry | `thin-cross`, `thin-strip`, `thin-rod` |
+| Concavity | `concave-notch` (sphere with a capsule-cut notch) |
+| Overlapping solids | `overlap-lobes` (intersecting spheres with distinct material IDs) |
+| Depth and scale | `depth-scale`, `small-detail` |
+| Lighting/material | `lighting-material` (three material IDs) |
 
-## Validation performed in this environment
+Regression tests verify that each fixture contains the origin, produces 256 deterministic radial surface references with bounded SDF residual, and generates repeatable surfel positions, normals, radii, and material IDs.
 
-- Inspected `ROADMAP.md`, README, Phase 7–10 PowerShell qualification scripts, Phase 8/9 summary logic, benchmark fixture generation, and renderer mode selection.
-- Confirmed the stated base commit exists and created the Phase 11 branch from it.
-- No Rust tests/builds, PowerShell qualification, WGPU captures, manual image inspection, or Windows interactive checks have been executed here. The source changes therefore remain uncompiled/unqualified until run on the user's Windows machine.
+`scripts/qualify-phase11.ps1` now:
+- repeats the Phase 8 comparison pipeline twice by default;
+- repeats all nine new fixtures through the same native GPU/CPU renderer comparison;
+- organizes fixture outputs by category and pass under `results/phase11/quality`;
+- SHA-256 compares PNGs across both passes;
+- runs all-target Rust tests, the release build, all four renderer smoke modes, and both forced fallback mappings;
+- inventories historical Phase 8/9 report availability.
 
-## Known evidence gaps
+Existing Phase 7/8 metrics and thresholds are not relaxed. Phase 9's benchmark matrix is not repeated.
 
-- Historical `results/phase8` and `results/phase9` captures/reports were not available in the repository inspection view. This does not establish whether they exist in the user's local checkout.
-- Target hardware is Windows + Vulkan + GTX 650 + driver 475.14. This environment cannot validate that GPU/device/driver combination.
-- Fixture coverage remains incomplete: concavities/cavities, independent layered overlaps, near/far depth, scale sweeps, small high-contrast details, rods/strips, and controlled lighting variants still need fixtures.
-- No visual defect has yet been confirmed or fixed.
+## Important coverage boundary
+
+The geometry benchmark samples a single implicit field and its exposed zero set. `overlap-lobes` tests intersecting SDF solids, not arbitrary independent/coplanar surfel layers or general multi-object depth-buffer occlusion. That remains an explicit coverage gap pending a fixture through the production multi-object scene path. The current concavity fixture tests an open notch; a closed cavity and narrow interior region remain future fixture variants.
+
+## Validation performed here
+
+- Inspected the renderer benchmark, analytic field constructors, Phase 7–10 scripts, Phase 8 summary tool, and renderer-mode smoke conventions.
+- Added and reviewed fixture source, regression tests, and PowerShell orchestration through GitHub.
+- No Rust tests/builds, PowerShell run, native WGPU capture, image inspection, or GTX 650 interactive check has been executed in this environment. Changes remain uncompiled until target-machine validation.
+
+## Outstanding evidence
+
+- Review retained `results/phase8` and `results/phase9` images/reports on the user's machine.
+- Run Phase 11 on Windows/Vulkan/GTX 650/driver 475.14.
+- Inspect all CPU/GPU/difference captures and new fixture reports, including maximum and contour errors.
+- Perform interactive camera/light/resize/minimize/restore/shutdown checks for native and legacy GPU.
+- Add independent multi-object depth-layer qualification and any additional cavity/scale variants exposed by review.
+- Fix demonstrated defects and document accepted limitations with reproduction scenes.
 
 ## Exit status
 
-**Not complete.** Do not mark Phase 11 complete until all fixture categories are covered, retained captures have been reviewed, target-machine interactive checks pass, defects are fixed or documented, and the complete qualification evidence is saved in `results/phase11`.
+**Not complete.** No claim of successful build, visual parity, interactive stability, or defect-free target hardware is made until the required local evidence is collected.
