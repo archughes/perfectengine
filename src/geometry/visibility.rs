@@ -1144,16 +1144,11 @@ mod tests {
             assert!(!result.surfels[..index].contains(item));
         }
 
-        let min_x = result.surfels.iter().map(|item| item.position.x)
-            .fold(f32::INFINITY, f32::min);
-        let max_x = result.surfels.iter().map(|item| item.position.x)
-            .fold(f32::NEG_INFINITY, f32::max);
-        let min_y = result.surfels.iter().map(|item| item.position.y)
-            .fold(f32::INFINITY, f32::min);
-        let max_y = result.surfels.iter().map(|item| item.position.y)
-            .fold(f32::NEG_INFINITY, f32::max);
-        assert!(max_x > min_x);
-        assert!(max_y > min_y);
+        let representative_pixel =
+            view().screen_pixel_center(result.surfels[0].position).unwrap();
+        assert!(source.iter().all(|item| {
+            view().screen_pixel_center(item.position) == Some(representative_pixel)
+        }));
     }
 
 
