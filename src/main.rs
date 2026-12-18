@@ -21,6 +21,7 @@ use geometry::demo::{
 use graphics::cpu_renderer::CpuRenderer;
 use graphics::gpu_renderer::GpuRenderer;
 use graphics::surfel_renderer::{RenderSurfel, SurfelRenderer, SurfelVec3};
+use graphics::adaptive_surfel_renderer::AdaptiveSurfelRenderer;
 use graphics::gpu_surfel_renderer::GpuSurfelRenderer;
 use types::hud::HudState;
 use regex::Regex;
@@ -92,6 +93,12 @@ async fn create_renderer<'a>(
             }
         }
         RendererMode::OrientedSurfelCpu => Box::new(cpu_surfel_renderer(
+            canvas,
+            texture_creator,
+            initial_surfels,
+            legacy_teapot_lighting,
+        )),
+        RendererMode::AdaptiveSurfelCpu => Box::new(AdaptiveSurfelRenderer::new(
             canvas,
             texture_creator,
             initial_surfels,
@@ -331,7 +338,7 @@ async fn main() {
     let args: Vec<String> = env::args().collect();
     let renderer_mode = parse_renderer_mode(&args[1..]).unwrap_or_else(|error| {
         eprintln!("{error}");
-        eprintln!("Use renderer=legacy-gpu|legacy-cpu|surfel-cpu|surfel-gpu.");
+        eprintln!("Use renderer=legacy-gpu|legacy-cpu|surfel-cpu|surfel-adaptive-cpu|surfel-gpu.");
         std::process::exit(2);
     });
 
@@ -385,7 +392,7 @@ async fn main() {
                 smoke_test_resize = Some((target_width, target_height));
             }
             _ => panic!(
-                "Invalid argument: {}. Use renderer=legacy-gpu|legacy-cpu|surfel-cpu|surfel-gpu, gpu, cpu, surfel-demo, gpu-surfel-demo, teapot, teapot-surfel, gpu-info, framerate, fullscreen, w={{}}, or h={{}}.",
+                "Invalid argument: {}. Use renderer=legacy-gpu|legacy-cpu|surfel-cpu|surfel-adaptive-cpu|surfel-gpu, gpu, cpu, surfel-demo, gpu-surfel-demo, teapot, teapot-surfel, gpu-info, framerate, fullscreen, w={{}}, or h={{}}.",
                 arg
             ),
         }
