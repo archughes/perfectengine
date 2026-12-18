@@ -650,12 +650,14 @@ mod tests {
             .unwrap()
             .expect("valid scene should build a visibility tree");
         assert_eq!(original_tree.input_count(), original_surfels.len());
+        let original_tree_ptr = original_tree as *const SurfelClusterTree;
 
         let repeated_tree = scene
             .cached_visibility_tree(&sampler, bounds, build_config)
             .unwrap()
             .expect("unchanged scene should reuse its visibility tree");
-        assert!(std::ptr::eq(original_tree, repeated_tree));
+        let repeated_tree_ptr = repeated_tree as *const SurfelClusterTree;
+        assert_eq!(original_tree_ptr, repeated_tree_ptr);
 
         scene.root_mut(0).unwrap().set_transform(SceneTransform::new(
             Vec3::new(0.06, -0.02, 0.01),
