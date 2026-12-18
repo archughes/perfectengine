@@ -1,6 +1,6 @@
 # Phase 12 — Adaptive Surfel Density and Visibility
 
-**Status:** 12A/12B CPU selector prototype and Phase 12C comparison tooling are implemented. The latest user-reported Windows run passed 79 tests and qualified the maximum-source-radius quadrant proxies on Synthetic Cube at 8 px. Front-view image agreement improved to 0.964 IoU with 0.966 recall and 0.998 precision, but reduction remains limited to one orientation and aggregate query-time improvement is only about 1.2%. This is promising image fidelity, not yet a useful performance result or a production qualification. Native WGPU and end-to-end costs remain unqualified.
+**Status:** 12A/12B CPU selector prototype and Phase 12C comparison tooling are implemented. The latest user-reported Windows run passed 79 tests and qualified maximum-source-radius quadrant proxies on Synthetic Cube at 8 px. Front-view agreement improved to 0.964 IoU with 0.966 recall and 0.998 precision, but reduction remains limited to one orientation and aggregate query-time improvement is only about 1.2%. The newest unverified benchmark-tool update separates alpha/coverage maxima from shared-pixel RGB maxima and adds batched fixture selection. Native WGPU and end-to-end costs remain unqualified.
 **Branch:** phase/12-adaptive-surfel-density-visibility  
 **Parent commit:** fc9ea6b9c92cb28cd178ce64bab7f5257b15a266  
 **Latest code revision tested:** 4204064320a97991191df719b65dd6846dd4e612  \
@@ -140,13 +140,29 @@ The selector still reduces count only in the front view. Aggregate query time im
 
 ## Next targeted qualification
 
-The maximum-source-radius quadrant revision has now passed the focused Synthetic Cube 8 px Windows test and CPU image comparison. Do not repeat that exact run unless the implementation changes.
+The maximum-source-radius quadrant revision has passed the focused Synthetic Cube 8 px Windows test and CPU image comparison. The newest comparison-metric and fixture-batch tooling changes are unverified on Windows.
 
-Next:
-1. Establish explicit image acceptance tolerances for mask recall, precision/IoU, contour displacement, and rare max-byte outliers. The current run is strong but not automatically a pass: recall is 0.966 and max byte error is 255.
-2. Run the same comparison on representative geometry-backed Phase 11 fixtures and other synthetic profiles. Confirm the benefit is not specific to the planar front view of Synthetic Cube.
-3. Only after the image-quality gate is explicit and accepted, run a focused temporal image comparison to determine whether the large selector-membership transitions create visible popping.
-4. Measure hierarchy build/update, memory overhead, GPU upload/rebuild, native WGPU stages, and end-to-end presentation. Current query-only timing is effectively neutral and excludes hierarchy build.
-5. Keep fixed-density as the production renderer and fallback. Do not connect the selector to production until quality and end-to-end utility are demonstrated.
+The comparison output now distinguishes:
+- `max_alpha_error`: largest difference in the leading alpha/coverage byte across all pixels.
+- `max_shading_byte_error`: largest RGB-channel difference among pixels covered by both fixed and adaptive frames.
+- `max_byte_error`: existing maximum across all four stored bytes, retained as a broad aggregate.
 
-The area-equivalent `sqrt(sum(radius²))` formula remains rejected. For each quadrant proxy, the current rendered radius is `max(source_surfel.radius)`; the complete cluster support radius remains separate and is used only for culling and cluster acceptance. Do not replace this with an unbounded radius sum.
+This is needed because the renderer's stored pixel layout is `[alpha, red, green, blue]`; a max byte error of 255 can be caused by a coverage mismatch and must not automatically be described as a shading outlier.
+
+The PowerShell script now accepts `-Fixtures` to build and compare a selected fixture batch in one test/build invocation. The next representative set covers curved and sharp surfaces, thin geometry, material/depth overlap, internal cavities/channels, and large surfel footprints:
+
+```powershell
+git pull --ff-only
+.\scripts\benchmark-phase12-visibility.ps1 -Fixtures @(
+    "Sphere",
+    "Hard Edge Box",
+    "Thin Cross",
+    "Overlap Lobes",
+    "Depth Scale",
+    "Closed Cavity Shell",
+    "Enclosed Channel",
+    "Benchmark: Large Splats"
+) -TargetPixels 8 -RenderComparison
+```
+
+Review the output fixture-by-fixture. The important questions are whether the selector reduces counts on curved and complex geometry, whether recall/precision remain acceptable, whether alpha and RGB maxima tell different stories, and whether aggregate query savings justify hierarchy build costs. Do not run temporal comparison until image quality is evaluated on these representative fixtures. Keep fixed-density as the production renderer and fallback.
