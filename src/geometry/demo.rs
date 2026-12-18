@@ -84,14 +84,16 @@ fn build_surfel_demo_scene_with_config(
         .rebuild_surfels(&sampler, bounds)
         .map_err(|error| format!("implicit-field scene sampling failed: {error:?}"))?;
 
-    let cached_results = procedural_scene
-        .cached_sampling_results(&sampler, bounds)
-        .ok_or_else(|| "implicit-field scene cache was not fresh after sampling".to_owned())?;
-    let samples = cached_results
-        .first()
-        .copied()
-        .cloned()
-        .ok_or_else(|| "implicit-field sampling produced no geometry".to_owned())?;
+    let samples = {
+        let cached_results = procedural_scene
+            .cached_sampling_results(&sampler, bounds)
+            .ok_or_else(|| "implicit-field scene cache was not fresh after sampling".to_owned())?;
+        cached_results
+            .first()
+            .copied()
+            .cloned()
+            .ok_or_else(|| "implicit-field sampling produced no geometry".to_owned())?
+    };
 
     if samples.surfels.is_empty() {
         return Err("implicit-field sampling produced an empty scene".to_owned());
