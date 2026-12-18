@@ -905,3 +905,16 @@ The next Windows test run isolated one remaining assertion in `procedural_runtim
 Correction commit: `41e9f2e438227474e7ce570a0b36628c5ee1c518`.
 
 This correction needs a Windows rerun. The reported release launch remains successful, and the separate scene-cache test correction is retained.
+
+
+## Adaptive CPU frame-update allocation reuse
+
+The live adaptive CPU renderer replaces its selected surfel set on every frame. The CPU surfel renderer previously rebuilt its prepared-surfel vector with `collect()` on every replacement, allocating a fresh backing buffer and discarding the previous one.
+
+- Replaced that path with in-place clear/extend, retaining the prepared-surfel vector's capacity across frames.
+- Transparency state is recomputed from the replacement set rather than accumulated from prior frames, preserving the existing opaque/translucent transition behavior.
+- Added a focused test verifying capacity retention and correct transparency-state reset.
+
+Implementation commits: `ded60fb5218bbc780fe798030008f2a8cea70044`, `1675bbc0ca60c54e91175f5f712f44bde429348c`.
+
+The reported 84-test run preceded this storage-reuse change; rerun the relevant Windows test target to validate the new regression test.
