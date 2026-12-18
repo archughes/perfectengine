@@ -253,10 +253,6 @@ impl SurfelFrameRenderer {
         }
     }
 
-    pub(crate) fn surfel_count(&self) -> usize {
-        self.surfels.len()
-    }
-
     pub(crate) fn render<'a>(
         &'a mut self,
         view_state: &ViewState,
