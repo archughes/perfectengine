@@ -49,6 +49,13 @@ pub trait Renderer<'a> {
         self.load_pixels(pixels);
     }
 
+    /// Replaces the active oriented-surfel set. Renderers may override this to
+    /// avoid the clear-and-append path when geometry changes every frame.
+    fn replace_surfels(&mut self, surfels: Vec<RenderSurfel>) {
+        self.clear_scene();
+        self.load_surfels(surfels);
+    }
+
     /// Replaces the HUD snapshot used during the next frame presentation.
     fn set_hud(&mut self, _hud: HudState) {}
     // The interactive app calls resize; the standalone benchmark has no window event loop.
