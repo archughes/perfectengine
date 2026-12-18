@@ -595,11 +595,23 @@ fn cluster_metadata(source: &[Surfel], indices: &[usize]) -> ClusterMetadata {
         })
         .fold(0.0, f32::max);
 
+    // Preserve the aggregate source disk area without using the much larger
+    // circumscribed support envelope as a rendered radius. The envelope remains
+    // the conservative bound for visibility and projected cluster-size tests.
+    let representative_radius = indices
+        .iter()
+        .map(|&index| {
+            let radius = source[index].radius;
+            radius * radius
+        })
+        .sum::<f32>()
+        .sqrt();
+
     ClusterMetadata {
         representative: Surfel {
             position: center,
             normal: normal_axis,
-            radius: support_radius,
+            radius: representative_radius,
             material_id: first.material_id,
         },
         support_radius,
@@ -753,6 +765,8 @@ mod tests {
         assert_eq!(result.stats.represented_surfels, source.len());
         assert!(result.surfels.iter().all(|item| item.material_id == 7));
         assert!(result.surfels.iter().all(|item| item.radius < 0.01));
+        assert!(result.surfels.iter().all(|item| item.radius > 0.0039));
+        assert!(result.surfels.iter().all(|item| item.radius < 0.0041));
 
         let min_x = result.surfels.iter().map(|item| item.position.x)
             .fold(f32::INFINITY, f32::min);
