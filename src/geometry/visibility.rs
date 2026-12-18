@@ -29,7 +29,7 @@ impl Default for ClusterBuildConfig {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct SelectionConfig {
     /// Maximum screen-space source-footprint gap left by the cluster's selected representatives.
-    pub target_projected_diameter_pixels: f32,
+    pub maximum_proxy_coverage_error_pixels: f32,
     /// Reject representatives whose normal cone is wider than this cosine permits.
     pub minimum_normal_cosine: f32,
     /// Maximum view-space depth range allowed for a cluster representative.
@@ -41,7 +41,7 @@ pub struct SelectionConfig {
 impl Default for SelectionConfig {
     fn default() -> Self {
         Self {
-            target_projected_diameter_pixels: 2.0,
+            maximum_proxy_coverage_error_pixels: 2.0,
             minimum_normal_cosine: 0.985,
             maximum_depth_span_world_units: 0.005,
             silhouette_guard_cosine: 0.15,
@@ -432,8 +432,8 @@ impl SurfelClusterTree {
         if !view.is_valid() {
             return Err(VisibilityError::InvalidView);
         }
-        if !config.target_projected_diameter_pixels.is_finite()
-            || config.target_projected_diameter_pixels <= 0.0
+        if !config.maximum_proxy_coverage_error_pixels.is_finite()
+            || config.maximum_proxy_coverage_error_pixels <= 0.0
             || !config.minimum_normal_cosine.is_finite()
             || !(0.0..=1.0).contains(&config.minimum_normal_cosine)
             || !config.maximum_depth_span_world_units.is_finite()
@@ -669,7 +669,7 @@ impl SurfelClusterTree {
             let (candidate_representatives, coverage_error) =
                 self.cluster_representatives_and_error(node, view);
             proxy_coverage_error_pixels = Some(coverage_error);
-            if coverage_error <= config.target_projected_diameter_pixels {
+            if coverage_error <= config.maximum_proxy_coverage_error_pixels {
                 representatives = Some(candidate_representatives);
             } else {
                 rejection = Some(RejectionReason::ProxyCoverageError);
@@ -987,7 +987,7 @@ mod tests {
         assert_eq!(refitted_tree.cluster_count(), original_cluster_count);
 
         let selection_config = SelectionConfig {
-            target_projected_diameter_pixels: 24.0,
+            maximum_proxy_coverage_error_pixels: 24.0,
             minimum_normal_cosine: 0.9,
             maximum_depth_span_world_units: 0.5,
             ..SelectionConfig::default()
@@ -1019,7 +1019,7 @@ mod tests {
             .collect();
         let mut tree = SurfelClusterTree::build(&source, build_config(4)).unwrap();
         let selection_config = SelectionConfig {
-            target_projected_diameter_pixels: 24.0,
+            maximum_proxy_coverage_error_pixels: 24.0,
             maximum_depth_span_world_units: 0.5,
             ..SelectionConfig::default()
         };
@@ -1071,7 +1071,7 @@ mod tests {
         assert_eq!(root.material_mismatch, 1);
         assert_eq!(root.depth_span, 0);
         assert_eq!(root.normal_cone, 0);
-        assert_eq!(root.projected_diameter, 0);
+        assert_eq!(root.proxy_coverage_error, 0);
         assert_eq!(root.silhouette, 0);
         // This synthetic fixture is planar and front-facing: its view-space
         // depth span is exactly zero and its normal cone is perfectly coherent.
@@ -1097,7 +1097,7 @@ mod tests {
         let result = tree.select(
             view(),
             SelectionConfig {
-                target_projected_diameter_pixels: 0.001,
+                maximum_proxy_coverage_error_pixels: 0.001,
                 ..SelectionConfig::default()
             },
         ).unwrap();
@@ -1162,14 +1162,14 @@ mod tests {
             .collect();
         let tree = SurfelClusterTree::build(&source, build_config(32)).unwrap();
         let selection = SelectionConfig {
-            target_projected_diameter_pixels: 0.25,
+            maximum_proxy_coverage_error_pixels: 0.25,
             maximum_depth_span_world_units: 0.5,
             ..SelectionConfig::default()
         };
 
         let support_diameter_pixels =
             2.0 * tree.nodes[tree.root].support_radius * view().projection_scale.abs();
-        assert!(support_diameter_pixels > selection.target_projected_diameter_pixels);
+        assert!(support_diameter_pixels > selection.maximum_proxy_coverage_error_pixels);
 
         let result = tree.select_with_diagnostics(view(), selection).unwrap();
         assert_eq!(result.stats.collapsed_clusters, 1);
@@ -1178,7 +1178,7 @@ mod tests {
         assert_eq!(result.stats.rejections_by_depth[0].proxy_coverage_error, 0);
         assert!(
             result.stats.rejections_by_depth[0].maximum_proxy_coverage_error_pixels
-                <= selection.target_projected_diameter_pixels
+                <= selection.maximum_proxy_coverage_error_pixels
         );
         assert!(result.surfels.iter().all(|representative| source.contains(representative)));
     }
@@ -1203,7 +1203,7 @@ mod tests {
         ));
         let tree = SurfelClusterTree::build(&source, build_config(32)).unwrap();
         let selection = SelectionConfig {
-            target_projected_diameter_pixels: 0.25,
+            maximum_proxy_coverage_error_pixels: 0.25,
             maximum_depth_span_world_units: 0.5,
             ..SelectionConfig::default()
         };
@@ -1214,7 +1214,7 @@ mod tests {
         assert_eq!(result.stats.rejections_by_depth[0].proxy_coverage_error, 1);
         assert!(
             result.stats.rejections_by_depth[0].maximum_proxy_coverage_error_pixels
-                > selection.target_projected_diameter_pixels
+                > selection.maximum_proxy_coverage_error_pixels
         );
     }
 
@@ -1309,7 +1309,7 @@ mod tests {
         let result = tree.select(
             view(),
             SelectionConfig {
-                target_projected_diameter_pixels: 0.1,
+                maximum_proxy_coverage_error_pixels: 0.1,
                 ..SelectionConfig::default()
             },
         ).unwrap();
@@ -1344,7 +1344,7 @@ mod tests {
             tree.select(
                 view(),
                 SelectionConfig {
-                    target_projected_diameter_pixels: 0.0,
+                    maximum_proxy_coverage_error_pixels: 0.0,
                     ..SelectionConfig::default()
                 }
             ).err(),
@@ -1391,7 +1391,7 @@ mod tests {
         let result = tree.select(
             view(),
             SelectionConfig {
-                target_projected_diameter_pixels: 0.0001,
+                maximum_proxy_coverage_error_pixels: 0.0001,
                 ..SelectionConfig::default()
             },
         ).unwrap();
