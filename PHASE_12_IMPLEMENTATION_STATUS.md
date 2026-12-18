@@ -268,3 +268,25 @@ Interpretation: relaxing the normal-cone threshold from 0.985 to 0.90 did not ac
 This rules out depth span and normal coherence as the sole blockers for this fixture. The remaining gates include projected support diameter and silhouette protection, or the hierarchy's cluster geometry may simply be unsuitable for this large-footprint distribution. Do not relax more gates simultaneously. Keep the selector experimental and fixed-density production path unchanged.
 
 Next useful diagnostic: inspect selector rejection counters/reasons per hierarchy depth and view, especially projected support diameter and silhouette rejection. Add instrumentation before further threshold tuning; do not keep sweeping permissive values without evidence about which gate is blocking collapse.
+
+## Selector rejection diagnostics
+
+Added first-failure diagnostics to the experimental selector:
+
+- Every visited node records its hierarchy depth.
+- Culled nodes are counted separately and are not assigned a coherence rejection.
+- Visible, non-culled nodes record exactly one first-failing gate: depth span, too few sources, material mismatch, normal cone, projected support diameter, silhouette guard, or invalid representative normal.
+- Accepted collapses are counted separately.
+- The benchmark emits only non-empty per-depth rows for each camera view, keeping output compact.
+- Added one focused unit test verifying deterministic first-failure attribution for a mixed-material root cluster.
+
+These counters explain why a node was not collapsed; they do not prove that relaxing a gate would produce an acceptable proxy. In particular, a first-failure count hides later gates that might also reject the same node. Use the results to identify the earliest bottleneck, then isolate one gate at a time. The production renderer and default selection settings remain unchanged.
+
+Windows qualification is pending. Run the small diagnostic first:
+
+```powershell
+cargo test --bin phase12-visibility-benchmark rejection_diagnostics_count_first_failure_at_each_visited_depth
+.\scripts\benchmark-phase12-visibility.ps1 -Fixture "Sphere" -TargetPixels 8 -RenderComparison
+```
+
+If the focused test passes, use the per-view `gate_depth` rows to choose one follow-up fixture/gate experiment. Avoid another full fixture sweep until the counters identify a useful target.
