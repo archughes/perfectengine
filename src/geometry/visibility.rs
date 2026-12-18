@@ -864,10 +864,11 @@ mod tests {
         assert_eq!(root.normal_cone, 0);
         assert_eq!(root.projected_diameter, 0);
         assert_eq!(root.silhouette, 0);
-        assert!(root.maximum_depth_span_world_units.is_finite());
-        assert!(root.maximum_depth_span_world_units > 0.0);
+        // This synthetic fixture is planar and front-facing: its view-space
+        // depth span is exactly zero and its normal cone is perfectly coherent.
+        assert_eq!(root.maximum_depth_span_world_units, 0.0);
         assert!(root.maximum_projected_diameter_pixels > 0.0);
-        assert!(root.minimum_normal_cone_cosine <= 1.0);
+        assert_eq!(root.minimum_normal_cone_cosine, 1.0);
     }
 
     #[test]
