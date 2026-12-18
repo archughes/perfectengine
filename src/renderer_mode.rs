@@ -209,6 +209,16 @@ mod tests {
     }
 
     #[test]
+    fn adaptive_cpu_mode_is_an_explicit_cpu_only_selection() {
+        assert_eq!(
+            parse_renderer_mode(&args(&["renderer=surfel-adaptive-cpu"])).unwrap(),
+            RendererMode::AdaptiveSurfelCpu
+        );
+        assert!(!RendererMode::AdaptiveSurfelCpu.uses_gpu());
+        assert!(RendererMode::AdaptiveSurfelCpu.uses_oriented_surfels());
+    }
+
+    #[test]
     fn ambiguous_or_unknown_selection_is_rejected() {
         assert!(parse_renderer_mode(&args(&["gpu", "cpu"])).is_err());
         assert!(parse_renderer_mode(&args(&["renderer=surfel-cpu", "gpu"])).is_err());
