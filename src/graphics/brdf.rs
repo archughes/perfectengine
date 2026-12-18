@@ -104,7 +104,12 @@ pub fn evaluate_ggx_direct(
     let geometry = geometry_view * geometry_light;
 
     let dielectric_f0 = 0.04 * specular;
-    let fresnel_weight = (1.0 - v_dot_h).powi(5);
+    let one_minus_v_dot_h = 1.0 - v_dot_h;
+    let fresnel_weight = one_minus_v_dot_h
+        * one_minus_v_dot_h
+        * one_minus_v_dot_h
+        * one_minus_v_dot_h
+        * one_minus_v_dot_h;
     let f0 = [
         dielectric_f0 * (1.0 - metallic) + base_color[0] * metallic,
         dielectric_f0 * (1.0 - metallic) + base_color[1] * metallic,
