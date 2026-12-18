@@ -348,16 +348,16 @@ fn compare_frames(cpu: &[u8], gpu: &[u8]) -> FrameMetrics {
     for (cpu_pixel, gpu_pixel) in cpu.chunks_exact(4).zip(gpu.chunks_exact(4)) {
         let cpu_opaque = cpu_pixel[0] != 0;
         let gpu_opaque = gpu_pixel[0] != 0;
-        cpu_opaque_pixels += (cpu_opaque as usize);
-        gpu_opaque_pixels += (gpu_opaque as usize);
-        intersection_pixels += ((cpu_opaque && gpu_opaque) as usize);
-        union_pixels += ((cpu_opaque || gpu_opaque) as usize);
+        cpu_opaque_pixels += cpu_opaque as usize;
+        gpu_opaque_pixels += gpu_opaque as usize;
+        intersection_pixels += (cpu_opaque && gpu_opaque) as usize;
+        union_pixels += (cpu_opaque || gpu_opaque) as usize;
 
         for channel in 0..4 {
             let error = cpu_pixel[channel].abs_diff(gpu_pixel[channel]);
             all_error_sum += u64::from(error);
             max_byte_error = max_byte_error.max(error);
-            different_bytes += ((error != 0) as usize);
+            different_bytes += (error != 0) as usize;
             if cpu_opaque && gpu_opaque && channel != 0 {
                 overlapping_rgb_error_sum += u64::from(error);
                 overlapping_rgb_channels += 1;
