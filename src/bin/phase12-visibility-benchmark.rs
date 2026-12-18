@@ -511,7 +511,7 @@ fn benchmark_fixture(
                         .map(|value| format!("{:.3}", value.p95_pixels))
                         .unwrap_or_else(|| "n/a".to_string());
                     println!(
-                        "image,{view_index},{view_name}-{light_name},{:.6},{:.6},{:.6},{contour_p95},{},{:.6},{:.6},{},{:.3},{:.0},{:.0}",
+                        "image,{view_index},{view_name}-{light_name},{:.6},{:.6},{:.6},{contour_p95},{},{:.6},{:.6},{},{:.3},{},{}",
                         image.mask_iou,
                         image.reference_recall,
                         image.candidate_precision,
