@@ -411,6 +411,17 @@ async fn main() {
         }
     }
 
+    if lighting_model == LightingModel::Ggx
+        && !matches!(
+            renderer_mode,
+            RendererMode::OrientedSurfelCpu | RendererMode::OrientedSurfelGpu
+        )
+    {
+        panic!(
+            "'lighting=ggx' currently requires renderer=surfel-cpu or renderer=surfel-gpu; legacy Pixel and adaptive CPU modes do not retain the material parameters required by the BRDF."
+        );
+    }
+
     if field_demo && (teapot_only || renderer_smoke) {
         panic!("Choose only one scene: 'renderer-smoke', 'surfel-demo', or 'teapot'/'teapot-surfel'.");
     }
