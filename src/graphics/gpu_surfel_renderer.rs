@@ -12,11 +12,12 @@ use wgpu::{util::DeviceExt, Buffer};
 
 use crate::graphics::{
     hud::draw_hud,
-    surfel_renderer::{RenderSurfel, SurfelVec3},
+    surfel_renderer::{RenderSurfel, ResolvedMaterialSurfel, SurfelVec3},
 };
 use crate::types::{
     hud::HudState,
     light::Light,
+    material::{Material, MaterialTable},
     pixel::Pixel,
     renderer::{Renderer, RendererDiagnostics},
     uniforms::Uniforms,
@@ -25,8 +26,8 @@ use crate::types::{
 
 const WORKGROUP_SIZE: usize = 64;
 const MAX_BATCH_WORKGROUPS: usize = 1024;
-const GPU_SURFEL_STRIDE: usize = 80;
-const TRANSFORMED_SURFEL_STRIDE: usize = 96;
+const GPU_SURFEL_STRIDE: usize = 96;
+const TRANSFORMED_SURFEL_STRIDE: usize = 112;
 const CLEAR_WORKGROUP_SIZE: u32 = 8;
 
 #[repr(C, align(16))]
@@ -37,6 +38,7 @@ struct GpuSurfel {
     tangent: [f32; 4],
     bitangent: [f32; 4],
     color: [f32; 4],
+    material_id: [u32; 4],
 }
 
 unsafe impl bytemuck::Zeroable for GpuSurfel {}
@@ -65,17 +67,51 @@ unsafe impl bytemuck::Pod for ClearParams {}
 
 impl GpuSurfel {
     fn from_render_surfel(surfel: RenderSurfel) -> Option<Self> {
-        if !surfel.position.x.is_finite()
-            || !surfel.position.y.is_finite()
-            || !surfel.position.z.is_finite()
-            || !surfel.radius.is_finite()
-            || surfel.radius <= 0.0
-            || !surfel.color.iter().all(|value| value.is_finite())
+        Self::from_values(
+            surfel.position,
+            surfel.normal,
+            surfel.radius,
+            surfel.color,
+            u32::MAX,
+        )
+    }
+
+    fn from_resolved_material_surfel(
+        surfel: ResolvedMaterialSurfel,
+        materials: &MaterialTable,
+    ) -> Option<Self> {
+        let material_id = if materials.get(surfel.material_id).is_some() {
+            surfel.material_id.0
+        } else {
+            0
+        };
+        Self::from_values(
+            surfel.position,
+            surfel.normal,
+            surfel.radius,
+            [0.0; 4],
+            material_id,
+        )
+    }
+
+    fn from_values(
+        position: SurfelVec3,
+        source_normal: SurfelVec3,
+        radius: f32,
+        color: [f32; 4],
+        material_id: u32,
+    ) -> Option<Self> {
+        if !position.x.is_finite()
+            || !position.y.is_finite()
+            || !position.z.is_finite()
+            || !radius.is_finite()
+            || radius <= 0.0
+            || !color.iter().all(|value| value.is_finite())
         {
             return None;
         }
 
-        let normal = surfel.normal.normalized()?;
+        let normal = source_normal.normalized()?;
         let helper = if normal.x.abs() < 0.8 {
             SurfelVec3::new(1.0, 0.0, 0.0)
         } else {
@@ -83,20 +119,16 @@ impl GpuSurfel {
         };
         let tangent_unit = cross(normal, helper)?;
         let bitangent_unit = cross(normal, tangent_unit)?;
-        let tangent = tangent_unit * surfel.radius;
-        let bitangent = bitangent_unit * surfel.radius;
+        let tangent = tangent_unit * radius;
+        let bitangent = bitangent_unit * radius;
 
         Some(Self {
-            position_radius: [
-                surfel.position.x,
-                surfel.position.y,
-                surfel.position.z,
-                surfel.radius,
-            ],
+            position_radius: [position.x, position.y, position.z, radius],
             normal: [normal.x, normal.y, normal.z, 0.0],
             tangent: [tangent.x, tangent.y, tangent.z, 0.0],
             bitangent: [bitangent.x, bitangent.y, bitangent.z, 0.0],
-            color: surfel.color,
+            color,
+            material_id: [material_id, 0, 0, 0],
         })
     }
 }
@@ -258,6 +290,7 @@ pub struct GpuSurfelFrameRenderer {
     clear_params: Buffer,
     clear_bind_group: wgpu::BindGroup,
     frame_buffers: FrameBuffers,
+    material_buffer: Buffer,
     surfels: Vec<GpuSurfel>,
     batches: Vec<SurfelBatch>,
     batch_capacity: usize,
@@ -420,6 +453,8 @@ impl GpuSurfelFrameRenderer {
         );
         let uniforms = create_uniform_buffer(&device);
         let clear_params = create_clear_params_buffer(&device, canvas_width, canvas_height, false);
+        let default_materials = MaterialTable::new();
+        let material_buffer = create_material_buffer(&device, &default_materials);
         let clear_bind_group = create_clear_bind_group(
             &device,
             &pipelines.clear,
@@ -435,6 +470,7 @@ impl GpuSurfelFrameRenderer {
             clear_params,
             clear_bind_group,
             frame_buffers,
+            material_buffer,
             surfels: Vec::new(),
             batches: Vec::new(),
             batch_capacity,
@@ -454,6 +490,30 @@ impl GpuSurfelFrameRenderer {
             return Err(format!("Native surfel WGPU pipeline/resource validation failed: {error}"));
         }
         Ok(renderer)
+    }
+
+    /// Replaces the frame's geometry with resolved material-aware surfels.
+    /// The table is uploaded once and shared by both opaque and transparent
+    /// resolve passes; per-surfel records carry only a stable u32 table index.
+    pub fn replace_material_surfels(
+        &mut self,
+        surfels: &[ResolvedMaterialSurfel],
+        materials: &MaterialTable,
+    ) {
+        self.material_buffer = create_material_buffer(&self.device, materials);
+        self.surfels = surfels.iter().copied()
+            .filter_map(|surfel| GpuSurfel::from_resolved_material_surfel(surfel, materials))
+            .collect();
+        assert!(
+            self.surfels.len() <= u32::MAX as usize,
+            "native GPU surfel index space exceeds u32"
+        );
+        self.has_translucent_surfels = self.surfels.iter()
+            .any(|surfel| surfel.material_id[0] != u32::MAX
+                && materials.as_slice()[surfel.material_id[0] as usize].opacity() > 0.0
+                && materials.as_slice()[surfel.material_id[0] as usize].opacity() < 1.0);
+        self.write_clear_params();
+        self.rebuild_batches();
     }
 
     pub fn surfel_count(&self) -> usize {
@@ -920,6 +980,7 @@ impl GpuSurfelFrameRenderer {
             &self.uniforms,
             &self.frame_buffers,
             &self.surfels,
+            &self.material_buffer,
             self.batch_capacity,
         );
     }
@@ -942,6 +1003,7 @@ impl GpuSurfelFrameRenderer {
                 &batch.input,
                 &batch.transformed,
                 &batch.params_buffer,
+                &self.material_buffer,
             );
             batch.transform_bind_group = transform;
             batch.depth_bind_group = depth;
@@ -1192,6 +1254,14 @@ fn create_uniform_buffer(device: &wgpu::Device) -> Buffer {
     })
 }
 
+fn create_material_buffer(device: &wgpu::Device, materials: &MaterialTable) -> Buffer {
+    device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+        label: Some("Native Surfel Material Table"),
+        contents: bytemuck::cast_slice(materials.as_slice()),
+        usage: wgpu::BufferUsages::STORAGE,
+    })
+}
+
 fn create_clear_params_buffer(
     device: &wgpu::Device,
     width: u32,
@@ -1238,6 +1308,7 @@ fn create_batch_bind_groups(
     input: &Buffer,
     transformed: &Buffer,
     params_buffer: &Buffer,
+    material_buffer: &Buffer,
 ) -> (
     wgpu::BindGroup,
     wgpu::BindGroup,
@@ -1294,6 +1365,7 @@ fn create_batch_bind_groups(
             wgpu::BindGroupEntry { binding: 2, resource: frame_buffers.owners.as_entire_binding() },
             wgpu::BindGroupEntry { binding: 3, resource: frame_buffers.image.as_entire_binding() },
             wgpu::BindGroupEntry { binding: 4, resource: params_buffer.as_entire_binding() },
+            wgpu::BindGroupEntry { binding: 5, resource: material_buffer.as_entire_binding() },
         ],
     });
 
@@ -1307,6 +1379,7 @@ fn create_batch_bind_groups(
             wgpu::BindGroupEntry { binding: 2, resource: frame_buffers.transparency.as_entire_binding() },
             wgpu::BindGroupEntry { binding: 3, resource: frame_buffers.image.as_entire_binding() },
             wgpu::BindGroupEntry { binding: 4, resource: params_buffer.as_entire_binding() },
+            wgpu::BindGroupEntry { binding: 5, resource: material_buffer.as_entire_binding() },
         ],
     });
 
@@ -1327,6 +1400,7 @@ fn build_batches(
     uniforms: &Buffer,
     frame_buffers: &FrameBuffers,
     surfels: &[GpuSurfel],
+    material_buffer: &Buffer,
     batch_capacity: usize,
 ) -> Vec<SurfelBatch> {
     assert!(batch_capacity > 0, "native surfel batch capacity must be non-zero");
@@ -1370,6 +1444,7 @@ fn build_batches(
                 &input,
                 &transformed,
                 &params_buffer,
+                material_buffer,
             );
 
         batches.push(SurfelBatch {
@@ -1495,6 +1570,7 @@ mod tests {
         assert_eq!(offset_of!(GpuSurfel, tangent), 32);
         assert_eq!(offset_of!(GpuSurfel, bitangent), 48);
         assert_eq!(offset_of!(GpuSurfel, color), 64);
+        assert_eq!(offset_of!(GpuSurfel, material_id), 80);
         assert_eq!(size_of::<BatchParams>(), 16);
         assert_eq!(offset_of!(BatchParams, base_index), 0);
         assert_eq!(offset_of!(BatchParams, _padding), 4);
@@ -1502,7 +1578,7 @@ mod tests {
         assert_eq!(offset_of!(ClearParams, width), 0);
         assert_eq!(offset_of!(ClearParams, height), 4);
         assert_eq!(offset_of!(ClearParams, _padding), 8);
-        assert_eq!(TRANSFORMED_SURFEL_STRIDE, 6 * 16);
+        assert_eq!(TRANSFORMED_SURFEL_STRIDE, 7 * 16);
         assert_eq!(TRANSFORMED_SURFEL_STRIDE % 16, 0);
         assert_eq!(size_of::<crate::types::uniforms::Uniforms>(), 23 * size_of::<f32>());
         assert_eq!(offset_of!(crate::types::uniforms::Uniforms, z_offset), 22 * size_of::<f32>());
