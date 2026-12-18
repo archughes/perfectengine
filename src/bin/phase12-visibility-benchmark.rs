@@ -162,6 +162,11 @@ struct ImageDifference {
     candidate_precision: f64,
     mean_absolute_byte_error: f64,
     mean_shading_byte_error: f64,
+    /// Maximum difference in the leading alpha/coverage byte.
+    max_alpha_error: u8,
+    /// Maximum RGB difference where both reference and candidate pixels are covered.
+    max_shading_byte_error: u8,
+    /// Maximum difference across all RGBA bytes, retained for compatibility.
     max_byte_error: u8,
     different_bytes: usize,
     reference_pixels: usize,
@@ -189,6 +194,8 @@ fn compare_images(reference: &[u8], candidate: &[u8]) -> Option<ImageDifference>
 
     let mut absolute_sum = 0u64;
     let mut max_byte_error = 0u8;
+    let mut max_alpha_error = 0u8;
+    let mut max_shading_byte_error = 0u8;
     let mut shading_error_sum = 0u64;
     let mut shading_channel_count = 0usize;
     let mut different_bytes = 0usize;
@@ -208,12 +215,15 @@ fn compare_images(reference: &[u8], candidate: &[u8]) -> Option<ImageDifference>
         if reference_opaque || candidate_opaque { union_pixels += 1; }
         if reference_opaque && candidate_opaque {
             for channel in 1..4 {
-                shading_error_sum += u64::from(
-                    reference_pixel[channel].abs_diff(candidate_pixel[channel])
-                );
+                let shading_delta =
+                    reference_pixel[channel].abs_diff(candidate_pixel[channel]);
+                shading_error_sum += u64::from(shading_delta);
+                max_shading_byte_error = max_shading_byte_error.max(shading_delta);
                 shading_channel_count += 1;
             }
         }
+
+        max_alpha_error = max_alpha_error.max(reference_pixel[0].abs_diff(candidate_pixel[0]));
 
         for (&reference_byte, &candidate_byte) in
             reference_pixel.iter().zip(candidate_pixel.iter())
@@ -247,6 +257,8 @@ fn compare_images(reference: &[u8], candidate: &[u8]) -> Option<ImageDifference>
         } else {
             shading_error_sum as f64 / shading_channel_count as f64
         },
+        max_alpha_error,
+        max_shading_byte_error,
         max_byte_error,
         different_bytes,
         reference_pixels,
@@ -503,7 +515,7 @@ fn benchmark_fixture(
     );
     println!("view,visible_fixed,adaptive_output,reduction_pct,culled_clusters,collapsed_clusters,represented_surfels,fixed_query_ms,adaptive_query_ms");
     if render_comparison {
-        println!("image_view,view_name,mask_iou,reference_recall,candidate_precision,contour_p95_px,max_byte_error,mean_byte_error,mean_shading_byte_error,different_bytes,comparison_ms,reference_pixels,candidate_pixels");
+        println!("image_view,view_name,mask_iou,reference_recall,candidate_precision,contour_p95_px,max_byte_error,max_alpha_error,max_shading_byte_error,mean_byte_error,mean_shading_byte_error,different_bytes,comparison_ms,reference_pixels,candidate_pixels");
     }
 
     let mut total_fixed = 0usize;
@@ -576,11 +588,13 @@ fn benchmark_fixture(
                         .map(|value| format!("{:.3}", value.p95_pixels))
                         .unwrap_or_else(|| "n/a".to_string());
                     println!(
-                        "image,{view_index},{view_name}-{light_name},{:.6},{:.6},{:.6},{contour_p95},{},{:.6},{:.6},{},{:.3},{},{}",
+                        "image,{view_index},{view_name}-{light_name},{:.6},{:.6},{:.6},{contour_p95},{},{},{},{:.6},{:.6},{},{:.3},{},{}",
                         image.mask_iou,
                         image.reference_recall,
                         image.candidate_precision,
                         image.max_byte_error,
+                        image.max_alpha_error,
+                        image.max_shading_byte_error,
                         image.mean_absolute_byte_error,
                         image.mean_shading_byte_error,
                         image.different_bytes,
@@ -726,7 +740,24 @@ fn main() {
     let args: Vec<String> = env::args().skip(1).collect();
     let target_error = positive_f32(&args, "--target-error", 0.15);
     let explicit_fixture = option(&args, "--fixture", "");
-    let fixture_mode = has_flag(&args, "--all-fixtures") || !explicit_fixture.is_empty();
+    let explicit_fixtures: Vec<String> = option(&args, "--fixtures", "")
+        .split('|')
+        .map(str::trim)
+        .filter(|name| !name.is_empty())
+        .map(str::to_owned)
+        .collect();
+    assert!(
+        explicit_fixture.is_empty() || explicit_fixtures.is_empty(),
+        "Use either --fixture or --fixtures, not both"
+    );
+    assert!(
+        !has_flag(&args, "--all-fixtures")
+            || (explicit_fixture.is_empty() && explicit_fixtures.is_empty()),
+        "Use --all-fixtures or an explicit fixture selection, not both"
+    );
+    let fixture_mode = has_flag(&args, "--all-fixtures")
+        || !explicit_fixture.is_empty()
+        || !explicit_fixtures.is_empty();
     // Phase 11 geometry fixtures are scaled by 100 for the live viewer.
     // 0.64 px per scaled world unit reproduces 64 px per original unit.
     // The legacy --shape inputs remain unit-scale and retain their 18 px/unit default.
@@ -744,6 +775,22 @@ fn main() {
             println!("Temporal image-space comparison enabled; the full fixture matrix will be substantially slower.");
         }
         for name in FIXTURE_SWEEP {
+            let sampling_started = Instant::now();
+            let surfels = build_fixture(name, target_error);
+            let sampling_ms = sampling_started.elapsed().as_secs_f64() * 1000.0;
+            println!("fixture_build_ms={sampling_ms:.3}");
+            benchmark_fixture(
+                name,
+                surfels,
+                projection_scale,
+                target_pixels,
+                has_flag(&args, "--render-comparison"),
+                temporal_comparison,
+            );
+        }
+    } else if !explicit_fixtures.is_empty() {
+        println!("Phase 12 selected fixture batch: {}", explicit_fixtures.join(", "));
+        for name in &explicit_fixtures {
             let sampling_started = Instant::now();
             let surfels = build_fixture(name, target_error);
             let sampling_ms = sampling_started.elapsed().as_secs_f64() * 1000.0;
@@ -839,6 +886,8 @@ mod tests {
         assert_eq!(metrics.candidate_precision, 1.0);
         assert_eq!(metrics.mean_absolute_byte_error, 0.0);
         assert_eq!(metrics.mean_shading_byte_error, 0.0);
+        assert_eq!(metrics.max_alpha_error, 0);
+        assert_eq!(metrics.max_shading_byte_error, 0);
         assert_eq!(metrics.max_byte_error, 0);
         let contour = contour_p95(&frame, &frame, 8, 8).unwrap();
         assert_eq!(contour.p95_pixels, 0.0);
@@ -894,6 +943,25 @@ mod tests {
         assert_eq!(metrics.mask_iou, 0.75);
         assert_eq!(metrics.reference_recall, 0.75);
         assert_eq!(metrics.candidate_precision, 1.0);
+        assert_eq!(metrics.max_alpha_error, 255);
+        assert_eq!(metrics.max_shading_byte_error, 0);
+    }
+
+    #[test]
+    fn coverage_and_shared_pixel_shading_errors_are_reported_separately() {
+        let reference = vec![
+            255, 10, 20, 30,
+            255, 40, 50, 60,
+        ];
+        let candidate = vec![
+            0, 0, 0, 0,
+            255, 40, 200, 60,
+        ];
+
+        let metrics = compare_images(&reference, &candidate).unwrap();
+        assert_eq!(metrics.max_byte_error, 255);
+        assert_eq!(metrics.max_alpha_error, 255);
+        assert_eq!(metrics.max_shading_byte_error, 150);
     }
 }
 
