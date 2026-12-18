@@ -2,7 +2,7 @@
 
 **Branch:** `phase/13-materials-advanced-lighting`  
 **Base:** `main` at `73ac5723d344023ed1f4f92156b5cfa36d65a5d8`  
-**Status:** 13A contract implementation passed the user's local Windows test run. The initial 13B isotropic GGX implementation is now on this branch and awaits a fresh Windows build/test run and CPU/WGPU visual comparison.  
+**Status:** 13A contracts are implemented. The user reports `cargo fmt --check` and `cargo test` green on the 13B branch after the metallic-test correction. 13B still lacks quantitative CPU/native-WGPU image parity. A dedicated 13C material qualification binary and timestamp-profiled material-aware WGPU constructor are now committed; those newest additions await a fresh Windows format/test/build/run.  
 **Production renderer:** native WGPU oriented surfels remain the no-argument default. Phase 13 must not regress or silently replace this path.
 
 ## Goal
@@ -40,22 +40,24 @@ Introduce an explicit material model and a stable lighting contract that use ori
 4. Keep a named legacy lighting path/reference during transition. Do not silently change the default appearance until reference captures and CPU/WGPU parity are reviewed.
 5. Implement the same equations and parameter conventions in the CPU reference and native WGPU resolve shader. Test known normal/view/light configurations and compare rendered images within an explicit byte-error tolerance.
 
-**Current 13B implementation checkpoint:** an opt-in isotropic GGX direct-light path is implemented on the CPU reference and native WGPU resolve paths. Perceptual roughness has a 0.045 floor and is squared for the GGX alpha parameter. Metallic suppresses diffuse energy and blends dielectric F0 (`0.04 * specular control`) toward base color. The existing engine light convention (`intensity / distance`, clamped to [0, 1]) is retained; no ambient term is added to GGX. `lighting=ggx` selects this path; `lighting=legacy` remains the default. GGX is currently restricted to fixed-density `surfel-cpu` and `surfel-gpu`; legacy Pixel and adaptive CPU modes reject it because they do not retain the full PBR material parameters. CPU unit tests cover front lighting, roughness response, metallic diffuse suppression, back-facing/invalid input, and a CPU render-path legacy-vs-GGX difference. Rust/WESL layout and shader-contract tests cover the new model flag and both resolve paths.
+**Current 13B implementation checkpoint:** an opt-in isotropic GGX direct-light path is implemented on the CPU reference and native WGPU resolve paths. Perceptual roughness has a 0.045 floor and is squared for the GGX alpha parameter. Metallic suppresses diffuse energy and blends dielectric F0 (`0.04 * specular control`) toward base color. The existing engine light convention (`intensity / distance`, clamped to [0, 1]) is retained; no ambient term is added to GGX. `lighting=ggx` selects this path; `lighting=legacy` remains the default. GGX is restricted to fixed-density `surfel-cpu` and `surfel-gpu`; legacy Pixel and adaptive CPU modes reject it because they do not retain the full PBR material parameters. CPU unit tests cover front lighting, roughness response, metallic diffuse suppression, back-facing/invalid input, and a CPU render-path legacy-vs-GGX difference. Rust/WESL layout and shader-contract tests cover the new model flag and both resolve paths.
 
-The user successfully launched the Field Demo using both CPU and native WGPU with `lighting=ggx`; the WGPU app reached the configured 23 FPS cap and the CPU reference ran at approximately 2 FPS. The subsequent full `cargo test` exposed missing test-only imports for `SurfelUniforms` and `LightingModel`; those imports and the unused palette-test variable are fixed. The next local run exposed a separate module-wiring error in both standalone benchmark binaries: each path-included production `surfel_renderer.rs` but did not declare its sibling `brdf.rs`. Both benchmark graphics module roots now include the shared `src/graphics/brdf.rs` implementation. The user must rerun `cargo fmt --check` and `cargo test` before calling 13B green. The reported formatter diff includes untouched helper files as well as Phase 13 files, so applying `cargo fmt` will be a repository-wide formatting pass, not just the new module declarations. CPU/WGPU visual parity has not yet been quantified. Tangent-frame anisotropy is deliberately deferred.
+The user successfully launched the Field Demo using both CPU and native WGPU with `lighting=ggx`; the WGPU app reached the configured 23 FPS cap and the CPU reference ran at approximately 2 FPS. An initial metallic regression assertion used a comparison point where the metallic specular highlight could legitimately exceed dielectric diffuse response; the fixture was corrected to test broad roughness. The user subsequently reported `cargo fmt --check` and `cargo test` green after pulling that correction. This confirms the 13B code/test state, but not rendered CPU/WGPU image parity. No quantitative byte-error tolerance has been approved. Tangent-frame anisotropy is deliberately deferred.
 
 **Exit:** deterministic CPU and native-WGPU material renders agree within the declared tolerance across the reference fixtures, and the new model has a reproducible visual improvement without unacceptable frame-time or memory cost.
 
 ### 13C — Material and lighting reference scenes
 
-Add isolated fixtures rather than relying only on the general teapot/field demo:
-- Matte dielectric diffuse response under front, grazing, and back lighting.
-- Polished dielectric and metallic spheres at several roughness values.
-- A metallic/dielectric material boundary with shared geometry and coplanar ownership.
-- Rotated surfels with tangent-frame variation to expose anisotropic response.
-- Thin features, overlapping surfaces, and transparency regression scenes to ensure shading changes do not alter coverage/depth behavior.
+**Implementation checkpoint:** `src/bin/material-qualification.rs` now builds an isolated PBR fixture rather than relying on the general Field Demo. It contains a five-sphere roughness sweep (matte, mid-rough, and polished dielectrics plus smooth and rough metals), a shared-geometry dielectric/metal split, a thin rounded strip, and an opaque/transparent overlap. Five fixed views exercise front, grazing, side, rotated, and back lighting. The same resolved material records/table feed `SurfelFrameRenderer` and native `GpuSurfelFrameRenderer`; both select opt-in GGX. The native renderer's new `try_new_profiled_materials` constructor enables timestamp queries when supported.
 
-Capture CPU, native WGPU, and difference images under fixed camera/light settings. Report image error, GPU stage timing, CPU frame timing, and any extra memory/buffer traffic.
+The binary writes CPU, native-WGPU, and difference PNGs plus `material-qualification.json`. The report includes coverage IoU/recall/precision, mean and maximum byte error, overlapping-surface shading error, CPU frame time, GPU wall time including blocking readback, per-stage GPU timestamps when available, adapter information, material parameters, and estimated GPU buffer bytes. No pass tolerance is hard-coded; the captures and measured errors must be reviewed before declaring parity. Object rotations exercise the existing tangent frames, but isotropic GGX does not consume tangent direction, so anisotropic response remains explicitly deferred.
+
+Run after the new binary passes local validation:
+```powershell
+cargo run --release --bin material-qualification -- --width 1280 --height 720 --warmup-frames 3 --measure-frames 16 --output-dir results/phase13/material-qualification --commit-sha <current-branch-sha> --build-profile release
+```
+
+**Remaining 13C work:** rerun `cargo fmt --check` and `cargo test` after adding this binary/constructor, execute the capture on Windows, inspect all five CPU/GPU/difference sets, and review the JSON metrics. The benchmark implementation itself has not yet been compiled or run by the user.
 
 ### 13D — Optional effects, separately gated
 
@@ -85,17 +87,17 @@ The material-aware source path is now:
 1. Geometry creation assigns raw u32 material IDs to geometry Surfels in the implicit-field samplers and procedural fixtures.
 2. The demo palette is the canonical conversion point. Its stable IDs 1–4 resolve through an append-only MaterialTable; ID zero is the configured pale fallback. Unknown IDs resolve to that fallback.
 3. `main.rs` passes `MaterialRenderSurfel` records and the shared table through `Renderer::load_material_surfels`. The CPU oriented-surfel renderer and native WGPU renderer override this method; other renderers use the documented legacy RGBA adapter.
-4. CPU preparation stores stable MaterialId, base color/opacity, roughness, metallic, and specular in PreparedSurfel. `SurfelFrameRenderer::new_materials` exposes the same preparation path for deterministic off-screen qualification. The current CPU lighting equation still uses only base color and opacity.
+4. CPU preparation stores stable MaterialId, base color/opacity, roughness, metallic, and specular in PreparedSurfel. `SurfelFrameRenderer::new_materials` exposes the same preparation path for deterministic off-screen qualification. The legacy lighting equation still uses base color and opacity; the opt-in GGX equation consumes the full PBR parameters.
 5. Native GPU input records carry a u32 material index in a dedicated vec4 lane. One shared MaterialTable storage buffer is bound to opaque and transparent resolve passes. The transform stage carries the ID into TransformedSurfel; both resolve shaders fetch base color and opacity from the table. Legacy RenderSurfel records use the reserved `0xffffffff` sentinel and continue shading their packed RGBA directly.
 6. Rust GPU input records are six vec4 lanes (96 bytes); transformed records are seven vec4 lanes (112 bytes). The Rust Material record remains two vec4 lanes (32 bytes). The transform, raster, opaque resolve, and transparency resolve WESL declarations are synchronized with those layouts.
 
 **Implemented checkpoint:** validated Material/MaterialId/MaterialTable and Light contracts; canonical demo palette; stable-ID transport through scene adapters; material-aware CPU preparation; shared GPU material storage and lookup in opaque/transparent resolve; explicit legacy RGBA sentinel; and tests for validation, fallback, retained CPU parameters, GPU ID packing, and storage layouts. Existing RenderSurfel APIs and legacy lighting equations remain unchanged.
 
-**13A status:** source-level adversarial review checked CPU/GPU ID transport, legacy sentinel behavior, buffer limits, and matching Rust/WESL strides. The user subsequently reported the Windows test suite green before the 13B changes described below.
+**13A status:** source-level adversarial review checked CPU/GPU ID transport, legacy sentinel behavior, buffer limits, and matching Rust/WESL strides. The user reported the 13A suite green, and later reported the complete `cargo fmt --check` / `cargo test` run green after the 13B fixes. The additional 13C binary and profiled constructor were committed after that run and require their own validation.
 
 ## Next implementation task
 
-Run the new branch on Windows with `cargo fmt --check` and `cargo test`, then render the same material fixture under CPU and native WGPU using `lighting=ggx`. Compare the outputs and inspect matte dielectric, polished dielectric, metallic, grazing-light, and back-light cases. Record the measured tolerance and per-stage timings. Do not promote GGX to the default, start anisotropy, or add optional effects until parity and visual behavior are qualified.
+On Windows, run `cargo fmt --check` and `cargo test` to validate the newly added qualification target, then run the `material-qualification` command above. Inspect each CPU/GPU/difference PNG and the JSON report, especially the roughness sweep, shared material boundary, thin feature, transparent overlap, and back-lit case. Establish an explicit parity tolerance only after reviewing real captures and measured errors on the target adapter. Keep GGX opt-in; do not start anisotropy, AO, shadows, or reflections until isotropic behavior is qualified.
 
 ## Phase 13A implementation contract
 
