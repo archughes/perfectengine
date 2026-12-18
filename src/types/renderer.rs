@@ -1,7 +1,7 @@
 use crate::{
     geometry::{sampling::{Aabb, SamplerConfig}, scene::ProceduralScene},
-    graphics::surfel_renderer::RenderSurfel,
-    types::{hud::HudState, light::Light, pixel::Pixel, view_state::ViewState},
+    graphics::surfel_renderer::{resolve_material_surfels, MaterialRenderSurfel, RenderSurfel},
+    types::{hud::HudState, light::Light, material::MaterialTable, pixel::Pixel, view_state::ViewState},
 };
 
 /// Keep the legacy square-splat conversion independent from the geometry module
@@ -48,6 +48,16 @@ pub trait Renderer<'a> {
             size_factor: surfel.radius * 2.0 * LEGACY_SURFEL_FOOTPRINT_SCALE,
         }).collect();
         self.load_pixels(pixels);
+    }
+
+    /// Loads stable-ID surfels with their shared material table. Renderers
+    /// without a native material path receive the compatibility RGBA conversion.
+    fn load_material_surfels(
+        &mut self,
+        surfels: Vec<MaterialRenderSurfel>,
+        materials: MaterialTable,
+    ) {
+        self.load_surfels(resolve_material_surfels(surfels, &materials));
     }
 
     /// Supplies a sampled procedural scene and its cache inputs. The experimental
