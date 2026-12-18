@@ -86,11 +86,31 @@ fn blend_owned_pixel(x: i32, y: i32, global_index: u32, surfel: TransformedSurfe
     let background_blue = (background >> 8u) & 255u;
     let background_alpha = background & 255u;
 
-    let red = u32(f32(foreground.r) * alpha + f32(background_red) * inverse_alpha);
-    let green = u32(f32(foreground.g) * alpha + f32(background_green) * inverse_alpha);
-    let blue = u32(f32(foreground.b) * alpha + f32(background_blue) * inverse_alpha);
-    let out_alpha = u32((alpha + (f32(background_alpha) / 255.0) * inverse_alpha) * 255.0);
+    let background_alpha_normalized = f32(background_alpha) / 255.0;
+    let output_alpha = alpha + background_alpha_normalized * inverse_alpha;
+    var red = 0u;
+    var green = 0u;
+    var blue = 0u;
+    if (output_alpha > 0.0) {
+        red = u32(
+            (f32(foreground.r) * alpha
+                + f32(background_red) * background_alpha_normalized * inverse_alpha)
+                / output_alpha
+        );
+        green = u32(
+            (f32(foreground.g) * alpha
+                + f32(background_green) * background_alpha_normalized * inverse_alpha)
+                / output_alpha
+        );
+        blue = u32(
+            (f32(foreground.b) * alpha
+                + f32(background_blue) * background_alpha_normalized * inverse_alpha)
+                / output_alpha
+        );
+    }
+    let out_alpha = u32(output_alpha * 255.0);
 
+    // Store straight-alpha color: RGB remains unattenuated over a transparent background.
     // SDL RGBA8888 on little-endian hosts stores bytes as A,B,G,R.
     output_image[index] =
         (min(red, 255u) << 24u)
