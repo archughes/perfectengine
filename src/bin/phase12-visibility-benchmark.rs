@@ -161,6 +161,7 @@ struct ImageDifference {
     reference_recall: f64,
     candidate_precision: f64,
     mean_absolute_byte_error: f64,
+    mean_shading_byte_error: f64,
     max_byte_error: u8,
     different_bytes: usize,
     reference_pixels: usize,
@@ -179,6 +180,8 @@ fn compare_images(reference: &[u8], candidate: &[u8]) -> Option<ImageDifference>
 
     let mut absolute_sum = 0u64;
     let mut max_byte_error = 0u8;
+    let mut shading_error_sum = 0u64;
+    let mut shading_channel_count = 0usize;
     let mut different_bytes = 0usize;
     let mut reference_pixels = 0usize;
     let mut candidate_pixels = 0usize;
@@ -194,6 +197,14 @@ fn compare_images(reference: &[u8], candidate: &[u8]) -> Option<ImageDifference>
         if candidate_opaque { candidate_pixels += 1; }
         if reference_opaque && candidate_opaque { intersection_pixels += 1; }
         if reference_opaque || candidate_opaque { union_pixels += 1; }
+        if reference_opaque && candidate_opaque {
+            for channel in 1..4 {
+                shading_error_sum += u64::from(
+                    reference_pixel[channel].abs_diff(candidate_pixel[channel])
+                );
+                shading_channel_count += 1;
+            }
+        }
 
         for (&reference_byte, &candidate_byte) in
             reference_pixel.iter().zip(candidate_pixel.iter())
@@ -222,6 +233,11 @@ fn compare_images(reference: &[u8], candidate: &[u8]) -> Option<ImageDifference>
             intersection_pixels as f64 / candidate_pixels as f64
         },
         mean_absolute_byte_error: absolute_sum as f64 / reference.len() as f64,
+        mean_shading_byte_error: if shading_channel_count == 0 {
+            0.0
+        } else {
+            shading_error_sum as f64 / shading_channel_count as f64
+        },
         max_byte_error,
         different_bytes,
         reference_pixels,
@@ -478,12 +494,14 @@ fn benchmark_fixture(
                     .map(|value| format!("{:.3}", value.p95_pixels))
                     .unwrap_or_else(|| "n/a".to_string());
                 println!(
-                    "image,{view_index},{:.6},{:.6},{:.6},{contour_p95},{},{:.6},{:.3},{:.3}",
+                    "image,{view_index},{:.6},{:.6},{:.6},{contour_p95},{},{:.6},{:.6},{},{:.3},{:.0},{:.0}",
                     image.mask_iou,
                     image.reference_recall,
                     image.candidate_precision,
                     image.max_byte_error,
                     image.mean_absolute_byte_error,
+                    image.mean_shading_byte_error,
+                    image.different_bytes,
                     quality_ms,
                     image.reference_pixels,
                     image.candidate_pixels,
@@ -632,3 +650,51 @@ fn main() {
     println!("NOTE: selector-only CPU measurements; no rasterization, image-error, GPU upload, or end-to-end frame-time cost is included.");
     println!("NOTE: orbit churn is a selector-membership diagnostic, not a perceptual popping score; do not add hysteresis solely from this metric.");
 }
+
+#[cfg(test)]
+mod tests {
+    use super::{compare_images, contour_p95};
+
+    #[test]
+    fn identical_cpu_frames_have_perfect_image_metrics() {
+        let mut frame = vec![0u8; 8 * 8 * 4];
+        for y in 2..6 {
+            for x in 2..6 {
+                let index = (y * 8 + x) * 4;
+                frame[index] = 255;
+                frame[index + 1] = 80;
+                frame[index + 2] = 120;
+                frame[index + 3] = 200;
+            }
+        }
+
+        let metrics = compare_images(&frame, &frame).unwrap();
+        assert_eq!(metrics.mask_iou, 1.0);
+        assert_eq!(metrics.reference_recall, 1.0);
+        assert_eq!(metrics.candidate_precision, 1.0);
+        assert_eq!(metrics.mean_absolute_byte_error, 0.0);
+        assert_eq!(metrics.mean_shading_byte_error, 0.0);
+        assert_eq!(metrics.max_byte_error, 0);
+        let contour = contour_p95(&frame, &frame, 8, 8).unwrap();
+        assert_eq!(contour.p95_pixels, 0.0);
+    }
+
+    #[test]
+    fn missing_candidate_coverage_is_reported_as_recall_loss() {
+        let mut reference = vec![0u8; 4 * 4 * 4];
+        let mut candidate = vec![0u8; 4 * 4 * 4];
+        for x in 0..4 {
+            for frame in [&mut reference, &mut candidate] {
+                let index = (1 * 4 + x) * 4;
+                frame[index] = 255;
+            }
+        }
+        candidate[(1 * 4 + 3) * 4] = 0;
+
+        let metrics = compare_images(&reference, &candidate).unwrap();
+        assert_eq!(metrics.mask_iou, 0.75);
+        assert_eq!(metrics.reference_recall, 0.75);
+        assert_eq!(metrics.candidate_precision, 1.0);
+    }
+}
+
