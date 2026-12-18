@@ -4,7 +4,7 @@ param(
     [string]$Fixture = "",
     [switch]$AllFixtures,
     [switch]$RenderComparison,
-    [double]$TargetError = 0.08,
+    [double]$TargetError = 0.15,
     [double]$ProjectionScale = 18.0,
     [double]$TargetPixels = 2.0
 )
