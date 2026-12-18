@@ -74,9 +74,24 @@ Each effect must have its own opt-in switch, reference fixture, quality metric, 
 - No CI workflows; local Windows validation is the source of test/build evidence.
 - Avoid blanket warning suppressions and preserve the current warning-clean baseline.
 
-## First implementation task
+## 13A source-flow map and current checkpoint
 
-Start with 13A: inspect the current material palette, all `RenderSurfel` construction sites, shader uniform layouts, and existing renderer parity tests. Propose the smallest non-breaking material table/ID path and commit the validated contract before implementing a new BRDF. Keep the legacy diffuse output reproducible until the new path is explicitly selected.
+The existing material/color path is now mapped as follows:
+
+1. Geometry creation assigns raw u32 material IDs to geometry Surfels in the implicit-field samplers and procedural fixtures.
+2. The demo palette is the canonical conversion point. Its stable IDs 1–4 now resolve through an append-only MaterialTable; ID zero is the preserved pale default fallback. The legacy material_color adapter still returns RGBA for old callers.
+3. Geometry-to-renderer conversions occur in main.rs field_scene_surfels and geometry_surfels_to_render, and in adaptive_surfel_renderer.rs procedural-scene fallback preparation. Each currently converts material_id to RGBA and constructs the unchanged public RenderSurfel.
+4. Renderer-authored fixtures, smoke data, and Pixel adapters also construct RenderSurfel directly from RGBA. These remain legacy/default-material inputs.
+5. CPU PreparedSurfel stores RGBA; shade_surfel consumes it directly. GPU GpuSurfel packs RGBA in its fifth vec4; the transform shader copies it into TransformedSurfel.color. Opaque and transparent resolve shaders both shade that color directly.
+6. The Rust Uniforms record is 23 contiguous f32 values. The transform, raster, resolve, transparency-resolve, and clear WESL modules duplicate its declaration; current GPU surfel records are five vec4 lanes (80 bytes), transformed records six vec4 lanes (96 bytes).
+
+**Implemented checkpoint:** MaterialId, validated Material, append-only MaterialTable, legacy RGBA conversion, a canonical procedural demo table, and finite/range validation for Light. Tests cover parameter rejection, compatibility conversion, stable IDs/fallback, material storage alignment/offsets, and the light layout. Existing RenderSurfel and GPU layouts remain untouched.
+
+**Remaining 13A integration:** carry material IDs through the procedural geometry-to-renderer boundary and bind one shared material table for CPU and native WGPU shading while retaining the existing RenderSurfel.color path. Only after that transport and its layout tests are complete should the BRDF interface be introduced. No lighting equations, render defaults, coverage, depth, or transparency behavior have changed.
+
+## Next implementation task
+
+Introduce a material-aware surfel input alongside (not instead of) RenderSurfel. Keep geometry Surfel.material_id stable, resolve IDs against the canonical table, and make CPU preparation and GPU packing consume the same material record. Preserve the legacy RGBA conversion as a separate compatibility path.
 
 ## Phase 13A implementation contract
 
