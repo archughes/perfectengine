@@ -601,3 +601,44 @@ Next isolate a stricter **20 px** projected-diameter threshold with the same dep
 ```
 
 The goal is to determine whether fewer leaf collapses materially reduce contour error while preserving useful count reduction. Do not relax the silhouette guard or add temporal hysteresis.
+
+
+### Sphere — 20 px threshold approaches fixed density
+
+User-reported Windows selector-only release run:
+
+- Parameters: Sphere; target projected diameter 20 px; maximum depth span 301; minimum normal cosine 0.975; default silhouette guard.
+- Source: 5,067 surfels; 511 hierarchy nodes; hierarchy build 5.350 ms.
+- Per-view adaptive output was 4,972 / 4,956 / 4,972 / 4,972, with only 6 / 7 / 6 / 6 collapsed clusters.
+- Aggregate output was 19,872 versus 20,268 visible fixed-density samples: **1.95% selected-count reduction**.
+- Collapse was limited to six or seven accepted depth-8 nodes per view. At depth 8, 246 nodes failed projected diameter; only 3–4 failed silhouette and 6–7 were accepted. Depth-7 nodes continued to fail projected diameter after passing normal coherence.
+- Orbit stability improved substantially: maximum adjacent count delta 47 and maximum Jaccard membership churn **2.03%**.
+- Aggregate fixed/adaptive selector query time was 10.075 / 7.564 ms, but the output is effectively full density and hierarchy construction adds 5.350 ms.
+- No image comparison was run. With less than 2% sample reduction, this operating point is not a useful optimization target.
+
+Interpretation: the threshold sweep now establishes three distinct regimes:
+- 41/32 px: about 60% reduction, but only about 64% image recall and severe contour error.
+- 24 px: about 40% reduction and 92–93% recall, but contour p95 remains 23–44 px and selector query is slower in the measured run.
+- 20 px: nearly full density (1.95% reduction), with low membership churn.
+
+Further threshold-only tuning is unlikely to resolve the tradeoff. The next experiment changes proxy construction while keeping the 24 px acceptance gates fixed.
+
+### Prototype — eight source-preserving representatives per accepted cluster
+
+Code update committed for Windows validation:
+
+- Accepted clusters now emit up to eight representatives, using deterministic 4-by-2 quantile bins along the longer projected axis.
+- Each bin chooses the actual source surfel nearest its projected centroid. Position, normal, radius, and material therefore remain values from a real source sample; the previous four-proxy implementation averaged subgroup positions and normals, which could place representatives inside curved surfaces.
+- The support sphere remains separate and is used only for culling and cluster acceptance; it is not used as a rendered proxy radius.
+- Collapse now requires at least nine source surfels, ensuring that an eight-representative result actually reduces source count. The eight-source boundary has a focused unit test.
+- The planar representative test now expects eight distinct source surfels and verifies that each output is copied from the input set.
+- This is an experimental representation change, not a production integration. No Windows build/test or image comparison has yet validated it.
+
+Next Windows qualification (run the full Rust test suite, then the focused eight-view CPU image comparison at the 24 px operating point):
+
+```powershell
+git pull --ff-only
+.\scripts\benchmark-phase12-visibility.ps1 -Fixture "Sphere" -TargetPixels 24 -MaximumDepthSpan 301 -MinimumNormalCosine 0.975 -RenderComparison
+```
+
+Compare image recall and contour p95 against the prior four-proxy 24 px baseline (recall 0.916–0.931; contour p95 23.3–43.8 px), as well as selected counts and selector/build timing. Reject the new representation if it does not improve the quality/utility tradeoff. Keep production renderers and defaults unchanged.
