@@ -35,7 +35,7 @@ The new collider research below is a separately scoped effort. It does not retro
 
 ### Phase 11 — Renderer Stabilization and Visual Coverage
 
-**Status:** In progress on `phase/11-renderer-stabilization`. Initial hard-edge and thin-wall fixtures plus a Phase 11 qualification orchestrator are implemented; target-machine visual/interactive qualification remains outstanding.
+**Status:** In progress on `phase/11-renderer-stabilization`. Deterministic fixtures now cover hard edges, thin geometry, an open concavity, intersecting SDF lobes, depth/scale, and multi-material lighting; target-machine visual/interactive qualification and independent multi-object depth-layer coverage remain outstanding.
 
 **Goal:** establish where the adopted renderer is reliable, where it has visual limitations, and which defects should drive subsequent work.
 
