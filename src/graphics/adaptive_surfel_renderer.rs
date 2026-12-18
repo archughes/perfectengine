@@ -4,8 +4,10 @@ use sdl2::{render::TextureCreator, video::WindowContext};
 
 use crate::{
     geometry::{
+        demo::material_color,
         implicit::Vec3,
-        sampling::Surfel,
+        sampling::{Aabb, AdaptiveSurfelSampler, SamplerConfig, Surfel},
+        scene::ProceduralScene,
         visibility::{
             ClusterBuildConfig, SelectionConfig, SurfelClusterTree, VisibilityStats,
             VisibilityView,
@@ -31,6 +33,14 @@ pub struct AdaptiveSurfelRenderer<'a> {
     viewport_width: u32,
     viewport_height: u32,
     reported_scene: bool,
+    procedural_scene: Option<ProceduralSceneRuntime>,
+}
+
+struct ProceduralSceneRuntime {
+    scene: ProceduralScene,
+    sampler: AdaptiveSurfelSampler,
+    bounds: Aabb,
+    fallback_surfels: Vec<RenderSurfel>,
 }
 
 impl<'a> AdaptiveSurfelRenderer<'a> {
@@ -53,6 +63,7 @@ impl<'a> AdaptiveSurfelRenderer<'a> {
             viewport_width,
             viewport_height,
             reported_scene: false,
+            procedural_scene: None,
         };
         renderer.source_surfels.extend_from_slice(initial_surfels);
         renderer.rebuild_selector();
@@ -72,11 +83,22 @@ impl<'a> AdaptiveSurfelRenderer<'a> {
 
 impl Renderer<'_> for AdaptiveSurfelRenderer<'_> {
     fn render(&mut self, view_state: &ViewState, light: &Light) {
-        let (visible_surfels, stats, cluster_count) = self.selector.select(
-            view_state,
-            self.viewport_width,
-            self.viewport_height,
-        );
+        let (visible_surfels, stats, cluster_count) =
+            if let Some(runtime) = self.procedural_scene.as_mut() {
+                select_procedural_scene(
+                    runtime,
+                    view_state,
+                    self.viewport_width,
+                    self.viewport_height,
+                    self.selector.selection_config,
+                )
+            } else {
+                self.selector.select(
+                    view_state,
+                    self.viewport_width,
+                    self.viewport_height,
+                )
+            };
 
         if !self.reported_scene {
             println!(
@@ -95,6 +117,7 @@ impl Renderer<'_> for AdaptiveSurfelRenderer<'_> {
     }
 
     fn load_pixels(&mut self, new_pixels: Vec<Pixel>) {
+        self.procedural_scene = None;
         self.append_surfels(new_pixels.into_iter().map(|pixel| RenderSurfel {
             position: SurfelVec3::new(pixel.x, pixel.y, pixel.z),
             normal: SurfelVec3::new(0.0, 0.0, 1.0),
@@ -104,16 +127,71 @@ impl Renderer<'_> for AdaptiveSurfelRenderer<'_> {
     }
 
     fn clear_scene(&mut self) {
+        self.procedural_scene = None;
         self.source_surfels.clear();
         self.rebuild_selector();
         self.inner.clear_scene();
     }
 
     fn load_surfels(&mut self, new_surfels: Vec<RenderSurfel>) {
+        self.procedural_scene = None;
         self.append_surfels(new_surfels);
     }
 
+    fn load_procedural_scene(
+        &mut self,
+        scene: ProceduralScene,
+        sampler_config: SamplerConfig,
+        bounds: Aabb,
+    ) {
+        self.procedural_scene = None;
+        self.source_surfels.clear();
+        self.selector.set_source(&[]);
+
+        let sampler = match AdaptiveSurfelSampler::new(sampler_config) {
+            Ok(sampler) => sampler,
+            Err(error) => {
+                eprintln!("ADAPTIVE CPU VISIBILITY: invalid scene sampler ({error:?}); scene cannot be selected.");
+                self.reported_scene = false;
+                return;
+            }
+        };
+
+        let fallback_surfels = scene
+            .cached_surfels(&sampler, bounds)
+            .unwrap_or_default()
+            .into_iter()
+            .map(|surfel| RenderSurfel {
+                position: SurfelVec3::new(surfel.position.x, surfel.position.y, surfel.position.z),
+                normal: SurfelVec3::new(surfel.normal.x, surfel.normal.y, surfel.normal.z),
+                radius: surfel.radius,
+                color: material_color(surfel.material_id),
+            })
+            .collect::<Vec<_>>();
+
+        let mut runtime = ProceduralSceneRuntime {
+            scene,
+            sampler,
+            bounds,
+            fallback_surfels,
+        };
+
+        // Prime the scene-owned hierarchy at load time. Subsequent unchanged-frame
+        // lookups return the cached tree without flattening/copying source surfels.
+        if let Err(error) = runtime.scene.cached_visibility_tree(
+            &runtime.sampler,
+            runtime.bounds,
+            self.selector.build_config,
+        ) {
+            eprintln!("ADAPTIVE CPU VISIBILITY: scene hierarchy build failed ({error:?}); using full-density input.");
+        }
+
+        self.procedural_scene = Some(runtime);
+        self.reported_scene = false;
+    }
+
     fn replace_surfels(&mut self, new_surfels: Vec<RenderSurfel>) {
+        self.procedural_scene = None;
         self.source_surfels = new_surfels;
         self.rebuild_selector();
     }
@@ -138,6 +216,78 @@ impl Renderer<'_> for AdaptiveSurfelRenderer<'_> {
     fn last_presentation_time_ms(&self) -> Option<f64> {
         self.inner.last_presentation_time_ms()
     }
+}
+
+fn select_procedural_scene(
+    runtime: &mut ProceduralSceneRuntime,
+    view_state: &ViewState,
+    viewport_width: u32,
+    viewport_height: u32,
+    selection_config: SelectionConfig,
+) -> (Vec<RenderSurfel>, VisibilityStats, usize) {
+    let fallback = || {
+        let count = runtime.fallback_surfels.len();
+        (
+            runtime.fallback_surfels.clone(),
+            VisibilityStats {
+                input_surfels: count,
+                output_surfels: count,
+                ..VisibilityStats::default()
+            },
+            0,
+        )
+    };
+
+    let denominator = view_state.camera_z - view_state.ref_z;
+    let projection_scale = view_state.scale / denominator;
+    if !projection_scale.is_finite() || projection_scale == 0.0 {
+        return fallback();
+    }
+
+    let view = VisibilityView::new(
+        Vec3::new(view_state.angle_x, view_state.angle_y, view_state.angle_z),
+        Vec3::new(-view_state.c_angle_x, -view_state.c_angle_y, -view_state.c_angle_z),
+        Vec3::new(view_state.ref_x, view_state.ref_y, view_state.ref_z),
+        Vec3::new(view_state.camera_x, view_state.camera_y, view_state.camera_z),
+        view_state.z_offset,
+        projection_scale,
+        viewport_width,
+        viewport_height,
+    );
+
+    let selection = {
+        let tree = match runtime.scene.cached_visibility_tree(
+            &runtime.sampler,
+            runtime.bounds,
+            ClusterBuildConfig::default(),
+        ) {
+            Ok(Some(tree)) => tree,
+            Ok(None) | Err(_) => return fallback(),
+        };
+        match tree.select(view, selection_config) {
+            Ok(selection) => selection,
+            Err(_) => return fallback(),
+        }
+    };
+
+    let cluster_count = runtime.scene
+        .cached_visibility_tree(
+            &runtime.sampler,
+            runtime.bounds,
+            ClusterBuildConfig::default(),
+        )
+        .ok()
+        .flatten()
+        .map_or(0, SurfelClusterTree::cluster_count);
+
+    let selected = selection.surfels.into_iter().map(|surfel| RenderSurfel {
+        position: SurfelVec3::new(surfel.position.x, surfel.position.y, surfel.position.z),
+        normal: SurfelVec3::new(surfel.normal.x, surfel.normal.y, surfel.normal.z),
+        radius: surfel.radius,
+        color: material_color(surfel.material_id),
+    }).collect();
+
+    (selected, selection.stats, cluster_count)
 }
 
 struct AdaptiveSurfelSelector {
