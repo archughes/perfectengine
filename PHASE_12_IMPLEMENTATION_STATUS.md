@@ -1,6 +1,6 @@
 # Phase 12 — Adaptive Surfel Density and Visibility
 
-**Status:** 12A/12B CPU selector prototype and Phase 12C comparison tooling are implemented. Windows validation now reports 78 tests passed, and the focused Thin Limit Slab image/temporal benchmark completed successfully. That fixture retained all visible surfels in every view, producing identical fixed/adaptive images and zero temporal divergence; it validates conservative retention but demonstrates no performance reduction. Dense planar reduction, the full fixture matrix, native WGPU costs, and end-to-end performance remain unqualified.  
+**Status:** 12A/12B CPU selector prototype and Phase 12C comparison tooling are implemented. Windows validation reports 78 tests passed. The Thin Limit Slab run verified exact retention but showed no reduction. The Synthetic Cube run at 16 px showed 31.01% reduction only in the front view, with unacceptable image expansion (IoU 0.420, precision 0.420, contour p95 17.49 px); other views had no reduction. The current representative-splat strategy is not qualified for promotion. Smaller thresholds and a footprint-aware collapse rule need investigation. Native WGPU costs and end-to-end performance remain unqualified.  
 **Branch:** phase/12-adaptive-surfel-density-visibility  
 **Parent commit:** fc9ea6b9c92cb28cd178ce64bab7f5257b15a266  
 **Current branch head at this update:** e41807b27b74839570eddd1ce4c1e7209e01956d
@@ -49,9 +49,20 @@
 
 Interpretation: this is a successful conservative thin-feature retention result. It is not evidence that the selector reduces work on representative dense geometry. No default thresholds should be relaxed based on this single fixture.
 
+### Synthetic Cube — exploratory 16-pixel threshold, `-RenderComparison`
+
+- Source: 100,000 surfels (3.2 MB source-record estimate); 8,191 hierarchy nodes; hierarchy build 184.085 ms.
+- Front view: 68,992 adaptive outputs (31.01% reduction), with 539 collapsed clusters representing 31,547 source surfels.
+- Front-view CPU image quality failed badly: mask IoU 0.419939, recall 1.0, precision 0.419939, contour p95 17.493 px, max byte error 255, and mean absolute byte error 1.970832. Candidate coverage was 20,422 pixels versus 8,576 in the fixed-density reference (about 2.38×).
+- Three-quarter, grazing, and rotated views all retained 100,000 surfels and produced exact fixed/adaptive CPU images; there was no reduction in those views.
+- Across four views: 7.75% aggregate selected-count reduction. Aggregate selector query time was 183.030 ms fixed versus 163.081 ms adaptive (about 10.9% lower), or roughly 41–49 ms per view. Hierarchy build time is additional; source-byte count excludes hierarchy-node overhead.
+- The 32-step membership orbit was not accompanied by temporal image comparison. It showed maximum adjacent count delta 31,018 and maximum Jaccard churn 31.93%.
+
+Interpretation: the support sphere is a conservative geometric envelope, but using that envelope as the replacement disk can greatly expand raster coverage. This is a demonstrated image-quality failure, not an acceptable performance tradeoff. The selector currently reduces one view but does not reduce work at other tested orientations. Do not add hysteresis to mask this transition, and do not promote the 16-pixel threshold.
+
 ## Not yet qualified
 
-- A dense, planar workload has not yet demonstrated nonzero adaptive reduction with acceptable image error.
+- The Synthetic Cube proves the current 16-pixel representative-disk collapse can over-expand image coverage; a lower threshold or a footprint-aware representative policy must be validated before useful reduction can be claimed.
 - The full geometry-backed and synthetic fixture matrix has not yet been reviewed.
 - The selector is not connected to the CPU or native WGPU production renderer.
 - No analytic-reference or native WGPU fixed-density/adaptive comparison exists.
@@ -60,18 +71,14 @@ Interpretation: this is a successful conservative thin-feature retention result.
 
 ## Next targeted qualification
 
-Run a synthetic planar cube with an exploratory threshold large enough to include clusters of the fixture's authored surfels:
+Repeat the Synthetic Cube image comparison at a smaller 8-pixel threshold:
 
 ```powershell
-.\scripts\benchmark-phase12-visibility.ps1 -Fixture "Benchmark: Synthetic Cube" -TargetPixels 16 -RenderComparison
+.\scripts\benchmark-phase12-visibility.ps1 -Fixture "Benchmark: Synthetic Cube" -TargetPixels 8 -RenderComparison
 ```
 
-This is a diagnostic threshold experiment, not a proposed default. Review selected-count reduction, every view's mask/contour/shading errors, and query time. Only if it demonstrates useful reduction without unacceptable image changes, run:
+This is still exploratory, not a proposed default. The 16-pixel experiment failed image quality and should not be followed by temporal testing. At 8 pixels, first inspect whether candidate coverage returns toward the fixed-density image, whether any orientations reduce sample count, and whether selector query time improves. If image error remains unacceptable, investigate a projected-footprint-aware collapse policy (or decline single-disk collapse for these patches) rather than relaxing quality gates. Run temporal comparison only after a threshold passes image review.
 
-```powershell
-.\scripts\benchmark-phase12-visibility.ps1 -Fixture "Benchmark: Synthetic Cube" -TargetPixels 16 -TemporalComparison
-```
-
-Then run the complete fixture sweep with `-AllFixtures -RenderComparison`. That matrix is intentionally heavier, especially for the 350k-sphere and 8x-overlap profiles.
+The complete `-AllFixtures -RenderComparison` sweep remains pending and is intentionally heavier, especially for the 350k-sphere and 8x-overlap profiles.
 
 Phase 12 still requires image-space temporal review on representative reduced fixtures, native WGPU selection/upload/render comparison, memory/upload accounting, and end-to-end savings before promotion. Fixed-density behavior remains the production reference and fallback.
