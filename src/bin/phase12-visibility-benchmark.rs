@@ -1,4 +1,12 @@
 #[allow(dead_code)]
+#[path = "../types/mod.rs"]
+mod types;
+
+#[allow(dead_code)]
+#[path = "phase12_visibility_graphics.rs"]
+mod graphics;
+
+#[allow(dead_code)]
 #[path = "../geometry/mod.rs"]
 mod geometry;
 
@@ -9,6 +17,13 @@ use geometry::{
     visibility::{
         ClusterBuildConfig, SelectionConfig, SurfelClusterTree, VisibilityView,
     },
+};
+use graphics::surfel_renderer::{
+    RenderSurfel, SurfelFrameRenderer, SurfelVec3,
+};
+use types::{
+    light::Light,
+    view_state::ViewState,
 };
 use std::{
     collections::HashSet,
@@ -140,11 +155,242 @@ fn surfel_set(surfels: &[Surfel]) -> HashSet<(u32, u32, u32, u32, u32, u32, u32,
         .collect()
 }
 
+#[derive(Clone, Copy, Debug)]
+struct ImageDifference {
+    mask_iou: f64,
+    reference_recall: f64,
+    candidate_precision: f64,
+    mean_absolute_byte_error: f64,
+    max_byte_error: u8,
+    different_bytes: usize,
+    reference_pixels: usize,
+    candidate_pixels: usize,
+}
+
+#[derive(Clone, Copy, Debug)]
+struct ContourDifference {
+    p95_pixels: f64,
+}
+
+fn compare_images(reference: &[u8], candidate: &[u8]) -> Option<ImageDifference> {
+    if reference.is_empty() || reference.len() != candidate.len() || reference.len() % 4 != 0 {
+        return None;
+    }
+
+    let mut absolute_sum = 0u64;
+    let mut max_byte_error = 0u8;
+    let mut different_bytes = 0usize;
+    let mut reference_pixels = 0usize;
+    let mut candidate_pixels = 0usize;
+    let mut intersection_pixels = 0usize;
+    let mut union_pixels = 0usize;
+
+    for (reference_pixel, candidate_pixel) in
+        reference.chunks_exact(4).zip(candidate.chunks_exact(4))
+    {
+        let reference_opaque = reference_pixel[0] != 0;
+        let candidate_opaque = candidate_pixel[0] != 0;
+        if reference_opaque { reference_pixels += 1; }
+        if candidate_opaque { candidate_pixels += 1; }
+        if reference_opaque && candidate_opaque { intersection_pixels += 1; }
+        if reference_opaque || candidate_opaque { union_pixels += 1; }
+
+        for (&reference_byte, &candidate_byte) in
+            reference_pixel.iter().zip(candidate_pixel.iter())
+        {
+            let delta = reference_byte.abs_diff(candidate_byte);
+            absolute_sum += u64::from(delta);
+            max_byte_error = max_byte_error.max(delta);
+            if delta != 0 { different_bytes += 1; }
+        }
+    }
+
+    Some(ImageDifference {
+        mask_iou: if union_pixels == 0 {
+            1.0
+        } else {
+            intersection_pixels as f64 / union_pixels as f64
+        },
+        reference_recall: if reference_pixels == 0 {
+            1.0
+        } else {
+            intersection_pixels as f64 / reference_pixels as f64
+        },
+        candidate_precision: if candidate_pixels == 0 {
+            1.0
+        } else {
+            intersection_pixels as f64 / candidate_pixels as f64
+        },
+        mean_absolute_byte_error: absolute_sum as f64 / reference.len() as f64,
+        max_byte_error,
+        different_bytes,
+        reference_pixels,
+        candidate_pixels,
+    })
+}
+
+fn contour_points(frame: &[u8], width: u32, height: u32) -> Vec<(i32, i32)> {
+    let opaque = |x: i32, y: i32| -> bool {
+        x >= 0
+            && y >= 0
+            && x < width as i32
+            && y < height as i32
+            && frame[(y as usize * width as usize + x as usize) * 4] != 0
+    };
+
+    let mut points = Vec::new();
+    for y in 0..height as i32 {
+        for x in 0..width as i32 {
+            if !opaque(x, y) {
+                continue;
+            }
+            let boundary = [
+                (-1, -1), (0, -1), (1, -1),
+                (-1, 0),             (1, 0),
+                (-1, 1),  (0, 1),  (1, 1),
+            ]
+            .iter()
+            .any(|(dx, dy)| !opaque(x + dx, y + dy));
+            if boundary {
+                points.push((x, y));
+            }
+        }
+    }
+    points
+}
+
+fn contour_p95(
+    reference: &[u8],
+    candidate: &[u8],
+    width: u32,
+    height: u32,
+) -> Option<ContourDifference> {
+    if reference.len() != candidate.len()
+        || reference.len() != width as usize * height as usize * 4
+    {
+        return None;
+    }
+    let reference_contour = contour_points(reference, width, height);
+    let candidate_contour = contour_points(candidate, width, height);
+    if reference_contour.is_empty() || candidate_contour.is_empty() {
+        return None;
+    }
+
+    let mut distances = Vec::with_capacity(reference_contour.len() + candidate_contour.len());
+    for (source, target) in [
+        (reference_contour.as_slice(), candidate_contour.as_slice()),
+        (candidate_contour.as_slice(), reference_contour.as_slice()),
+    ] {
+        for &(x, y) in source {
+            let nearest_squared = target
+                .iter()
+                .map(|&(other_x, other_y)| {
+                    let dx = (x - other_x) as f64;
+                    let dy = (y - other_y) as f64;
+                    dx * dx + dy * dy
+                })
+                .fold(f64::INFINITY, f64::min);
+            distances.push(nearest_squared.sqrt());
+        }
+    }
+    distances.sort_by(|a, b| a.partial_cmp(b).unwrap());
+    let rank = (distances.len() * 95).div_ceil(100).max(1);
+    Some(ContourDifference {
+        p95_pixels: distances[rank - 1],
+    })
+}
+
+fn render_surfels(surfels: &[Surfel]) -> Vec<RenderSurfel> {
+    surfels
+        .iter()
+        .map(|surfel| {
+            let color = geometry::demo::material_color(surfel.material_id);
+            RenderSurfel {
+                position: SurfelVec3::new(
+                    surfel.position.x,
+                    surfel.position.y,
+                    surfel.position.z,
+                ),
+                normal: SurfelVec3::new(
+                    surfel.normal.x,
+                    surfel.normal.y,
+                    surfel.normal.z,
+                ),
+                radius: surfel.radius,
+                color,
+            }
+        })
+        .collect()
+}
+
+fn render_view_state(angle: f32, projection_scale: f32) -> ViewState {
+    const CAMERA_Z: f32 = 700.0;
+    ViewState {
+        angle_x: 0.0,
+        angle_y: angle,
+        angle_z: 0.0,
+        c_angle_x: 0.0,
+        c_angle_y: 0.0,
+        c_angle_z: 0.0,
+        l_angle_x: 0.0,
+        l_angle_y: 0.0,
+        l_angle_z: 0.0,
+        camera_x: 0.0,
+        camera_y: 0.0,
+        camera_z: CAMERA_Z,
+        ref_x: 0.0,
+        ref_y: 0.0,
+        ref_z: 0.0,
+        z_offset: 0.05,
+        scale: projection_scale * CAMERA_Z,
+    }
+}
+
+fn compare_cpu_renderings(
+    fixed: &[Surfel],
+    adaptive: &[Surfel],
+    angle: f32,
+    projection_scale: f32,
+) -> Option<(ImageDifference, Option<ContourDifference>)> {
+    const WIDTH: u32 = 800;
+    const HEIGHT: u32 = 600;
+    let view = render_view_state(angle, projection_scale);
+    let light = Light {
+        x: 250.0,
+        y: 180.0,
+        z: 320.0,
+        intensity: 3.5,
+    };
+
+    let fixed_render_surfels = render_surfels(fixed);
+    let adaptive_render_surfels = render_surfels(adaptive);
+    let mut fixed_renderer = SurfelFrameRenderer::new(
+        &fixed_render_surfels,
+        WIDTH,
+        HEIGHT,
+        true,
+    );
+    let fixed_frame = fixed_renderer.render(&view, &light).to_vec();
+
+    let mut adaptive_renderer = SurfelFrameRenderer::new(
+        &adaptive_render_surfels,
+        WIDTH,
+        HEIGHT,
+        true,
+    );
+    let adaptive_frame = adaptive_renderer.render(&view, &light).to_vec();
+
+    let image = compare_images(&fixed_frame, &adaptive_frame)?;
+    let contour = contour_p95(&fixed_frame, &adaptive_frame, WIDTH, HEIGHT);
+    Some((image, contour))
+}
+
 fn benchmark_fixture(
     name: &str,
     surfels: Vec<Surfel>,
     projection_scale: f32,
     target_pixels: f32,
+    render_comparison: bool,
 ) {
     assert!(!surfels.is_empty(), "{name} produced no source surfels");
 
@@ -217,6 +463,35 @@ fn benchmark_fixture(
             adaptive.stats.collapsed_clusters,
             adaptive.stats.represented_surfels,
         );
+
+        if render_comparison {
+            let quality_started = Instant::now();
+            let quality = compare_cpu_renderings(
+                &fixed.surfels,
+                &adaptive.surfels,
+                angle,
+                projection_scale,
+            );
+            let quality_ms = quality_started.elapsed().as_secs_f64() * 1000.0;
+            if let Some((image, contour)) = quality {
+                let contour_p95 = contour
+                    .map(|value| format!("{:.3}", value.p95_pixels))
+                    .unwrap_or_else(|| "n/a".to_string());
+                println!(
+                    "image,{view_index},{:.6},{:.6},{:.6},{contour_p95},{},{:.6},{:.3},{:.3}",
+                    image.mask_iou,
+                    image.reference_recall,
+                    image.candidate_precision,
+                    image.max_byte_error,
+                    image.mean_absolute_byte_error,
+                    quality_ms,
+                    image.reference_pixels,
+                    image.candidate_pixels,
+                );
+            } else {
+                println!("image,{view_index},unavailable");
+            }
+        }
 
         total_fixed += fixed.surfels.len();
         total_adaptive += adaptive.surfels.len();
@@ -299,7 +574,13 @@ fn main() {
             let surfels = build_fixture(name);
             let sampling_ms = sampling_started.elapsed().as_secs_f64() * 1000.0;
             println!("fixture_build_ms={sampling_ms:.3}");
-            benchmark_fixture(name, surfels, projection_scale, target_pixels);
+            benchmark_fixture(
+                name,
+                surfels,
+                projection_scale,
+                target_pixels,
+                has_flag(&args, "--render-comparison"),
+            );
         }
     } else {
         let explicit_fixture = option(&args, "--fixture", "");
@@ -338,7 +619,13 @@ fn main() {
         } else {
             option(&args, "--shape", "rounded-box")
         };
-        benchmark_fixture(&name, surfels, projection_scale, target_pixels);
+        benchmark_fixture(
+            &name,
+            surfels,
+            projection_scale,
+            target_pixels,
+            has_flag(&args, "--render-comparison"),
+        );
     }
 
     println!();
