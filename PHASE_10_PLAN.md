@@ -1,6 +1,6 @@
 # Phase 10 — Application Adoption and Renderer Decision
 
-**Status:** Application integration and automated GTX 650 target qualification passed; manual interactive controls and Phase 8/9 image review remain pending  
+**Status:** Application integration and automated GTX 650 target qualification passed; an initial two-mode interactive comparison is positive; full control/resize checks and Phase 8/9 image review remain pending  
 **Dependency:** Phase 7 qualification, Phase 8 native WGPU path, and Phase 9 performance report  
 **Branch:** `phase/10-renderer-adoption`  
 **Base:** `phase/09-surfel-optimization`
@@ -80,11 +80,26 @@ The 325,133-surfel teapot comparison reported 25.418 ms mean / 26.336 ms p95 nat
 
 Native GPU setup measured 292.986 ms initialization and 126.956 ms teapot geometry upload. Estimated GPU buffer footprint was 64,903,408 bytes (about 61.9 MiB); this is a source-layout estimate, not resident-memory telemetry. The grouped-pass 350k A/B was output-identical and improved p95 by 3.6697% compared with per-batch passes. That modest A/B is separate from the passed native-versus-legacy window-matrix gate.
 
-The default switch is withheld for two reasons:
+An initial integrated application comparison is now available: at 800x600 and 383,941 samples, the user reported 30 ms / 33 FPS in legacy WGPU and 23 ms / 43 FPS in native WGPU surfels, with the native lighting judged visually better. Treat this as a single-run observation, not a replacement for the repeated Phase 9 benchmark.
+
+The default switch is still withheld because:
 - The Phase 8/9 PNG set still lacks the planned independent manual visual review.
-- The integrated Phase 10 four-mode application smoke and interactive camera/light/resize run have not yet been executed on the target machine.
+- Full interactive camera/light controls and ordinary window resizing have not yet been verified. The reported comparison confirms both GPU modes launch and provide live frame-rate output, but does not by itself validate those controls.
 
 This is a valid no-go outcome under the Phase 10 decision criteria. Do not weaken Phase 7/8 quality behavior to force a promotion.
+
+
+
+### Initial integrated application comparison
+
+A user-run side-by-side launch at 800x600 reported the same 383,941 samples in both GPU modes:
+
+| Renderer | Reported frame time | Reported frame rate |
+|---|---:|---:|
+| Legacy WGPU Pixel/WESL | 30 ms | 33 FPS |
+| Native WGPU oriented surfels | 23 ms | 43 FPS |
+
+This is an initial application-level observation, not a repeated controlled benchmark: it corresponds to about 23% lower reported frame time and 30% higher reported throughput for the native surfel path. The user also reports that the changed lighting looks better. This is useful positive feedback, but it does not replace the Phase 9 performance matrix or the planned manual capture review and camera/light/resize checks.
 
 ## 5. Supported hardware, comparison, and limits
 
