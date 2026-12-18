@@ -5,7 +5,7 @@ param(
     [switch]$AllFixtures,
     [switch]$RenderComparison,
     [double]$TargetError = 0.15,
-    [double]$ProjectionScale = 18.0,
+    [double]$ProjectionScale = 0.0,
     [double]$TargetPixels = 2.0
 )
 
@@ -23,9 +23,12 @@ if ($LASTEXITCODE -ne 0) {
 
 Write-Host "== Phase 12: adaptive visibility and orbit benchmark =="
 $benchmarkArgs = @(
-    "--projection-scale", "$ProjectionScale",
     "--target-pixels", "$TargetPixels"
 )
+
+if ($ProjectionScale -gt 0) {
+    $benchmarkArgs += @("--projection-scale", "$ProjectionScale")
+}
 
 if ($AllFixtures) {
     $benchmarkArgs += "--all-fixtures"
