@@ -142,7 +142,7 @@ async fn create_renderer<'a>(
 fn field_scene_surfels(scene: &geometry::demo::SurfelDemoScene) -> Vec<MaterialRenderSurfel> {
     scene.samples.surfels.iter().map(|surfel| MaterialRenderSurfel {
         position: SurfelVec3::new(surfel.position.x, surfel.position.y, surfel.position.z),
-        normal: SurfelVec3::new(surfel.normal.x, surfel.normal.y, surfel.position.z),
+        normal: SurfelVec3::new(surfel.normal.x, surfel.normal.y, surfel.normal.z),
         radius: surfel.radius,
         material_id: MaterialId(surfel.material_id),
     }).collect()
