@@ -1,4 +1,5 @@
 use crate::{
+    geometry::{sampling::{Aabb, SamplerConfig}, scene::ProceduralScene},
     graphics::surfel_renderer::RenderSurfel,
     types::{hud::HudState, light::Light, pixel::Pixel, view_state::ViewState},
 };
@@ -48,6 +49,15 @@ pub trait Renderer<'a> {
         }).collect();
         self.load_pixels(pixels);
     }
+
+    /// Supplies a sampled procedural scene and its cache inputs. The experimental
+    /// adaptive renderer can consume the scene-owned visibility hierarchy directly.
+    fn load_procedural_scene(
+        &mut self,
+        _scene: ProceduralScene,
+        _sampler_config: SamplerConfig,
+        _bounds: Aabb,
+    ) {}
 
     /// Replaces the active oriented-surfel set. Renderers may override this to
     /// avoid the clear-and-append path when geometry changes every frame.
