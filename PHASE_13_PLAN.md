@@ -91,7 +91,7 @@ The existing material/color path is now mapped as follows:
 
 ## Next implementation task
 
-Integrate `ResolvedMaterialSurfel` into CPU preparation and native WGPU packing. Prefer one shared GPU MaterialTable storage buffer plus stable per-surfel material IDs over duplicating material parameters per surfel. Keep `RenderSurfel` and its legacy RGBA conversion as a separate compatibility path.
+Integrate `ResolvedMaterialSurfel` into the CPU reference (completed) and native WGPU packing (remaining). Prefer one shared GPU MaterialTable storage buffer plus stable per-surfel material IDs over duplicating material parameters per surfel. Keep `RenderSurfel` and its legacy RGBA conversion as a separate compatibility path.
 
 ## Phase 13A implementation contract
 
