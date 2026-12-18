@@ -165,20 +165,20 @@ fn build_field(shape: &str) -> FieldProgram {
             Vec3::ZERO,
             Vec3::new(0.78, 0.62, 0.48),
             0.0,
-            5,
+            1,
         ),
         "thin-cross" => {
             let horizontal = FieldProgram::rounded_box(
                 Vec3::ZERO,
                 Vec3::new(0.82, 0.065, 0.42),
                 0.008,
-                6,
+                1,
             ).expect("thin horizontal wall construction failed");
             let vertical = FieldProgram::rounded_box(
                 Vec3::ZERO,
                 Vec3::new(0.065, 0.82, 0.42),
                 0.008,
-                7,
+                2,
             ).expect("thin vertical wall construction failed");
             Ok(FieldProgram::union(horizontal, vertical))
         }
@@ -186,58 +186,58 @@ fn build_field(shape: &str) -> FieldProgram {
             Vec3::ZERO,
             Vec3::new(0.82, 0.025, 0.42),
             0.004,
-            8,
+            2,
         ),
         "thin-rod" => FieldProgram::capsule(
             Vec3::new(-0.72, 0.0, 0.0),
             Vec3::new(0.72, 0.0, 0.0),
             0.035,
-            9,
+            3,
         ),
         "narrow-bevel-box" => FieldProgram::rounded_box(
             Vec3::ZERO,
             Vec3::new(0.78, 0.62, 0.48),
             0.025,
-            10,
+            4,
         ),
         "concave-notch" => {
-            let body = FieldProgram::sphere(Vec3::ZERO, 1.0, 11)
+            let body = FieldProgram::sphere(Vec3::ZERO, 1.0, 1)
                 .expect("concave body construction failed");
             let cutter = FieldProgram::capsule(
                 Vec3::new(0.0, -0.28, 0.82),
                 Vec3::new(0.0, 0.28, 0.82),
                 0.32,
-                12,
+                2,
             ).expect("concavity cutter construction failed");
-            Ok(FieldProgram::difference(body, cutter, 13))
+            Ok(FieldProgram::difference(body, cutter, 4))
         }
         "overlap-lobes" => {
-            let left = FieldProgram::sphere(Vec3::new(-0.42, 0.0, 0.0), 0.72, 14)
+            let left = FieldProgram::sphere(Vec3::new(-0.42, 0.0, 0.0), 0.72, 1)
                 .expect("left overlap sphere construction failed");
-            let right = FieldProgram::sphere(Vec3::new(0.42, 0.0, 0.0), 0.72, 15)
+            let right = FieldProgram::sphere(Vec3::new(0.42, 0.0, 0.0), 0.72, 2)
                 .expect("right overlap sphere construction failed");
             Ok(FieldProgram::union(left, right))
         }
         "small-detail" => {
-            let body = FieldProgram::sphere(Vec3::ZERO, 0.82, 16)
+            let body = FieldProgram::sphere(Vec3::ZERO, 0.82, 1)
                 .expect("small-detail body construction failed");
-            let detail = FieldProgram::sphere(Vec3::new(0.0, 0.0, 0.82), 0.16, 17)
+            let detail = FieldProgram::sphere(Vec3::new(0.0, 0.0, 0.82), 0.08, 4)
                 .expect("small-detail feature construction failed");
             Ok(FieldProgram::union(body, detail))
         }
         "depth-scale" => {
-            let near = FieldProgram::sphere(Vec3::ZERO, 0.72, 18)
+            let near = FieldProgram::sphere(Vec3::ZERO, 0.72, 1)
                 .expect("near depth object construction failed");
-            let far = FieldProgram::sphere(Vec3::new(0.0, 0.0, 0.88), 0.24, 19)
+            let far = FieldProgram::sphere(Vec3::new(0.0, 0.0, 0.88), 0.24, 2)
                 .expect("far depth object construction failed");
             Ok(FieldProgram::union(near, far))
         }
         "lighting-material" => {
-            let left = FieldProgram::sphere(Vec3::new(-0.34, 0.0, 0.0), 0.68, 20)
+            let left = FieldProgram::sphere(Vec3::new(-0.34, 0.0, 0.0), 0.68, 1)
                 .expect("left lighting material construction failed");
-            let right = FieldProgram::sphere(Vec3::new(0.34, 0.0, 0.0), 0.68, 21)
+            let right = FieldProgram::sphere(Vec3::new(0.34, 0.0, 0.0), 0.68, 2)
                 .expect("right lighting material construction failed");
-            let upper = FieldProgram::sphere(Vec3::new(0.0, 0.0, 0.34), 0.68, 22)
+            let upper = FieldProgram::sphere(Vec3::new(0.0, 0.0, 0.34), 0.68, 3)
                 .expect("upper lighting material construction failed");
             Ok(FieldProgram::union(FieldProgram::union(left, right), upper))
         }
