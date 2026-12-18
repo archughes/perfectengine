@@ -138,6 +138,10 @@ impl MaterialTable {
     pub fn insert(&mut self, material: Material) -> Result<MaterialId, MaterialError> {
         let id = u32::try_from(self.materials.len())
             .map_err(|_| MaterialError::MaterialIdExhausted)?;
+        // u32::MAX is reserved by the GPU legacy-RGBA path as "no material ID".
+        if id == u32::MAX {
+            return Err(MaterialError::MaterialIdExhausted);
+        }
         self.materials.push(material);
         Ok(MaterialId(id))
     }
