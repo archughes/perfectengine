@@ -3,7 +3,7 @@
 pub mod types;
 
 #[allow(dead_code)]
-#[path = "phase12_visibility_graphics.rs"]
+#[path = "phase12_visibility_graphics/mod.rs"]
 pub mod graphics;
 
 #[allow(dead_code)]
