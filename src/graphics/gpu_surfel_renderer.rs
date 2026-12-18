@@ -83,6 +83,20 @@ impl GpuSurfel {
         surfel: ResolvedMaterialSurfel,
         materials: &MaterialTable,
     ) -> Option<Self> {
+        let parameters = [
+            surfel.base_color[0],
+            surfel.base_color[1],
+            surfel.base_color[2],
+            surfel.opacity,
+            surfel.roughness,
+            surfel.metallic,
+            surfel.specular,
+        ];
+        if !parameters.iter().all(|value| {
+            value.is_finite() && (0.0..=1.0).contains(value)
+        }) {
+            return None;
+        }
         let material_id = if materials.get(surfel.material_id).is_some() {
             surfel.material_id.0
         } else {
