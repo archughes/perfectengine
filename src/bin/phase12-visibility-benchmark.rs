@@ -586,7 +586,7 @@ fn benchmark_fixture(
                 continue;
             }
             println!(
-                "gate_depth,{view_index},{},{},{},{},{},{},{},{},{},{},{},{:.6},{:.6},{:.6},{:.6}",
+                "gate_depth,{view_index},{},{},{},{},{},{},{},{},{},{},{},{},{:.6},{:.6},{:.6},{:.6}",
                 depth.depth,
                 depth.visited,
                 depth.culled,
