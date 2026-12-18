@@ -234,6 +234,28 @@ impl ProceduralScene {
         Some(combined)
     }
 
+    /// Returns cached per-object sampling results in depth-first scene order.
+    /// Returns None unless every geometry cache matches the current field revision,
+    /// transform path, sampler settings, and bounds.
+    pub fn cached_sampling_results(
+        &self,
+        sampler: &AdaptiveSurfelSampler,
+        bounds: Aabb,
+    ) -> Option<Vec<&SamplingResult>> {
+        let mut results = Vec::new();
+        let mut transform_path = Vec::new();
+        for root in &self.roots {
+            collect_cached_results(
+                root,
+                &mut transform_path,
+                sampler,
+                bounds,
+                &mut results,
+            )?;
+        }
+        Some(results)
+    }
+
     /// Returns a visibility hierarchy for the current, fully valid scene cache.
     ///
     /// Reuses the hierarchy when source data is unchanged. Transform-only changes
@@ -438,6 +460,35 @@ fn rebuild_node(
 
     transform_path.pop();
     Ok(())
+}
+
+fn collect_cached_results<'a>(
+    node: &'a SceneNode,
+    transform_path: &mut Vec<SceneTransform>,
+    sampler: &AdaptiveSurfelSampler,
+    bounds: Aabb,
+    results: &mut Vec<&'a SamplingResult>,
+) -> Option<()> {
+    transform_path.push(node.transform);
+
+    if let Some(geometry) = node.geometry.as_ref() {
+        let cache = node.cache.as_ref()?;
+        if cache.field_revision != geometry.field_revision()
+            || cache.transform_path.as_slice() != transform_path.as_slice()
+            || cache.bounds != bounds
+            || cache.sampler_config != sampler.config()
+        {
+            return None;
+        }
+        results.push(&cache.result);
+    }
+
+    for child in &node.children {
+        collect_cached_results(child, transform_path, sampler, bounds, results)?;
+    }
+
+    transform_path.pop();
+    Some(())
 }
 
 fn collect_cached_node(
