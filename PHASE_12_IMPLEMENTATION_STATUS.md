@@ -877,3 +877,17 @@ The all-target test build exposed two E0502 borrow errors in the scene-cache reg
 Fix commit: `026fbcf323cac19cc579daf3c616e59abed123c6`.
 
 The all-target suite has not yet been rerun after this correction.
+
+## Scene-cache regression — transform-dependent sample counts
+
+Follow-up to the Windows run where the renderer launched but the scene-cache test remained the only reported failure:
+
+- The regression assumed a transform-only edit always preserves the sampled surfel count and therefore always refits the existing tree.
+- That assumption is not guaranteed: the adaptive sampler traverses a fixed, grid-aligned octree, so moving a field can change which leaf cells emit surfels.
+- The test now checks the actual lifecycle contract: stable source count must refit without incrementing the build revision; changed source count must rebuild and increment it.
+- The subsequent field-revision change must increment the build revision once more, regardless of which transform path occurred.
+- Fixed-density selection and exact material preservation assertions remain in place.
+
+Correction commit: `cc5773e8baedc0c649aa236be32639915a30a8f3`.
+
+This revision has not yet been run on Windows. The renderer has launched successfully at full source density (163,988 in / 163,988 out); the remaining task is to confirm this scene-cache test and the full suite are green.
