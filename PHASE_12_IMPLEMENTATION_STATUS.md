@@ -515,3 +515,30 @@ Next isolate a more conservative projected-size threshold while keeping depth sp
 ```
 
 This is a diagnostic operating point only. Compare image recall and contour p95 first; do not treat a lower selected count as progress unless coverage improves materially.
+
+
+### Sphere — 32 px threshold leaves the selected set unchanged
+
+User-reported Windows CPU render-comparison run:
+
+- Parameters: Sphere; target projected diameter 32 px; maximum depth span 301; minimum normal cosine 0.975; default silhouette guard.
+- Source: 5,067 surfels; 511 hierarchy nodes; hierarchy build 5.879 ms.
+- The selector produced the **exact same per-view output counts, collapse counts, and represented source counts** as the 41 px run: 2,015 / 2,047 / 1,994 / 2,026 outputs, with 133 / 121 / 132 / 125 collapsed clusters.
+- All eight image-comparison records were numerically identical to the 41 px run:
+  - IoU: 0.641772–0.653898.
+  - Reference recall: 0.642639–0.653898.
+  - Candidate precision: 0.997904–1.000000.
+  - Contour p95: 20.616–43.829 px.
+  - Maximum alpha/coverage byte error: 255; maximum shared-pixel shading byte error: 2.
+- Aggregate selected-count reduction remained **60.12%**. Orbit membership churn and count deltas were also unchanged (49.37% maximum Jaccard churn; 232 maximum adjacent count delta).
+- Fixed/adaptive query totals were 10.944 / 10.966 ms, effectively equal and excluding hierarchy build and rendering.
+
+Interpretation: lowering the projected-diameter threshold from 41 to 32 px did not change which clusters were accepted. The gate was not limiting the accepted set at 32 px: all clusters that passed normal-cone and silhouette checks also passed the smaller size threshold. The 41/32 px quality failure therefore is not resolved by this modest threshold reduction.
+
+Next use a selector-only diagnostic at **24 px** to establish whether the projected-size gate can reduce the accepted set at all. Do not render-compare unless selected counts or collapse counts actually change:
+
+```powershell
+.\scripts\benchmark-phase12-visibility.ps1 -SkipTests -Fixture "Sphere" -TargetPixels 24 -MaximumDepthSpan 301 -MinimumNormalCosine 0.975
+```
+
+If 24 px still yields the same set, stop threshold tuning: the remaining quality defect is intrinsic to the four-quadrant proxy representation at the currently admitted clusters, and the next development step should change proxy coverage/representation rather than loosen the other rejection gates.
