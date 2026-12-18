@@ -227,7 +227,7 @@ The script checks the WGPU paths on the current target by default, then delibera
 
 ## Phase 11 renderer stabilization (in progress)
 
-The Phase 11 branch adds deterministic fixtures for hard edges, thin geometry, open concavity, closed cavities, enclosed interior channels, intersecting and independently sampled depth layers, a four-level scale sweep, small detail, multi-material lighting, a hierarchical procedural-object scene, coplanar depth ties, and single-layer transparency.
+The Phase 11 branch adds deterministic fixtures for hard edges, thin geometry, open concavity, closed cavities, enclosed interior channels, intersecting and independently sampled depth layers, a four-level scale sweep, a near-sampling-limit thin slab, small detail, multi-material lighting, a hierarchical procedural-object scene, coplanar depth ties, and single-layer transparency.
 
 The new `geometry::scene::ProceduralScene` supports parent/child transform nodes and independent per-object `ProceduralGeometry` caches. World caches are keyed by each object's field revision and full ancestor transform path, then flattened in stable depth-first insertion order. The depth rule is deterministic: the first input surfel wins exact opaque-depth ties. Transparency is intentionally limited: alpha 0 is invisible, alpha 1 is opaque, and the nearest fractional-alpha surfel blends over the nearest opaque surface using straight-alpha output. Multiple transparent layers are not composited. Opaque-only CPU frames skip the second raster pass and transparency-buffer clears; opaque-only GPU frames skip the added transparency dispatches.
 
@@ -237,4 +237,4 @@ Run the expanded qualification:
 .\scripts\qualify-phase11.ps1
 ```
 
-By default, the script repeats the Phase 8 CPU/native-WGPU image comparisons and checks PNG hash determinism, qualifies all 17 fixtures across eight camera/light views, tests/builds the application, exercises all four renderer modes, and checks both forced fallback mappings. It does not rerun the Phase 9 performance matrix. The user reports the original historical visual and interactive checks complete; the new scene, coplanar, transparency, scale-sweep, cavity, and channel captures still require review after this expanded run. See `PHASE_11_REVIEW.md` for scope, rules, and remaining limitations.
+By default, the script repeats the Phase 8 CPU/native-WGPU image comparisons and checks PNG hash determinism, qualifies all 18 fixtures across eight camera/light views, tests/builds the application, exercises all four renderer modes, and checks both forced fallback mappings. It does not rerun the Phase 9 performance matrix. The user reports the original historical visual and interactive checks complete; the new scene, coplanar, transparency, scale-sweep, near-limit thin-slab, cavity, and channel captures still require review after this expanded run. See `PHASE_11_REVIEW.md` for scope, rules, and remaining limitations.
