@@ -43,6 +43,11 @@ def main():
         if "_error" in record:
             errors.append(f"{path}: {record['_error']}")
             continue
+        sampling_path = path.with_name(path.name.replace("-gpu.json", "-sampling.json"))
+        sampling = read_json(sampling_path)
+        if "_error" in sampling:
+            errors.append(f"{sampling_path}: {sampling['_error']}")
+            sampling = {}
         views = record.get("view_results", [])
         contours = [
             (view.get("symmetric_contour_distance_pixels") or {}).get("p95")
@@ -52,6 +57,10 @@ def main():
             "path": path,
             "record": record,
             "views": views,
+            "sampling": sampling,
+            "coverage_p95": (sampling.get("coverage_distance") or {}).get("p95"),
+            "coverage_max": (sampling.get("coverage_distance") or {}).get("max"),
+            "within_target_fraction": sampling.get("coverage_within_target_error_fraction"),
             "min_iou": min((v.get("mask_iou", 0.0) for v in views), default=None),
             "min_recall": min((v.get("cpu_reference_recall", 0.0) for v in views), default=None),
             "min_precision": minimum(v.get("gpu_precision") for v in views),
@@ -85,14 +94,15 @@ def main():
         "",
         "## Automated fixture results",
         "",
-        "| Fixture | Surfels | Views | Min IoU | Min CPU recall | Min GPU precision | Max byte error | Max contour p95 (px) | Max shading error |",
-        "|---|---:|---:|---:|---:|---:|---:|---:|---:|",
+        "| Fixture | Surfels | Views | Coverage p95 | Within target | Min IoU | Min CPU recall | Min GPU precision | Max byte error | Max contour p95 (px) | Max shading error |",
+        "|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|",
     ]
     for item in records:
         r = item["record"]
         lines.append(
             f"| {r.get('shape', item['path'].stem)} | {r.get('surfel_count', 'n/a')} | "
-            f"{len(item['views'])} | {fmt(item['min_iou'])} | {fmt(item['min_recall'])} | "
+            f"{len(item['views'])} | {fmt(item['coverage_p95'])} | {fmt(item['within_target_fraction'])} | "
+            f"{fmt(item['min_iou'])} | {fmt(item['min_recall'])} | "
             f"{fmt(item['min_precision'])} | {item['max_byte_error'] if item['max_byte_error'] is not None else 'n/a'} | "
             f"{fmt(item['max_contour_p95'], 2)} | {fmt(item['max_shading_error'])} |"
         )
