@@ -96,6 +96,7 @@ $fixtures = @(
     [pscustomobject]@{ Name = "thin-rod"; Category = "thin_geometry" },
     [pscustomobject]@{ Name = "concave-notch"; Category = "concave_geometry" },
     [pscustomobject]@{ Name = "overlap-lobes"; Category = "overlapping_surfaces" },
+    [pscustomobject]@{ Name = "independent-overlap-layers"; Category = "overlapping_surfaces" },
     [pscustomobject]@{ Name = "depth-scale"; Category = "depth_and_scale" },
     [pscustomobject]@{ Name = "small-detail"; Category = "depth_and_scale" },
     [pscustomobject]@{ Name = "lighting-material"; Category = "lighting" }
