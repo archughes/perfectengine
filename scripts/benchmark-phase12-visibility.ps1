@@ -8,7 +8,8 @@ param(
     [switch]$TemporalComparison,
     [double]$TargetError = 0.15,
     [double]$ProjectionScale = 0.0,
-    [double]$TargetPixels = 2.0
+    [double]$TargetPixels = 2.0,
+    [double]$MaximumDepthSpan = 0.005
 )
 
 $ErrorActionPreference = "Stop"
@@ -26,6 +27,9 @@ $Fixtures = @($Fixtures | Where-Object { -not [string]::IsNullOrWhiteSpace($_) }
 if ($ProjectionScale -lt 0) {
     throw "ProjectionScale must be positive; omit it or use 0 for the mode-specific default."
 }
+if ($MaximumDepthSpan -le 0) {
+    throw "MaximumDepthSpan must be finite and positive."
+}
 
 Write-Host "== Phase 12: Rust test suite =="
 cargo test --all-targets
@@ -36,7 +40,8 @@ if ($LASTEXITCODE -ne 0) {
 Write-Host "== Phase 12: adaptive visibility and orbit benchmark =="
 $benchmarkArgs = @(
     "--target-error", "$TargetError",
-    "--target-pixels", "$TargetPixels"
+    "--target-pixels", "$TargetPixels",
+    "--maximum-depth-span", "$MaximumDepthSpan"
 )
 
 if ($ProjectionScale -gt 0) {
