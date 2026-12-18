@@ -161,7 +161,28 @@ fn build_field(shape: &str) -> FieldProgram {
                 capsule,
             ))
         }
-        _ => panic!("shape must be sphere, rounded-box, capsule, or composite"),
+        "hard-edge-box" => FieldProgram::rounded_box(
+            Vec3::ZERO,
+            Vec3::new(0.78, 0.62, 0.48),
+            0.0,
+            5,
+        ),
+        "thin-cross" => {
+            let horizontal = FieldProgram::rounded_box(
+                Vec3::ZERO,
+                Vec3::new(0.82, 0.065, 0.42),
+                0.008,
+                6,
+            ).expect("thin horizontal wall construction failed");
+            let vertical = FieldProgram::rounded_box(
+                Vec3::ZERO,
+                Vec3::new(0.065, 0.82, 0.42),
+                0.008,
+                7,
+            ).expect("thin vertical wall construction failed");
+            Ok(FieldProgram::union(horizontal, vertical))
+        }
+        _ => panic!("shape must be sphere, rounded-box, capsule, composite, hard-edge-box, or thin-cross"),
     }
     .expect("benchmark field construction failed")
 }
@@ -3116,6 +3137,24 @@ mod tests {
         }
     }
 
+
+    #[test]
+    fn phase11_hard_edge_and_thin_fixtures_are_deterministic() {
+        let sampler = AdaptiveSurfelSampler::new(SamplerConfig::for_error(0.15)).unwrap();
+        for shape in ["hard-edge-box", "thin-cross"] {
+            let field = build_field(shape);
+            assert!(field.sample(Vec3::ZERO).unwrap().value < 0.0, "{shape} origin must be inside");
+            let first = sampler.sample(&field, bounds(1.5)).unwrap();
+            let second = sampler.sample(&field, bounds(1.5)).unwrap();
+            assert!(!first.surfels.is_empty(), "{shape} produced no surfels");
+            assert_eq!(first.surfels.len(), second.surfels.len(), "{shape} count changed");
+            for (a, b) in first.surfels.iter().zip(second.surfels.iter()) {
+                assert_eq!(a.position, b.position, "{shape} position changed");
+                assert_eq!(a.normal, b.normal, "{shape} normal changed");
+                assert_eq!(a.radius, b.radius, "{shape} radius changed");
+            }
+        }
+    }
 
     #[test]
     fn analytic_fixture_gradients_match_known_cardinal_directions() {
