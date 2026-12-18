@@ -211,7 +211,6 @@ impl PreparedSurfel {
             || ![roughness, metallic, specular].iter().all(|value| {
                 value.is_finite() && (0.0..=1.0).contains(value)
             })
-            || color.iter().any(|value| !(0.0..=1.0).contains(value))
         {
             return None;
         }
