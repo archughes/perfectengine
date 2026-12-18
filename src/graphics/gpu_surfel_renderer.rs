@@ -653,10 +653,12 @@ impl GpuSurfelFrameRenderer {
                 label: Some("Rasterize Native Transparent Depth"),
                 timestamp_writes: compute_pass_timestamp_writes(profiler, Some(10), Some(11)),
             });
-            pass.set_pipeline(&self.pipelines.transparent_depth);
-            for batch in &self.batches {
-                pass.set_bind_group(0, &batch.transparent_depth_bind_group, &[]);
-                pass.dispatch_workgroups(workgroups_for(batch.surfel_count), 1, 1);
+            if self.has_translucent_surfels {
+                pass.set_pipeline(&self.pipelines.transparent_depth);
+                for batch in &self.batches {
+                    pass.set_bind_group(0, &batch.transparent_depth_bind_group, &[]);
+                    pass.dispatch_workgroups(workgroups_for(batch.surfel_count), 1, 1);
+                }
             }
         } else {
             let batch_count = self.batches.len();
@@ -667,9 +669,11 @@ impl GpuSurfelFrameRenderer {
                     label: Some("Rasterize Native Transparent Depth"),
                     timestamp_writes: compute_pass_timestamp_writes(profiler, beginning, end),
                 });
-                pass.set_pipeline(&self.pipelines.transparent_depth);
-                pass.set_bind_group(0, &batch.transparent_depth_bind_group, &[]);
-                pass.dispatch_workgroups(workgroups_for(batch.surfel_count), 1, 1);
+                if self.has_translucent_surfels {
+                    pass.set_pipeline(&self.pipelines.transparent_depth);
+                    pass.set_bind_group(0, &batch.transparent_depth_bind_group, &[]);
+                    pass.dispatch_workgroups(workgroups_for(batch.surfel_count), 1, 1);
+                }
             }
         }
 
@@ -678,10 +682,12 @@ impl GpuSurfelFrameRenderer {
                 label: Some("Resolve Native Transparent Ownership"),
                 timestamp_writes: compute_pass_timestamp_writes(profiler, Some(12), Some(13)),
             });
-            pass.set_pipeline(&self.pipelines.transparent_owner);
-            for batch in &self.batches {
-                pass.set_bind_group(0, &batch.transparent_owner_bind_group, &[]);
-                pass.dispatch_workgroups(workgroups_for(batch.surfel_count), 1, 1);
+            if self.has_translucent_surfels {
+                pass.set_pipeline(&self.pipelines.transparent_owner);
+                for batch in &self.batches {
+                    pass.set_bind_group(0, &batch.transparent_owner_bind_group, &[]);
+                    pass.dispatch_workgroups(workgroups_for(batch.surfel_count), 1, 1);
+                }
             }
         } else {
             let batch_count = self.batches.len();
@@ -692,9 +698,11 @@ impl GpuSurfelFrameRenderer {
                     label: Some("Resolve Native Transparent Ownership"),
                     timestamp_writes: compute_pass_timestamp_writes(profiler, beginning, end),
                 });
-                pass.set_pipeline(&self.pipelines.transparent_owner);
-                pass.set_bind_group(0, &batch.transparent_owner_bind_group, &[]);
-                pass.dispatch_workgroups(workgroups_for(batch.surfel_count), 1, 1);
+                if self.has_translucent_surfels {
+                    pass.set_pipeline(&self.pipelines.transparent_owner);
+                    pass.set_bind_group(0, &batch.transparent_owner_bind_group, &[]);
+                    pass.dispatch_workgroups(workgroups_for(batch.surfel_count), 1, 1);
+                }
             }
         }
 
@@ -703,10 +711,12 @@ impl GpuSurfelFrameRenderer {
                 label: Some("Blend Native Transparent Pixels"),
                 timestamp_writes: compute_pass_timestamp_writes(profiler, Some(14), Some(15)),
             });
-            pass.set_pipeline(&self.pipelines.transparent_resolve);
-            for batch in &self.batches {
-                pass.set_bind_group(0, &batch.transparent_resolve_bind_group, &[]);
-                pass.dispatch_workgroups(workgroups_for(batch.surfel_count), 1, 1);
+            if self.has_translucent_surfels {
+                pass.set_pipeline(&self.pipelines.transparent_resolve);
+                for batch in &self.batches {
+                    pass.set_bind_group(0, &batch.transparent_resolve_bind_group, &[]);
+                    pass.dispatch_workgroups(workgroups_for(batch.surfel_count), 1, 1);
+                }
             }
         } else {
             let batch_count = self.batches.len();
@@ -717,9 +727,11 @@ impl GpuSurfelFrameRenderer {
                     label: Some("Blend Native Transparent Pixels"),
                     timestamp_writes: compute_pass_timestamp_writes(profiler, beginning, end),
                 });
-                pass.set_pipeline(&self.pipelines.transparent_resolve);
-                pass.set_bind_group(0, &batch.transparent_resolve_bind_group, &[]);
-                pass.dispatch_workgroups(workgroups_for(batch.surfel_count), 1, 1);
+                if self.has_translucent_surfels {
+                    pass.set_pipeline(&self.pipelines.transparent_resolve);
+                    pass.set_bind_group(0, &batch.transparent_resolve_bind_group, &[]);
+                    pass.dispatch_workgroups(workgroups_for(batch.surfel_count), 1, 1);
+                }
             }
         }
 
