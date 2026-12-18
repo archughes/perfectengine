@@ -686,7 +686,7 @@ fn shade_surfel(
 #[cfg(test)]
 mod tests {
     use super::{
-        PreparedSurfel, RenderSurfel, Rotation3, SurfelVec3,
+        PreparedSurfel, RenderSurfel, Rotation3, SurfelFrameRenderer, SurfelVec3,
         render_prepared_surfel_frame_into, render_surfel_frame, shade_surfel,
     };
     use crate::graphics::operations::Operations;
@@ -1025,6 +1025,44 @@ mod tests {
         };
         let frame = render_surfel_frame(&[invisible], &view_state(), &light(), 16, 16);
         assert!(frame.iter().all(|byte| *byte == 0));
+    }
+
+    #[test]
+    fn transparent_to_opaque_to_transparent_frames_do_not_reuse_stale_owners() {
+        let first_transparent = RenderSurfel {
+            position: SurfelVec3::new(0.0, 0.0, 0.4),
+            normal: SurfelVec3::new(0.0, 0.0, 1.0),
+            radius: 0.5,
+            color: [1.0, 0.0, 0.0, 0.5],
+        };
+        let opaque_blue = RenderSurfel {
+            color: [0.0, 0.0, 1.0, 1.0],
+            ..first_transparent
+        };
+        let moved_transparent = RenderSurfel {
+            position: SurfelVec3::new(1.0, 0.0, 0.1),
+            ..first_transparent
+        };
+
+        let mut renderer = SurfelFrameRenderer::new(
+            &[first_transparent],
+            16,
+            16,
+            true,
+        );
+        let first = renderer.render(&view_state(), &light()).to_vec();
+        let old_center = (8 * 16 + 8) * 4;
+        assert_eq!(&first[old_center..old_center + 4], &[127, 0, 0, 255]);
+
+        renderer.surfels = vec![PreparedSurfel::from_render_surfel(opaque_blue).unwrap()];
+        let opaque_frame = renderer.render(&view_state(), &light()).to_vec();
+        assert_eq!(&opaque_frame[old_center..old_center + 4], &[255, 255, 0, 0]);
+
+        renderer.surfels = vec![PreparedSurfel::from_render_surfel(moved_transparent).unwrap()];
+        let final_frame = renderer.render(&view_state(), &light()).to_vec();
+        let new_center = (8 * 16 + 9) * 4;
+        assert_eq!(&final_frame[old_center..old_center + 4], &[0, 0, 0, 0]);
+        assert_eq!(&final_frame[new_center..new_center + 4], &[127, 0, 0, 255]);
     }
 
     #[test]
