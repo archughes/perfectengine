@@ -118,7 +118,7 @@ impl Renderer<'_> for AdaptiveSurfelRenderer<'_> {
             );
             let config = self.selector.selection_config;
             println!(
-                "ADAPTIVE CPU GATES: diameter <= {:.2}px; normal-cone cosine >= {:.3}; depth span <= {:.3}; silhouette guard cosine = {:.3}.",
+                "ADAPTIVE CPU GATES: proxy coverage error <= {:.2}px; normal-cone cosine >= {:.3}; depth span <= {:.3}; silhouette guard cosine = {:.3}.",
                 config.target_projected_diameter_pixels,
                 config.minimum_normal_cosine,
                 config.maximum_depth_span_world_units,
@@ -464,7 +464,7 @@ fn print_rejection_diagnostics(stats: &VisibilityStats) {
         }
 
         println!(
-            "  depth {}: visited={}; accepted={}; culled={}; rejected[depth-span={}, too-few-sources={}, material={}, normal-cone={}, projected-diameter={}, silhouette={}, invalid-normal={}]; max[projected-diameter={:.2}px, depth-span={:.4}, normal-cone-cos={:.4}..{:.4}].",
+            "  depth {}: visited={}; accepted={}; culled={}; rejected[depth-span={}, too-few-sources={}, material={}, normal-cone={}, proxy-coverage-error={}, silhouette={}, invalid-normal={}]; max[proxy-coverage-error={:.2}px, depth-span={:.4}, normal-cone-cos={:.4}..{:.4}].",
             depth.depth,
             depth.visited,
             depth.accepted,
@@ -473,10 +473,10 @@ fn print_rejection_diagnostics(stats: &VisibilityStats) {
             depth.too_few_sources,
             depth.material_mismatch,
             depth.normal_cone,
-            depth.projected_diameter,
+            depth.proxy_coverage_error,
             depth.silhouette,
             depth.invalid_representative_normal,
-            depth.maximum_projected_diameter_pixels,
+            depth.maximum_proxy_coverage_error_pixels,
             depth.maximum_depth_span_world_units,
             depth.minimum_normal_cone_cosine,
             depth.maximum_normal_cone_cosine,
