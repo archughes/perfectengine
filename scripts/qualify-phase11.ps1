@@ -102,7 +102,8 @@ $fixtures = @(
     [pscustomobject]@{ Name = "small-detail"; Category = "depth_and_scale" },
     [pscustomobject]@{ Name = "lighting-material"; Category = "lighting" },
     [pscustomobject]@{ Name = "procedural-object-scene"; Category = "production_scene" },
-    [pscustomobject]@{ Name = "coplanar-depth-tie"; Category = "depth_ties" }
+    [pscustomobject]@{ Name = "coplanar-depth-tie"; Category = "depth_ties" },
+    [pscustomobject]@{ Name = "translucent-single-layer"; Category = "transparency" }
 )
 
 $visualPasses = @("pass-1")
