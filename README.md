@@ -223,3 +223,14 @@ Run the Phase 10 target build, tests, and four-mode render/resize/shutdown smoke
 The script checks the WGPU paths on the current target by default, then deliberately forces and verifies both GPU-to-CPU fallback mappings. Use `-AllowGpuFallback` only on hardware where native WGPU is unavailable; the forced-fallback cases still run independently.
 
 **Adoption decision: GO.** Native WGPU oriented surfels are the no-argument application default. Phase 9 passed its repeated numerical performance matrix, and the Phase 10 Windows GTX 650/Vulkan suite passed all-target tests, release build, all four renderer modes, resize/shutdown checks, and both forced GPU-to-CPU fallback paths. An 800x600 application comparison at 383,941 samples reported 30 ms / 33 FPS in legacy WGPU and 23 ms / 43 FPS in native WGPU surfels; the native lighting was also judged visually better. This single-run observation supplements the repeated Phase 9 results. Manual Phase 8/9 PNG review and full mouse camera/light/ordinary-resize checks remain post-merge follow-ups, not blockers to the approved target adoption. Use `renderer=legacy-gpu` or `gpu` to select the legacy WGPU path. See `RENDERER_DECISION.md` for details.
+
+
+## Phase 11 renderer stabilization (in progress)
+
+The Phase 11 branch adds hard-edge-box and thin-cross analytic fixtures to the existing geometry benchmark and introduces a repeatable qualification orchestrator:
+
+```powershell
+.\scripts\qualify-phase11.ps1
+```
+
+By default, the script repeats the Phase 8 CPU/native-WGPU image comparisons and checks PNG hash determinism, qualifies the additional fixtures, tests/builds the application, exercises all four renderer modes, and checks both forced fallback mappings. It does not rerun the Phase 9 performance matrix. Review `PHASE_11_REVIEW.md` for the required manual capture inspection and interactive camera/light/window lifecycle checks. The phase remains in progress until target-machine evidence and the expanded visual fixture matrix are complete.
