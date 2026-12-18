@@ -1,9 +1,9 @@
 /// Point light used by the legacy and oriented-surfel renderers.
 ///
-/// Position is in world-space units. Intensity is a finite, non-negative scalar;
-/// the current legacy renderer applies inverse-distance attenuation and clamps
-/// the resulting contribution. The BRDF phase will define its direct-light
-/// radiometric convention without changing this compatibility structure.
+/// Position is in world-space units. Intensity is a finite, non-negative scalar.
+/// The legacy renderer applies its historical inverse-distance/ambient equation;
+/// the opt-in GGX model retains intensity / distance, clamped to [0, 1], so the
+/// Light scale remains source-compatible while material shading is qualified.
 #[derive(Clone, Copy, Debug, PartialEq)]
 #[repr(C)]
 pub struct Light {
@@ -44,7 +44,7 @@ pub enum LightingModel {
 
 #[cfg(test)]
 mod tests {
-    use super::{Light, LightError};
+    use super::{Light, LightError, LightingModel};
     use std::mem::{align_of, offset_of, size_of};
 
     #[test]
@@ -58,6 +58,12 @@ mod tests {
         assert_eq!(light.validate(), Err(LightError::InvalidIntensity));
         light.intensity = f32::INFINITY;
         assert_eq!(light.validate(), Err(LightError::InvalidIntensity));
+    }
+
+    #[test]
+    fn legacy_lighting_remains_the_default_model() {
+        assert_eq!(LightingModel::default(), LightingModel::Legacy);
+        assert_eq!(LightingModel::Ggx as u32, 1);
     }
 
     #[test]
