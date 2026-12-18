@@ -988,7 +988,7 @@ fn shade_prepared_surfel(
     normal_lighting: bool,
     lighting_model: LightingModel,
 ) -> [u8; 4] {
-    if lighting_model == LightingModel::Ggx && normal_lighting {
+    if lighting_model == LightingModel::Ggx {
         let rgb = crate::graphics::brdf::evaluate_ggx_direct(
             position,
             normal,
