@@ -2,6 +2,7 @@ param(
     [ValidateSet("sphere", "rounded-box", "capsule")]
     [string]$Shape = "rounded-box",
     [string]$Fixture = "",
+    [string[]]$Fixtures = @(),
     [switch]$AllFixtures,
     [switch]$RenderComparison,
     [switch]$TemporalComparison,
@@ -12,9 +13,16 @@ param(
 
 $ErrorActionPreference = "Stop"
 
-if ($AllFixtures -and -not [string]::IsNullOrWhiteSpace($Fixture)) {
-    throw "Use either -AllFixtures or -Fixture, not both."
+if ($AllFixtures -and (
+    -not [string]::IsNullOrWhiteSpace($Fixture) -or $Fixtures.Count -gt 0
+)) {
+    throw "Use either -AllFixtures, -Fixture, or -Fixtures, not more than one."
 }
+if (-not [string]::IsNullOrWhiteSpace($Fixture) -and $Fixtures.Count -gt 0) {
+    throw "Use either -Fixture or -Fixtures, not both."
+}
+$Fixtures = @($Fixtures | Where-Object { -not [string]::IsNullOrWhiteSpace($_) })
+
 if ($ProjectionScale -lt 0) {
     throw "ProjectionScale must be positive; omit it or use 0 for the mode-specific default."
 }
@@ -37,6 +45,9 @@ if ($ProjectionScale -gt 0) {
 
 if ($AllFixtures) {
     $benchmarkArgs += "--all-fixtures"
+}
+elseif ($Fixtures.Count -gt 0) {
+    $benchmarkArgs += @("--fixtures", ($Fixtures -join "|"))
 }
 elseif (-not [string]::IsNullOrWhiteSpace($Fixture)) {
     $benchmarkArgs += @("--fixture", $Fixture)
