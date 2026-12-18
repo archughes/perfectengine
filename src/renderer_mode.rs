@@ -3,6 +3,7 @@ pub enum RendererMode {
     LegacyGpu,
     LegacyCpu,
     OrientedSurfelCpu,
+    AdaptiveSurfelCpu,
     OrientedSurfelGpu,
 }
 
@@ -12,6 +13,7 @@ impl RendererMode {
             "legacy-gpu" => Ok(Self::LegacyGpu),
             "legacy-cpu" => Ok(Self::LegacyCpu),
             "surfel-cpu" => Ok(Self::OrientedSurfelCpu),
+            "surfel-adaptive-cpu" => Ok(Self::AdaptiveSurfelCpu),
             "surfel-gpu" => Ok(Self::OrientedSurfelGpu),
             _ => Err(format!(
                 "Unknown renderer '{value}'. Expected legacy-gpu, legacy-cpu, surfel-cpu, or surfel-gpu."
@@ -32,7 +34,7 @@ impl RendererMode {
     }
 
     pub fn uses_oriented_surfels(self) -> bool {
-        matches!(self, Self::OrientedSurfelCpu | Self::OrientedSurfelGpu)
+        matches!(self, Self::OrientedSurfelCpu | Self::AdaptiveSurfelCpu | Self::OrientedSurfelGpu)
     }
 
     pub fn label(self) -> &'static str {
@@ -40,6 +42,7 @@ impl RendererMode {
             Self::LegacyGpu => "Legacy WGPU Pixel/WESL",
             Self::LegacyCpu => "Legacy CPU Pixel",
             Self::OrientedSurfelCpu => "CPU oriented surfels",
+            Self::AdaptiveSurfelCpu => "Experimental adaptive CPU surfels",
             Self::OrientedSurfelGpu => "Native WGPU oriented surfels",
         }
     }
@@ -153,6 +156,7 @@ mod tests {
         assert_eq!(RendererMode::parse("legacy-gpu").unwrap(), RendererMode::LegacyGpu);
         assert_eq!(RendererMode::parse("legacy-cpu").unwrap(), RendererMode::LegacyCpu);
         assert_eq!(RendererMode::parse("surfel-cpu").unwrap(), RendererMode::OrientedSurfelCpu);
+        assert_eq!(RendererMode::parse("surfel-adaptive-cpu").unwrap(), RendererMode::AdaptiveSurfelCpu);
         assert_eq!(RendererMode::parse("surfel-gpu").unwrap(), RendererMode::OrientedSurfelGpu);
     }
 
@@ -199,6 +203,7 @@ mod tests {
         assert_eq!(RendererMode::OrientedSurfelGpu.cpu_fallback(), RendererMode::OrientedSurfelCpu);
         assert_eq!(RendererMode::LegacyCpu.cpu_fallback(), RendererMode::LegacyCpu);
         assert_eq!(RendererMode::OrientedSurfelCpu.cpu_fallback(), RendererMode::OrientedSurfelCpu);
+        assert_eq!(RendererMode::AdaptiveSurfelCpu.cpu_fallback(), RendererMode::AdaptiveSurfelCpu);
     }
 
     #[test]
