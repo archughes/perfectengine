@@ -15,7 +15,7 @@ use geometry::demo::{
 use graphics::cpu_renderer::CpuRenderer;
 use graphics::gpu_renderer::GpuRenderer;
 use graphics::surfel_renderer::{
-    resolve_material_surfels, MaterialRenderSurfel, RenderSurfel, SurfelRenderer, SurfelVec3,
+    MaterialRenderSurfel, RenderSurfel, SurfelRenderer, SurfelVec3,
 };
 use types::material::MaterialId;
 use graphics::adaptive_surfel_renderer::AdaptiveSurfelRenderer;
@@ -139,16 +139,13 @@ async fn create_renderer<'a>(
     }
 }
 
-fn field_scene_surfels(scene: &geometry::demo::SurfelDemoScene) -> Vec<RenderSurfel> {
-    resolve_material_surfels(
-        scene.samples.surfels.iter().map(|surfel| MaterialRenderSurfel {
-            position: SurfelVec3::new(surfel.position.x, surfel.position.y, surfel.position.z),
-            normal: SurfelVec3::new(surfel.normal.x, surfel.normal.y, surfel.normal.z),
-            radius: surfel.radius,
-            material_id: MaterialId(surfel.material_id),
-        }),
-        geometry::demo::demo_material_table(),
-    )
+fn field_scene_surfels(scene: &geometry::demo::SurfelDemoScene) -> Vec<MaterialRenderSurfel> {
+    scene.samples.surfels.iter().map(|surfel| MaterialRenderSurfel {
+        position: SurfelVec3::new(surfel.position.x, surfel.position.y, surfel.position.z),
+        normal: SurfelVec3::new(surfel.normal.x, surfel.normal.y, surfel.position.z),
+        radius: surfel.radius,
+        material_id: MaterialId(surfel.material_id),
+    }).collect()
 }
 
 /// Small deterministic scene used by the Phase 10 launch/render/resize smoke runner.
@@ -192,16 +189,13 @@ fn renderer_smoke_data() -> (Vec<Pixel>, Vec<RenderSurfel>) {
 }
 
 
-fn geometry_surfels_to_render(surfels: Vec<geometry::sampling::Surfel>) -> Vec<RenderSurfel> {
-    resolve_material_surfels(
-        surfels.into_iter().map(|surfel| MaterialRenderSurfel {
-            position: SurfelVec3::new(surfel.position.x, surfel.position.y, surfel.position.z),
-            normal: SurfelVec3::new(surfel.normal.x, surfel.normal.y, surfel.normal.z),
-            radius: surfel.radius,
-            material_id: MaterialId(surfel.material_id),
-        }),
-        geometry::demo::demo_material_table(),
-    )
+fn geometry_surfels_to_render(surfels: Vec<geometry::sampling::Surfel>) -> Vec<MaterialRenderSurfel> {
+    surfels.into_iter().map(|surfel| MaterialRenderSurfel {
+        position: SurfelVec3::new(surfel.position.x, surfel.position.y, surfel.position.z),
+        normal: SurfelVec3::new(surfel.normal.x, surfel.normal.y, surfel.normal.z),
+        radius: surfel.radius,
+        material_id: MaterialId(surfel.material_id),
+    }).collect()
 }
 
 fn renderer_authored_fixture(scene_name: &str) -> Option<Vec<RenderSurfel>> {
@@ -302,7 +296,10 @@ async fn load_interactive_scene<'a>(
                     scene.bounds,
                 );
             } else {
-                renderer.load_surfels(field_scene_surfels(&scene));
+                renderer.load_material_surfels(
+                    field_scene_surfels(&scene),
+                    geometry::demo::demo_material_table().clone(),
+                );
             }
             count
         }
@@ -317,7 +314,10 @@ async fn load_interactive_scene<'a>(
                 .unwrap_or_else(|error| panic!("Failed to build {scene_name}: {error}"));
             let surfels = geometry_surfels_to_render(samples);
             let count = surfels.len();
-            renderer.load_surfels(surfels);
+            renderer.load_material_surfels(
+                surfels,
+                geometry::demo::demo_material_table().clone(),
+            );
             count
         }
     }
