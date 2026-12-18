@@ -1,9 +1,4 @@
-pub mod geometry;
-pub mod types;
-pub mod graphics;
-mod events;
-mod helpers;
-mod renderer_mode;
+use perfectengine::{events, geometry, graphics, helpers, renderer_mode, types};
 
 use std::{
     env,
