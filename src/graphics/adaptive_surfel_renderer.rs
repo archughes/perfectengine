@@ -4,7 +4,7 @@ use sdl2::{render::TextureCreator, video::WindowContext};
 
 use crate::{
     geometry::{
-        demo::{demo_material_table, material_color},
+        demo::demo_material_table,
         implicit::Vec3,
         sampling::{Aabb, AdaptiveSurfelSampler, SamplerConfig, Surfel},
         scene::ProceduralScene,
@@ -510,12 +510,12 @@ fn render_surfel_is_valid(surfel: RenderSurfel) -> bool {
 #[cfg(test)]
 mod tests {
     use super::{
-        material_color,
         select_procedural_scene,
         AdaptiveSurfelSelector,
         ProceduralSceneRuntime,
     };
     use crate::{
+        geometry::demo::material_color,
         graphics::surfel_renderer::{RenderSurfel, SurfelVec3},
         types::view_state::ViewState,
     };
