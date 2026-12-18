@@ -133,7 +133,7 @@ fn build_fixture(name: &str, target_error: f32) -> Vec<Surfel> {
     build_interactive_fixture_for_qualification(name, target_error).unwrap_or_else(|error| {
         panic!(
             "Could not build Phase 12 fixture '{name}': {error}. \
-             The translucent renderer-only fixture is excluded because its alpha values \
+             The transparency renderer-only fixture is excluded because its alpha values \
              are not represented by the current Surfel data type."
         )
     })
@@ -171,6 +171,15 @@ struct ImageDifference {
 #[derive(Clone, Copy, Debug)]
 struct ContourDifference {
     p95_pixels: f64,
+}
+
+#[derive(Clone, Copy, Debug)]
+struct TemporalDifference {
+    mean_fixed_motion_delta: f64,
+    mean_adaptive_motion_delta: f64,
+    mean_delta_divergence: f64,
+    p95_delta_divergence: u16,
+    max_delta_divergence: u16,
 }
 
 fn compare_images(reference: &[u8], candidate: &[u8]) -> Option<ImageDifference> {
@@ -362,6 +371,85 @@ fn render_view_state(angles: (f32, f32, f32), projection_scale: f32) -> ViewStat
     }
 }
 
+fn render_cpu_frame(
+    surfels: &[Surfel],
+    angles: (f32, f32, f32),
+    light_position: (f32, f32, f32),
+    projection_scale: f32,
+) -> Vec<u8> {
+    const WIDTH: u32 = 800;
+    const HEIGHT: u32 = 600;
+    let render_surfels = render_surfels(surfels);
+    let view = render_view_state(angles, projection_scale);
+    let light = Light {
+        x: light_position.0,
+        y: light_position.1,
+        z: light_position.2,
+        intensity: 3.5,
+    };
+    let mut renderer = SurfelFrameRenderer::new(&render_surfels, WIDTH, HEIGHT, true);
+    renderer.render(&view, &light).to_vec()
+}
+
+fn compare_temporal_deltas(
+    previous_fixed: &[u8],
+    current_fixed: &[u8],
+    previous_adaptive: &[u8],
+    current_adaptive: &[u8],
+) -> Option<TemporalDifference> {
+    let length = previous_fixed.len();
+    if length == 0
+        || current_fixed.len() != length
+        || previous_adaptive.len() != length
+        || current_adaptive.len() != length
+    {
+        return None;
+    }
+
+    // Signed frame-to-frame channel changes preserve motion direction. The
+    // divergence measures how differently adaptive rendering changes pixels
+    // from the fixed-density reference between the same two camera poses.
+    let mut fixed_motion_sum = 0u64;
+    let mut adaptive_motion_sum = 0u64;
+    let mut divergence_sum = 0u64;
+    let mut divergence_histogram = [0usize; 511];
+    let mut maximum_divergence = 0u16;
+
+    for index in 0..length {
+        let fixed_delta = current_fixed[index] as i16 - previous_fixed[index] as i16;
+        let adaptive_delta =
+            current_adaptive[index] as i16 - previous_adaptive[index] as i16;
+        let fixed_motion = fixed_delta.unsigned_abs() as u64;
+        let adaptive_motion = adaptive_delta.unsigned_abs() as u64;
+        let divergence = (fixed_delta - adaptive_delta).unsigned_abs();
+
+        fixed_motion_sum += fixed_motion;
+        adaptive_motion_sum += adaptive_motion;
+        divergence_sum += divergence as u64;
+        divergence_histogram[divergence as usize] += 1;
+        maximum_divergence = maximum_divergence.max(divergence as u16);
+    }
+
+    let rank = length.saturating_mul(95).div_ceil(100).max(1);
+    let mut accumulated = 0usize;
+    let mut p95_divergence = 0u16;
+    for (value, count) in divergence_histogram.iter().copied().enumerate() {
+        accumulated += count;
+        if accumulated >= rank {
+            p95_divergence = value as u16;
+            break;
+        }
+    }
+
+    Some(TemporalDifference {
+        mean_fixed_motion_delta: fixed_motion_sum as f64 / length as f64,
+        mean_adaptive_motion_delta: adaptive_motion_sum as f64 / length as f64,
+        mean_delta_divergence: divergence_sum as f64 / length as f64,
+        p95_delta_divergence: p95_divergence,
+        max_delta_divergence: maximum_divergence,
+    })
+}
+
 fn compare_cpu_renderings(
     fixed: &[Surfel],
     adaptive: &[Surfel],
@@ -371,32 +459,8 @@ fn compare_cpu_renderings(
 ) -> Option<(ImageDifference, Option<ContourDifference>)> {
     const WIDTH: u32 = 800;
     const HEIGHT: u32 = 600;
-    let view = render_view_state(angles, projection_scale);
-    let light = Light {
-        x: light_position.0,
-        y: light_position.1,
-        z: light_position.2,
-        intensity: 3.5,
-    };
-
-    let fixed_render_surfels = render_surfels(fixed);
-    let adaptive_render_surfels = render_surfels(adaptive);
-    let mut fixed_renderer = SurfelFrameRenderer::new(
-        &fixed_render_surfels,
-        WIDTH,
-        HEIGHT,
-        true,
-    );
-    let fixed_frame = fixed_renderer.render(&view, &light).to_vec();
-
-    let mut adaptive_renderer = SurfelFrameRenderer::new(
-        &adaptive_render_surfels,
-        WIDTH,
-        HEIGHT,
-        true,
-    );
-    let adaptive_frame = adaptive_renderer.render(&view, &light).to_vec();
-
+    let fixed_frame = render_cpu_frame(fixed, angles, light_position, projection_scale);
+    let adaptive_frame = render_cpu_frame(adaptive, angles, light_position, projection_scale);
     let image = compare_images(&fixed_frame, &adaptive_frame)?;
     let contour = contour_p95(&fixed_frame, &adaptive_frame, WIDTH, HEIGHT);
     Some((image, contour))
@@ -408,6 +472,7 @@ fn benchmark_fixture(
     projection_scale: f32,
     target_pixels: f32,
     render_comparison: bool,
+    temporal_comparison: bool,
 ) {
     assert!(!surfels.is_empty(), "{name} produced no source surfels");
 
@@ -551,9 +616,15 @@ fn benchmark_fixture(
     // This orbit is a deterministic transition diagnostic, not an image-space
     // popping metric. It exposes selector membership churn before adding hysteresis.
     println!("orbit_step,selected_count,jaccard_churn_pct,count_delta");
+    if temporal_comparison {
+        println!("temporal_step,mean_fixed_motion_delta,mean_adaptive_motion_delta,mean_delta_divergence,p95_delta_divergence,max_delta_divergence");
+    }
     let mut previous: Option<HashSet<(u32, u32, u32, u32, u32, u32, u32, u32)>> = None;
+    let mut previous_temporal_frames: Option<(Vec<u8>, Vec<u8>)> = None;
     let mut maximum_count_delta = 0usize;
     let mut maximum_churn = 0.0_f64;
+    let mut maximum_temporal_p95 = 0u16;
+    let mut maximum_temporal_mean = 0.0_f64;
 
     for step in 0..32 {
         let angle = step as f32 * (std::f32::consts::TAU / 32.0);
@@ -570,6 +641,56 @@ fn benchmark_fixture(
         let selected = tree.select(view, adaptive_config)
             .unwrap_or_else(|error| panic!("{name}: orbit selection failed: {error:?}"));
         let current = surfel_set(&selected.surfels);
+
+        if temporal_comparison {
+            let fixed = tree.select(view, fixed_config)
+                .unwrap_or_else(|error| panic!("{name}: temporal fixed selection failed: {error:?}"));
+            let angles = (0.0, angle, 0.0);
+            let light_position = (250.0, 180.0, 320.0);
+            let fixed_frame = render_cpu_frame(
+                &fixed.surfels,
+                angles,
+                light_position,
+                projection_scale,
+            );
+            let adaptive_frame = render_cpu_frame(
+                &selected.surfels,
+                angles,
+                light_position,
+                projection_scale,
+            );
+
+            if let Some((previous_fixed, previous_adaptive)) =
+                previous_temporal_frames.as_ref()
+            {
+                if let Some(temporal) = compare_temporal_deltas(
+                    previous_fixed,
+                    &fixed_frame,
+                    previous_adaptive,
+                    &adaptive_frame,
+                ) {
+                    println!(
+                        "temporal,{step},{:.6},{:.6},{:.6},{},{}",
+                        temporal.mean_fixed_motion_delta,
+                        temporal.mean_adaptive_motion_delta,
+                        temporal.mean_delta_divergence,
+                        temporal.p95_delta_divergence,
+                        temporal.max_delta_divergence,
+                    );
+                    maximum_temporal_p95 = maximum_temporal_p95.max(
+                        temporal.p95_delta_divergence,
+                    );
+                    maximum_temporal_mean = maximum_temporal_mean.max(
+                        temporal.mean_delta_divergence,
+                    );
+                } else {
+                    println!("temporal,{step},unavailable");
+                }
+            } else {
+                println!("temporal,{step},unavailable");
+            }
+            previous_temporal_frames = Some((fixed_frame, adaptive_frame));
+        }
 
         let (churn, count_delta) = if let Some(previous) = previous.as_ref() {
             let intersection = previous.intersection(&current).count();
@@ -594,6 +715,11 @@ fn benchmark_fixture(
     println!(
         "orbit_max_adjacent_count_delta={maximum_count_delta} orbit_max_jaccard_churn_pct={maximum_churn:.2}"
     );
+    if temporal_comparison {
+        println!(
+            "temporal_max_adjacent_mean_delta_divergence={maximum_temporal_mean:.6} temporal_max_adjacent_p95_delta_divergence={maximum_temporal_p95}"
+        );
+    }
 }
 
 fn main() {
@@ -608,10 +734,15 @@ fn main() {
     let projection_scale = positive_f32(&args, "--projection-scale", default_projection_scale);
     let target_pixels = positive_f32(&args, "--target-pixels", 2.0);
 
+    let temporal_comparison = has_flag(&args, "--temporal-comparison");
+
     if has_flag(&args, "--all-fixtures") {
         println!("Phase 12 full fixture selector sweep");
         println!("Included: geometry-backed Phase 11 fixtures and Phase 7/9/8 stress profiles.");
-        println!("Excluded: Teapot/Cube assets (asset-loading path) and Translucent Single Layer (alpha is not in Surfel).");
+        println!("Excluded: Teapot/Cube assets (asset-loading path) and Transparency: Single Layer (alpha is not in Surfel).");
+        if temporal_comparison {
+            println!("Temporal image-space comparison enabled; the full fixture matrix will be substantially slower.");
+        }
         for name in FIXTURE_SWEEP {
             let sampling_started = Instant::now();
             let surfels = build_fixture(name, target_error);
@@ -623,6 +754,7 @@ fn main() {
                 projection_scale,
                 target_pixels,
                 has_flag(&args, "--render-comparison"),
+                temporal_comparison,
             );
         }
     } else {
@@ -667,22 +799,26 @@ fn main() {
             projection_scale,
             target_pixels,
             has_flag(&args, "--render-comparison"),
+            temporal_comparison,
         );
     }
 
     println!();
-    if has_flag(&args, "--render-comparison") {
+    if has_flag(&args, "--render-comparison") || temporal_comparison {
         println!("NOTE: CPU image comparisons use the production off-screen oriented-surfel rasterizer against the visible fixed-density selection.");
         println!("NOTE: this still excludes native WGPU selection/upload/render costs and end-to-end presentation timing.");
     } else {
         println!("NOTE: selector-only CPU measurements; no rasterization or image-error comparison is included.");
     }
     println!("NOTE: orbit churn is a selector-membership diagnostic, not a perceptual popping score; do not add hysteresis solely from this metric.");
+    if temporal_comparison {
+        println!("NOTE: temporal delta divergence compares signed per-channel frame-to-frame changes in fixed-density and adaptive CPU renders; it is diagnostic and has no approved pass threshold.");
+    }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{compare_images, contour_p95};
+    use super::{compare_images, compare_temporal_deltas, contour_p95};
 
     #[test]
     fn identical_cpu_frames_have_perfect_image_metrics() {
@@ -706,6 +842,40 @@ mod tests {
         assert_eq!(metrics.max_byte_error, 0);
         let contour = contour_p95(&frame, &frame, 8, 8).unwrap();
         assert_eq!(contour.p95_pixels, 0.0);
+    }
+
+    #[test]
+    fn identical_temporal_sequences_have_zero_delta_divergence() {
+        let previous = vec![0u8, 10, 30, 255, 20, 40, 60, 200];
+        let current = vec![5u8, 15, 35, 250, 25, 35, 70, 210];
+        let metrics = compare_temporal_deltas(
+            &previous,
+            &current,
+            &previous,
+            &current,
+        ).unwrap();
+
+        assert_eq!(metrics.mean_delta_divergence, 0.0);
+        assert_eq!(metrics.p95_delta_divergence, 0);
+        assert_eq!(metrics.max_delta_divergence, 0);
+    }
+
+    #[test]
+    fn temporal_delta_divergence_detects_different_adaptive_motion() {
+        let previous_fixed = vec![0u8, 20, 40, 255];
+        let current_fixed = vec![10u8, 30, 50, 245];
+        let previous_adaptive = vec![0u8, 20, 40, 255];
+        let current_adaptive = vec![5u8, 35, 45, 240];
+        let metrics = compare_temporal_deltas(
+            &previous_fixed,
+            &current_fixed,
+            &previous_adaptive,
+            &current_adaptive,
+        ).unwrap();
+
+        assert_eq!(metrics.mean_delta_divergence, 5.0);
+        assert_eq!(metrics.p95_delta_divergence, 10);
+        assert_eq!(metrics.max_delta_divergence, 10);
     }
 
     #[test]
