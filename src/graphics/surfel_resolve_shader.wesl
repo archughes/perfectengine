@@ -77,6 +77,7 @@ fn shade_ggx(
     base_color: vec3<f32>,
     surface: vec4<f32>
 ) -> vec3<f32> {
+    let base_color = clamp(base_color, vec3<f32>(0.0), vec3<f32>(1.0));
     let to_light = light_position - position;
     let distance = length(to_light);
     let to_view = view_position - position;
