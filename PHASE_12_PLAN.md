@@ -2,7 +2,7 @@
 
 **Branch:** phase/12-adaptive-surfel-density-visibility  
 **Parent:** Phase 11 renderer stabilization  
-**Status:** 12A/12B prototype and CPU qualification tools implemented. Thin Limit Slab passed conservative-retention checks with no reduction. Synthetic Cube at 16 px and 8 px failed image quality while 4 px retained all samples and produced no reduction. Threshold-only tuning is exhausted. The four-quadrant proxy prototype passed 79 Windows tests and improved Synthetic Cube front-view IoU to 0.842 at 8 px, but it still over-covered the reference by about 19% and produced no reduction in the other three views. The area-equivalent radius experiment was Windows-tested but regressed front-view IoU to 0.486 and expanded coverage to 2.06× the reference; summing disk areas over-counts overlap. The latest unverified revision caps each quadrant proxy at the largest source radius in that subgroup, while keeping the cluster-wide support sphere solely for culling and cluster acceptance. Windows build/test and image qualification of that revision are pending. Native WGPU and end-to-end costs remain pending.
+**Status:** 12A/12B prototype and CPU qualification tools implemented. Thin Limit Slab passed conservative-retention checks with no reduction. Synthetic Cube single-disk collapse at 16 px and 8 px failed image quality; 4 px retained all samples and produced no reduction. Four-quadrant proxies using maximum source radius now pass the focused 8 px Windows run (79 tests): front-view IoU 0.964, recall 0.966, precision 0.998, and contour p95 0 px. They reduce front-view selected count by 21.11%, but do not reduce the other three views; aggregate reduction is 5.28% and query time improves only about 1.2% before hierarchy construction. This is a promising image result, not yet a useful performance result or production qualification. Native WGPU and end-to-end costs remain pending.
 
 ## Goal
 
@@ -66,7 +66,18 @@ The current selector is experimental, not yet assigned a passing image-error bud
 - Record memory and hierarchy construction/update costs; a smaller draw list alone is insufficient.
 - Any cluster crossing material, normal, configured depth-span, or silhouette boundaries must refine rather than collapse.
 
-Both the 16-pixel and 8-pixel Synthetic Cube results show that a geometrically enclosing support disk is not automatically a raster-faithful representative. At 8 px the candidate still covers 1.81× as many front-view pixels, with IoU/precision 0.553 and only 6.05% aggregate sample reduction (3.5% query-time improvement, before hierarchy construction). The next experiment is 4 px; if it still fails, stop threshold tuning and test a footprint-aware representative or retain the source surfels. The current code uses the same support radius as both culling envelope and rendered representative radius, which must be reconsidered. Do not add hysteresis merely to hide membership churn. Until all gates pass, no default renderer switch and no removal of fixed-density behavior.
+The radius experiments show that a geometrically enclosing support disk is not automatically a raster-faithful representative. Single-disk 16 px and 8 px collapse over-expand raster coverage; 4 px retains all samples and produces no reduction. Four-quadrant proxies improve the 8 px Synthetic Cube front view substantially when each subgroup proxy uses the maximum source-surfel radius rather than a support-radius or area-sum approximation.
+
+Latest user-reported Windows qualification for maximum-source-radius quadrant proxies:
+- `cargo test --all-targets`: 79 passed, 0 failed; release benchmark compiled and ran.
+- Source: 100,000 surfels; 8,191 hierarchy nodes; hierarchy build 182.866 ms.
+- Front view: 78,890 outputs (21.11% reduction), 1,034 collapsed clusters representing 25,246 source surfels.
+- Both front-lighting images: IoU 0.963933, recall 0.966068, precision 0.997712, contour p95 0 px, 8,304 candidate pixels versus 8,576 reference pixels. Mean byte errors were 0.051830 and 0.051548; mean shading byte errors were 0.020599 and 0.008449. Max byte error remained 255.
+- Three-quarter, grazing, and rotated views all retained 100,000 samples and rendered exactly.
+- Aggregate reduction: 5.28%. Query totals: 176.358 ms fixed vs. 174.234 ms adaptive (about 1.2% improvement), before the 182.866 ms hierarchy build. Per-view timing was mixed.
+- Orbit membership churn reached 28.14%, with adjacent selected-count changes up to 21,121. No temporal image comparison was run.
+
+This reverses most of the area-equivalent-radius regression (front IoU 0.486 to 0.964; candidate coverage 17,663 down to 8,304 pixels), but recall remains 0.966 and the rare max-byte difference remains 255. Set explicit image acceptance tolerances before calling it a quality pass. The selector still reduces samples in only one of four camera orientations and shows no useful aggregate query-time gain; hierarchy build is additional. Do not promote this to production or add hysteresis solely from membership churn. Next, qualify representative geometry-backed fixtures, then run a focused temporal image comparison only after agreeing on the image-quality gate. Measure native WGPU upload/render and end-to-end costs before deciding whether adaptive selection is worthwhile. Until all gates pass, fixed-density remains the production path and fallback.
 
 ## Non-goals
 
