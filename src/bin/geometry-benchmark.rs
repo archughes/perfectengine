@@ -23,6 +23,7 @@ mod helpers;
 use geometry::{
     cache::{ProceduralGeometry, SurfelCacheState},
     implicit::{FieldProgram, Vec3},
+    scene::ProceduralScene,
     sampled_sdf::SampledSdf,
     sampling::{Aabb, AdaptiveSurfelSampler, SamplerConfig, SamplingResult, Surfel},
 };
@@ -242,6 +243,8 @@ fn build_field(shape: &str) -> FieldProgram {
             Ok(FieldProgram::union(FieldProgram::union(left, right), upper))
         }
         "independent-overlap-layers" => FieldProgram::sphere(Vec3::ZERO, 0.56, 1),
+        "procedural-object-scene" => FieldProgram::sphere(Vec3::ZERO, 0.56, 1),
+        "coplanar-depth-tie" => FieldProgram::sphere(Vec3::ZERO, 1.0, 1),
         _ => panic!("unknown analytic fixture: {shape}"),
     }
     .expect("benchmark field construction failed")
@@ -1443,6 +1446,78 @@ fn independent_overlap_layer_surfels() -> Vec<RenderSurfel> {
     surfels
 }
 
+/// Samples separate production geometry objects through their independent
+/// revisioned caches, then flattens them in scene insertion order for rendering.
+fn procedural_object_scene_surfels() -> Vec<RenderSurfel> {
+    let sphere = FieldProgram::sphere(Vec3::ZERO, 0.52, 1)
+        .expect("production scene sphere construction failed")
+        .transformed(Vec3::new(-0.42, 0.0, 0.0), Vec3::new(0.0, 0.12, 0.0), 1.0)
+        .expect("production scene sphere transform failed");
+    let rounded_box = FieldProgram::rounded_box(
+        Vec3::ZERO,
+        Vec3::new(0.48, 0.37, 0.34),
+        0.09,
+        2,
+    )
+    .expect("production scene box construction failed")
+    .transformed(Vec3::new(0.36, 0.02, 0.08), Vec3::new(0.12, 0.28, 0.06), 0.9)
+    .expect("production scene box transform failed");
+    let capsule = FieldProgram::capsule(
+        Vec3::new(-0.34, 0.0, 0.0),
+        Vec3::new(0.34, 0.0, 0.0),
+        0.21,
+        3,
+    )
+    .expect("production scene capsule construction failed")
+    .transformed(Vec3::new(0.05, -0.28, 0.32), Vec3::new(0.2, 0.0, 0.31), 0.92)
+    .expect("production scene capsule transform failed");
+
+    let mut scene = ProceduralScene::with_objects([
+        ProceduralGeometry::new(sphere),
+        ProceduralGeometry::new(rounded_box),
+        ProceduralGeometry::new(capsule),
+    ]);
+    let sampler = AdaptiveSurfelSampler::new(SamplerConfig::for_error(0.15))
+        .expect("production scene sampler configuration failed");
+    let scene_bounds = bounds(1.5);
+    scene.rebuild_surfels(&sampler, scene_bounds)
+        .expect("production scene object cache build failed");
+    let sampled = scene.cached_surfels(&sampler, scene_bounds)
+        .expect("production scene returned stale or incomplete object caches");
+
+    sampled.iter().map(|surfel| RenderSurfel {
+        position: SurfelVec3::new(
+            surfel.position.x,
+            surfel.position.y,
+            surfel.position.z,
+        ),
+        normal: SurfelVec3::new(
+            surfel.normal.x,
+            surfel.normal.y,
+            surfel.normal.z,
+        ),
+        radius: surfel.radius,
+        color: crate::geometry::demo::material_color(surfel.material_id),
+    }).collect()
+}
+
+/// Three identical footprints with distinct colors make the depth tie rule visible.
+fn coplanar_depth_tie_surfels() -> Vec<RenderSurfel> {
+    [
+        [1.0, 0.0, 0.0, 1.0],
+        [0.0, 0.0, 1.0, 1.0],
+        [0.0, 1.0, 0.0, 1.0],
+    ]
+    .iter()
+    .map(|color| RenderSurfel {
+        position: SurfelVec3::new(0.0, 0.0, 0.0),
+        normal: SurfelVec3::new(0.0, 0.0, 1.0),
+        radius: 0.52,
+        color: *color,
+    })
+    .collect()
+}
+
 fn cpu_bytes_to_rgba(bytes: &[u8]) -> Vec<u8> {
     assert_eq!(bytes.len() % 4, 0);
     let mut rgba = Vec::with_capacity(bytes.len());
@@ -2239,10 +2314,11 @@ fn run_gpu_surfel_comparison(
     output_directory: &str,
 ) -> String {
     assert!(width > 0 && height > 0 && measured > 0 && repeat_factor > 0);
-    let source_surfels = if shape == "independent-overlap-layers" {
-        independent_overlap_layer_surfels()
-    } else {
-        sampled_render_surfels(result)
+    let source_surfels = match shape {
+        "independent-overlap-layers" => independent_overlap_layer_surfels(),
+        "procedural-object-scene" => procedural_object_scene_surfels(),
+        "coplanar-depth-tie" => coplanar_depth_tie_surfels(),
+        _ => sampled_render_surfels(result),
     };
     let mut surfels = Vec::with_capacity(source_surfels.len().saturating_mul(repeat_factor));
     for _ in 0..repeat_factor {
@@ -3235,6 +3311,8 @@ mod tests {
             "depth-scale",
             "lighting-material",
             "independent-overlap-layers",
+            "procedural-object-scene",
+            "coplanar-depth-tie",
         ];
         for shape in shapes {
             let field = build_field(shape);
