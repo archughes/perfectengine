@@ -584,7 +584,7 @@ User-reported Windows CPU render-comparison run:
 - Selected outputs and aggregate reduction matched the selector-only run: 3,110 / 3,064 / 3,083 / 2,940 outputs; 12,197 adaptive outputs versus 20,268 visible source samples (**39.82% reduction**).
 - All eight image comparisons show a large improvement over the 32/41 px operating point:
   - Front: IoU/recall 0.921334/0.922246; precision 0.998928; contour p95 23.345 px.
-  - Three-quarter: IoU/recall/recall 0.925002; precision 1.000000; contour p95 41.773 px.
+  - Three-quarter: IoU/recall 0.925002; precision 1.000000; contour p95 41.773 px.
   - Grazing: IoU/recall 0.930815; precision 1.000000; contour p95 43.829 px.
   - Rotated: IoU/recall 0.916286; precision 1.000000; contour p95 40.361 px.
   - Reference coverage was 11,112–11,173 pixels; candidate coverage was 10,223–10,400 pixels.
