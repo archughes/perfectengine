@@ -1,6 +1,6 @@
 # Phase 12 — Adaptive Surfel Density and Visibility
 
-**Status:** 12A/12B CPU selector prototype and Phase 12C comparison tooling are implemented. The latest user-reported Windows run passed 79 tests and benchmarked the four-quadrant representative prototype at 8 px. It improved Synthetic Cube front-view image fidelity (IoU 0.842, contour p95 1 px) while reducing front-view samples 21.11%, but still over-covered the reference by about 19%; the other three views had no reduction. A follow-up code change now uses subgroup area-equivalent proxy radii rather than subgroup circumscribed support radii. That change is not yet Windows-verified. Native WGPU and end-to-end costs remain unqualified.  
+**Status:** 12A/12B CPU selector prototype and Phase 12C comparison tooling are implemented. The latest completed Windows run passed 79 tests. Four-quadrant proxies improved the first 8 px cube comparison, but the area-equivalent-radius experiment regressed badly: front-view IoU/precision 0.486 and candidate coverage 2.06× the reference. The latest unverified code revision caps each quadrant proxy radius at the maximum original source radius in that subgroup; the conservative support sphere remains separate for culling and cluster acceptance. This new cap requires Windows build/test and image qualification. Native WGPU and end-to-end costs remain unqualified.  
 **Branch:** phase/12-adaptive-surfel-density-visibility  
 **Parent commit:** fc9ea6b9c92cb28cd178ce64bab7f5257b15a266  
 **Current branch head at this update:** e41807b27b74839570eddd1ce4c1e7209e01956d
@@ -94,6 +94,24 @@ This is the user-reported Windows result for the four-quadrant prototype before 
 
 Interpretation: four spatially distributed representatives improve on a single cluster-wide disk, but the front-view candidate still covers about 19% more pixels than fixed density. Reduction is limited to one camera orientation and does not yet justify temporal qualification or production use.
 
+### Synthetic Cube — area-equivalent quadrant radius, 8-pixel threshold
+
+This user-reported Windows benchmark ran after the area-equivalent proxy-radius revision and passed the then-current 79 tests.
+
+- Source: 100,000 surfels; 8,191 hierarchy nodes; hierarchy build 245.461 ms.
+- Front view: 78,890 outputs (21.11% reduction), with 1,034 collapsed clusters representing 25,246 source surfels.
+- Front-view CPU image quality regressed: IoU 0.485535, recall 1.0, precision 0.485535, contour p95 2 px, max byte error 255, mean absolute byte error 1.511494.
+- Candidate coverage was 17,663 pixels versus 8,576 fixed-density pixels (about 2.06×).
+- Three-quarter, grazing, and rotated views retained all 100,000 surfels and produced exact CPU images; no reduction occurs in those views.
+- Across four views: 5.28% aggregate count reduction. Fixed/adaptive selector query totals were 243.938/177.198 ms; hierarchy build was 245.461 ms.
+- The 32-step membership orbit showed maximum adjacent count delta 21,121 and Jaccard churn 28.23%. No temporal image comparison was run.
+
+Interpretation: the area-equivalent `sqrt(sum(radius²))` formula over-counts overlapping source disk areas; it is not an estimate of their union. It worsened the image result relative to the previous subgroup-support-radius proxy. Reject this radius formula.
+
+### Latest unverified radius experiment
+
+The current branch revision replaces the area-equivalent sum with the maximum original source radius in each quadrant subgroup. This guarantees a representative disk is no larger than the largest source disk it represents. It is an intentionally conservative test and may under-cover the subgroup. The cluster-wide support radius remains the separate bound for culling and cluster acceptance. This change has not yet been Windows-compiled or image-qualified.
+
 ## Not yet qualified
 
 - Single-disk Synthetic Cube collapse at 16 px and 8 px over-expands coverage; 4 px retains all samples and produces no reduction. Threshold-only tuning is therefore not a solution. A four-way screen-space proxy prototype has been pushed but is not yet compiled or qualified.
@@ -105,13 +123,12 @@ Interpretation: four spatially distributed representatives improve on a single c
 
 ## Next targeted qualification
 
-The latest code revision changes only the rendered radius of each quadrant proxy. For each subgroup, the proxy radius is now:
+The latest branch revision changes only the rendered proxy radius:
+- For each screen-space quadrant subgroup, `representative.radius = max(source_surfel.radius)`.
+- The full cluster `support_radius` remains the culling and projected-size acceptance envelope. It is not used as the render disk radius.
+- This deliberately avoids summing overlapping disk areas. It may under-cover spatially extended subgroups, so image comparison is required.
 
-`sqrt(sum(source_radius²))`
-
-using f64 accumulation and clamping to finite f32. This approximates the aggregate area of the source disks, while the full cluster support sphere and subgroup support envelope remain separate geometric bounds for culling and acceptance. This is an approximation; it may under- or over-cover overlapping source disks, so it must be measured rather than assumed correct.
-
-First validate and rerun the same 8-pixel workload:
+Windows validation:
 
 ```powershell
 git pull --ff-only
@@ -119,6 +136,6 @@ cargo test --all-targets
 .\scripts\benchmark-phase12-visibility.ps1 -Fixture "Benchmark: Synthetic Cube" -TargetPixels 8 -RenderComparison
 ```
 
-Compare IoU, precision, contour p95, max byte error, candidate pixel coverage, selected count, and query cost with the preceding four-quadrant result. If it improves fidelity while retaining useful reduction, repeat at 16 px to characterize the tradeoff. Run temporal image comparison only after the image comparison passes the project-approved quality gate.
+Review all eight image comparisons, particularly recall, precision, IoU, contour p95, byte error, and candidate pixel count. Also check whether front-view selected count remains reduced and whether any other view begins to reduce. If max-source-radius proxies under-cover, do not simply enlarge them by summing areas; use a raster-footprint/overlap-aware estimate or retain source surfels.
 
-If the area-equivalent proxy still fails, investigate raster-footprint-aware multiple representatives or decline cluster collapse. The full fixture matrix, native WGPU selection/upload/render costs, memory accounting, and end-to-end performance remain pending.
+Temporal image comparison remains deferred until image quality is acceptable. Full fixture matrix, native WGPU selection/upload/render costs, memory accounting, and end-to-end performance remain pending.
