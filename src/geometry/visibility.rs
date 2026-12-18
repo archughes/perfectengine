@@ -982,7 +982,7 @@ mod tests {
 
     #[test]
     fn clusters_with_fewer_than_nine_sources_remain_at_full_density() {
-        let source: Vec<Surfel> = (0..4)
+        let source: Vec<Surfel> = (0..8)
             .map(|index| {
                 surfel(
                     Vec3::new(index as f32 * 0.002, 0.0, 0.0),
