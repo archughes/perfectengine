@@ -23,6 +23,7 @@ if ($LASTEXITCODE -ne 0) {
 
 Write-Host "== Phase 12: adaptive visibility and orbit benchmark =="
 $benchmarkArgs = @(
+    "--target-error", "$TargetError",
     "--target-pixels", "$TargetPixels"
 )
 
@@ -37,10 +38,7 @@ elseif (-not [string]::IsNullOrWhiteSpace($Fixture)) {
     $benchmarkArgs += @("--fixture", $Fixture)
 }
 else {
-    $benchmarkArgs += @(
-        "--shape", $Shape,
-        "--target-error", "$TargetError"
-    )
+    $benchmarkArgs += @("--shape", $Shape)
 }
 
 if ($RenderComparison) {
