@@ -1,6 +1,6 @@
 # Phase 11 — Manual Visual and Interactive Review
 
-This checklist supplements `scripts/qualify-phase11.ps1`. The user reports that the original Phase 8/9 visual review and Phase 11 native/legacy GPU interaction, camera/light, resize, minimize/restore, and shutdown checks were completed successfully. The expanded production-object, coplanar-tie, and translucent captures still need their own review after the new qualification run.
+This checklist supplements `scripts/qualify-phase11.ps1`. The user reports that the original Phase 8/9 visual review and Phase 11 native/legacy GPU interaction, camera/light, resize, minimize/restore, and shutdown checks were completed successfully. The expanded production-object, coplanar-tie, transparency, scale-sweep, closed-cavity, and enclosed-channel captures still need their own review after the new qualification run.
 
 ## Historical capture review
 
@@ -62,9 +62,9 @@ The Phase 8 analytic fixtures (sphere, rounded box, capsule, composite) remain u
 |---|---|---|
 | Hard edges/corners | sharp box, narrow bevel, small detail | Implemented: hard-edge box and narrow-bevel box; small detail has a separate fixture |
 | Thin geometry | wall, strip, rod, near-sampling-limit feature | Implemented: cross, strip, and rod; sampling-limit behavior still needs visual assessment |
-| Concavity | recessed surface, open cavity, narrow interior region | Partial: sphere with a capsule-cut notch; closed cavity and narrow interior remain |
-| Overlap/depth | intersecting lobes, independent depth layers, partial occlusion | Added: independently cached, transformed scene objects are flattened in stable insertion order; existing intersecting and independent-layer fixtures remain |
-| Depth/scale | near/far objects, scale sweep, high-contrast small feature | Implemented baseline: different-sized near/far lobes and a small protruding feature; scale sweep pending |
+| Concavity / interior voids | recessed surface, closed cavity, narrow interior region | Implemented: open capsule-cut notch, closed spherical cavity, and enclosed capsule channel |
+| Overlap/depth | intersecting lobes, independent depth layers, partial occlusion | Implemented: independently cached parent/child scene objects, separate roots, intersecting lobes, and independent depth layers |
+| Depth/scale | near/far objects, scale sweep, high-contrast small feature | Implemented: near/far depth fixture, a 4.2:1 four-object scale sweep, and a small protruding feature |
 | Lighting/material | controlled normals/colors, back/side/grazing light | Implemented baseline: three material IDs across a multi-lobe fixture and eight fixed light/view combinations |
 
 Fixtures should be deterministic, named, parameterized, and independently addressable by the benchmark executable. Add regression tests for fixture construction and repeated surfel-generation checksums. CPU/GPU parity remains a diagnostic comparison; it does not establish that both implementations are visually correct.
@@ -92,4 +92,4 @@ The `translucent-single-layer` fixture covers foreground blending, transparent o
 
 ## Remaining geometric coverage limits
 
-The concavity fixture is still an open capsule-cut notch. Closed cavities, narrow interior channels, arbitrary hierarchical scene graphs, multi-layer transparency, and scene-wide shared asset/instancing behavior remain outside this phase's new coverage.
+The open-notch fixture remains useful for recessed silhouettes; separate fixtures now cover a closed spherical cavity and an enclosed narrow capsule channel. The scene graph supports nested transforms and independent geometry caches, but not the complete scene/asset pipeline, shared GPU resources, instancing, or spatial culling. Multi-layer transparency is still not composited; only the nearest translucent surface contributes per pixel.
