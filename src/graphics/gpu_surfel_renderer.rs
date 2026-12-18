@@ -89,7 +89,12 @@ impl GpuSurfel {
             surfel.position,
             surfel.normal,
             surfel.radius,
-            [0.0; 4],
+            [
+                surfel.base_color[0],
+                surfel.base_color[1],
+                surfel.base_color[2],
+                surfel.opacity,
+            ],
             material_id,
         )
     }
