@@ -866,3 +866,14 @@ The Field Demo no longer builds a standalone sample vector for the adaptive rend
 - Added a focused runtime test that selects through the scene-owned tree, checks source/material preservation, and exercises a transform-only cache refit.
 
 These changes are committed but have not yet been compiled or tested on Windows. The successful earlier `cargo build --release` only validates the previous renderer-owned path; it does not validate this new renderer trait handoff or the scene-backed demo builder.
+
+
+## Follow-up Windows compile correction
+
+The latest Windows run compiled and launched the release adaptive renderer. At the 4 px coverage-first threshold it rendered all 163,988 input surfels with zero collapsed or culled clusters; the displayed image is therefore a full-density quality baseline, not evidence of adaptive sample reduction.
+
+The all-target test build exposed two E0502 borrow errors in the scene-cache regression test. The test retained a mutable borrow of the cached tree while reading the scene's build revision. The assertions now extract the tree pointer, input count, and owned selection result inside a limited borrow scope, then inspect the scene revision after the borrow ends. The refit/rebuild checks remain intact.
+
+Fix commit: `026fbcf323cac19cc579daf3c616e59abed123c6`.
+
+The all-target suite has not yet been rerun after this correction.
