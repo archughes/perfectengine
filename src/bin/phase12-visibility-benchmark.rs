@@ -431,7 +431,7 @@ fn benchmark_fixture(
     println!();
     println!("fixture={name}");
     println!(
-        "source_surfels={} source_bytes={} hierarchy_nodes={} hierarchy_build_ms={tree_build_ms:.3}",
+        "source_surfels={} source_bytes={} hierarchy_nodes={} projection_scale={projection_scale:.5} target_pixels={target_pixels:.3} hierarchy_build_ms={tree_build_ms:.3}",
         surfels.len(),
         surfels.len() * size_of::<Surfel>(),
         tree.cluster_count(),
@@ -599,7 +599,13 @@ fn benchmark_fixture(
 fn main() {
     let args: Vec<String> = env::args().skip(1).collect();
     let target_error = positive_f32(&args, "--target-error", 0.15);
-    let projection_scale = positive_f32(&args, "--projection-scale", 18.0);
+    let explicit_fixture = option(&args, "--fixture", "");
+    let fixture_mode = has_flag(&args, "--all-fixtures") || !explicit_fixture.is_empty();
+    // Phase 11 geometry fixtures are scaled by 100 for the live viewer.
+    // 0.64 px per scaled world unit reproduces 64 px per original unit.
+    // The legacy --shape inputs remain unit-scale and retain their 18 px/unit default.
+    let default_projection_scale = if fixture_mode { 0.64 } else { 18.0 };
+    let projection_scale = positive_f32(&args, "--projection-scale", default_projection_scale);
     let target_pixels = positive_f32(&args, "--target-pixels", 2.0);
 
     if has_flag(&args, "--all-fixtures") {
@@ -620,7 +626,6 @@ fn main() {
             );
         }
     } else {
-        let explicit_fixture = option(&args, "--fixture", "");
         let surfels = if !explicit_fixture.is_empty() {
             let started = Instant::now();
             let samples = build_fixture(&explicit_fixture, target_error);
