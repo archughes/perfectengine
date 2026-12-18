@@ -22,6 +22,11 @@ struct Uniforms {
     ref_y: f32,
     ref_z: f32,
     z_offset: f32,
+    lighting_model: u32,
+    padding0: u32,
+    padding1: u32,
+    padding2: u32,
+    padding3: u32,
 };
 
 struct TransformedSurfel {
