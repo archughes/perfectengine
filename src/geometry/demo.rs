@@ -112,17 +112,28 @@ fn build_surfel_demo_scene_with_config(
 pub fn demo_material_table() -> &'static MaterialTable {
     static MATERIALS: OnceLock<MaterialTable> = OnceLock::new();
     MATERIALS.get_or_init(|| {
-        let fallback = Material::from_legacy_rgba([0.88, 0.90, 0.94, 1.0])
+        let fallback = Material::new([0.88, 0.90, 0.94], 1.0, 0.90, 0.0, 0.5)
             .expect("the built-in fallback material is valid");
         let mut table = MaterialTable::with_default(fallback);
-        for rgba in [
-            [0.94, 0.28, 0.18, 1.0],
-            [0.18, 0.64, 0.95, 1.0],
-            [0.98, 0.78, 0.20, 1.0],
-            [0.76, 0.34, 0.88, 1.0],
-        ] {
-            table.insert_legacy_rgba(rgba)
-                .expect("the built-in material palette is valid");
+        // Keep the historical palette IDs/colors stable while giving the
+        // opt-in GGX mode representative matte, polished, and metallic values.
+        let palette = [
+            ([0.94, 0.28, 0.18], 0.78, 0.0, 1.0),
+            ([0.18, 0.64, 0.95], 0.18, 0.0, 1.0),
+            ([0.98, 0.78, 0.20], 0.32, 0.92, 1.0),
+            ([0.76, 0.34, 0.88], 0.48, 0.05, 0.8),
+        ];
+        for (base_color, roughness, metallic, specular) in palette {
+            let material = Material::new(
+                base_color,
+                1.0,
+                roughness,
+                metallic,
+                specular,
+            )
+            .expect("the built-in material palette is valid");
+            table.insert(material)
+                .expect("the built-in material palette IDs are available");
         }
         table
     })
@@ -703,8 +714,13 @@ mod tests {
             assert_eq!(color[3], 1.0);
             assert!(color[..3].iter().all(|channel| (0.0..=1.0).contains(channel)));
             assert_eq!(table.resolve(id).base_color(), [color[0], color[1], color[2]]);
+            assert!((0.0..=1.0).contains(&table.resolve(id).roughness()));
+            assert!((0.0..=1.0).contains(&table.resolve(id).metallic()));
+            assert!((0.0..=1.0).contains(&table.resolve(id).specular()));
         }
         assert_eq!(material_color(u32::MAX), [0.88, 0.90, 0.94, 1.0]);
+        assert_eq!(table.resolve(MaterialId(2)).metallic(), 0.0);
+        assert!(table.resolve(MaterialId(3)).metallic() > 0.9);
     }
 
     #[test]
