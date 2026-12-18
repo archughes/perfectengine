@@ -428,6 +428,7 @@ mod tests {
         cache::ProceduralGeometry,
         implicit::{FieldProgram, Vec3},
         sampling::{Aabb, AdaptiveSurfelSampler, SamplerConfig},
+        visibility::{ClusterBuildConfig, SelectionConfig, VisibilityView},
     };
 
     fn scene_bounds() -> Aabb {
@@ -630,5 +631,99 @@ mod tests {
         assert_eq!(scene.object_count(), 1);
         assert!(scene.remove_object(usize::MAX).is_none());
         assert!(scene.root_mut(0).unwrap().remove_child(usize::MAX).is_none());
+    }
+
+    #[test]
+    fn scene_visibility_tree_tracks_transform_refits_and_field_revision_rebuilds() {
+        let mut scene = ProceduralScene::new();
+        scene.add_object(ProceduralGeometry::new(
+            FieldProgram::sphere(Vec3::ZERO, 0.42, 41).unwrap(),
+        ));
+        let bounds = scene_bounds();
+        let sampler = sampler(0.22);
+        let build_config = ClusterBuildConfig::default();
+        scene.rebuild_surfels(&sampler, bounds).unwrap();
+
+        let original_surfels = scene.cached_surfels(&sampler, bounds).unwrap();
+        let original_tree = scene
+            .cached_visibility_tree(&sampler, bounds, build_config)
+            .unwrap()
+            .expect("valid scene should build a visibility tree");
+        assert_eq!(original_tree.input_count(), original_surfels.len());
+
+        let repeated_tree = scene
+            .cached_visibility_tree(&sampler, bounds, build_config)
+            .unwrap()
+            .expect("unchanged scene should reuse its visibility tree");
+        assert!(std::ptr::eq(original_tree, repeated_tree));
+
+        scene.root_mut(0).unwrap().set_transform(SceneTransform::new(
+            Vec3::new(0.06, -0.02, 0.01),
+            Vec3::ZERO,
+            1.0,
+        ));
+        assert!(scene
+            .cached_visibility_tree(&sampler, bounds, build_config)
+            .unwrap()
+            .is_none());
+        scene.rebuild_surfels(&sampler, bounds).unwrap();
+
+        let transformed_surfels = scene.cached_surfels(&sampler, bounds).unwrap();
+        assert_ne!(transformed_surfels, original_surfels);
+        let transformed_tree = scene
+            .cached_visibility_tree(&sampler, bounds, build_config)
+            .unwrap()
+            .expect("rebuilt scene cache should refresh its visibility tree");
+        assert_eq!(transformed_tree.input_count(), transformed_surfels.len());
+
+        let visibility_view = VisibilityView::new(
+            Vec3::ZERO,
+            Vec3::ZERO,
+            Vec3::ZERO,
+            Vec3::new(0.0, 0.0, 10.0),
+            0.05,
+            20.0,
+            800,
+            600,
+        );
+        let fixed_density = transformed_tree
+            .select(
+                visibility_view,
+                SelectionConfig {
+                    target_projected_diameter_pixels: 0.0001,
+                    ..SelectionConfig::default()
+                },
+            )
+            .unwrap();
+        assert_eq!(fixed_density.surfels, transformed_surfels);
+
+        // A field revision invalidates the scene sampling cache and requires a new
+        // visibility hierarchy rather than refitting a partition from another field.
+        scene.object_mut(0).unwrap().replace_field(
+            FieldProgram::sphere(Vec3::ZERO, 0.36, 99).unwrap(),
+        ).unwrap();
+        assert!(scene
+            .cached_visibility_tree(&sampler, bounds, build_config)
+            .unwrap()
+            .is_none());
+        scene.rebuild_surfels(&sampler, bounds).unwrap();
+
+        let revised_surfels = scene.cached_surfels(&sampler, bounds).unwrap();
+        let revised_tree = scene
+            .cached_visibility_tree(&sampler, bounds, build_config)
+            .unwrap()
+            .expect("revised geometry should build a fresh visibility hierarchy");
+        assert_eq!(revised_tree.input_count(), revised_surfels.len());
+        let revised_selection = revised_tree
+            .select(
+                visibility_view,
+                SelectionConfig {
+                    target_projected_diameter_pixels: 0.0001,
+                    ..SelectionConfig::default()
+                },
+            )
+            .unwrap();
+        assert_eq!(revised_selection.surfels, revised_surfels);
+        assert!(revised_selection.surfels.iter().all(|item| item.material_id == 99));
     }
 }
