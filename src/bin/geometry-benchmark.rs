@@ -232,6 +232,15 @@ fn build_field(shape: &str) -> FieldProgram {
                 .expect("far depth object construction failed");
             Ok(FieldProgram::union(near, far))
         }
+        "lighting-material" => {
+            let left = FieldProgram::sphere(Vec3::new(-0.34, 0.0, 0.0), 0.68, 20)
+                .expect("left lighting material construction failed");
+            let right = FieldProgram::sphere(Vec3::new(0.34, 0.0, 0.0), 0.68, 21)
+                .expect("right lighting material construction failed");
+            let upper = FieldProgram::sphere(Vec3::new(0.0, 0.0, 0.34), 0.68, 22)
+                .expect("upper lighting material construction failed");
+            Ok(FieldProgram::union(FieldProgram::union(left, right), upper))
+        }
         _ => panic!("unknown analytic fixture: {shape}"),
     }
     .expect("benchmark field construction failed")
@@ -3200,6 +3209,7 @@ mod tests {
             "overlap-lobes",
             "small-detail",
             "depth-scale",
+            "lighting-material",
         ];
         for shape in shapes {
             let field = build_field(shape);
