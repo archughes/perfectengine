@@ -2,7 +2,7 @@
 
 **Branch:** `phase/13-materials-advanced-lighting`  
 **Base:** `main` at `73ac5723d344023ed1f4f92156b5cfa36d65a5d8`  
-**Status:** Phase 13A contract implementation  
+**Status:** 13A contract implementation passed the user's local Windows test run. The initial 13B isotropic GGX implementation is now on this branch and awaits a fresh Windows build/test run and CPU/WGPU visual comparison.  
 **Production renderer:** native WGPU oriented surfels remain the no-argument default. Phase 13 must not regress or silently replace this path.
 
 ## Goal
@@ -15,9 +15,9 @@ Introduce an explicit material model and a stable lighting contract that use ori
 - `src/geometry/sampling.rs` defines geometry `Surfel { position, normal, radius, material_id }`. The procedural field sampler already preserves material IDs.
 - `src/graphics/adaptive_surfel_renderer.rs` maps material IDs to RGBA through `material_color`; this is currently a palette, not a material system.
 - `src/graphics/surfel_renderer.rs` defines the application-facing `RenderSurfel { position, normal, radius, color }`. Preparation derives a tangent and bitangent from the normal.
-- CPU shading is in `shade_surfel` in `src/graphics/surfel_renderer.rs`.
-- Native WGPU shading is in `shade` in `src/graphics/surfel_resolve_shader.wesl`. The CPU and WGSL implementations currently duplicate a simple point-light diffuse calculation with ambient floor and inverse-distance attenuation.
-- `src/graphics/gpu_surfel_renderer.rs` packs surfels into five `vec4`-equivalent fields and mirrors `src/types/uniforms.rs` in several WESL shaders. Any layout change must update the Rust and shader declarations together and keep alignment/binding limits explicit.
+- The named CPU legacy equation is `shade_surfel` in `src/graphics/surfel_renderer.rs`; the opt-in material path calls the CPU GGX reference in `src/graphics/brdf.rs`.
+- Native WGPU legacy and GGX shading are selected in the opaque and transparent resolve WESL shaders. Both resolve paths contain matching GGX/Smith/Schlick expressions; the legacy branch remains the default.
+- `src/graphics/gpu_surfel_renderer.rs` packs surfels into six `vec4`-equivalent input fields and seven transformed fields. Its native-surfel-only `SurfelUniforms` is 112 bytes and mirrors the extended uniform declarations in transform, raster, opaque resolve, and transparent resolve. The legacy Pixel GPU renderer keeps its existing uniform layout.
 - Existing oriented surfels carry tangent and bitangent axes through preparation and the GPU transform stage, so the representation can support orientation-dependent specular response.
 
 ## Work sequence
@@ -34,11 +34,13 @@ Introduce an explicit material model and a stable lighting contract that use ori
 
 ### 13B — Reference BRDF and CPU/WGPU parity
 
-1. Implement a documented direct-light BRDF using the surfel normal and view/light vectors. Start with energy-aware diffuse plus a microfacet specular lobe (GGX/Trowbridge-Reitz, Smith masking-shadowing, and Schlick Fresnel are the candidate baseline).
+1. Implemented the isotropic direct-light baseline: GGX/Trowbridge-Reitz distribution, separable Smith G1 masking-shadowing, Schlick Fresnel, and energy-reduced diffuse using surfel normal plus view/light vectors.
 2. Use roughness and metallic parameters with clear numerical floors and finite-value handling. Metallic surfaces should not receive the same diffuse term as dielectrics.
 3. Use the surfel tangent/bitangent frame for an anisotropic specular extension only after the isotropic model is stable. The basis must be orthonormal and robust for near-degenerate normals.
 4. Keep a named legacy lighting path/reference during transition. Do not silently change the default appearance until reference captures and CPU/WGPU parity are reviewed.
 5. Implement the same equations and parameter conventions in the CPU reference and native WGPU resolve shader. Test known normal/view/light configurations and compare rendered images within an explicit byte-error tolerance.
+
+**Current 13B implementation checkpoint:** an opt-in isotropic GGX direct-light path is implemented on the CPU reference and native WGPU resolve paths. Perceptual roughness has a 0.045 floor and is squared for the GGX alpha parameter. Metallic suppresses diffuse energy and blends dielectric F0 (`0.04 * specular control`) toward base color. The existing engine light convention (`intensity / distance`, clamped to [0, 1]) is retained; no ambient term is added to GGX. `lighting=ggx` selects this path; `lighting=legacy` remains the default. GGX is currently restricted to fixed-density `surfel-cpu` and `surfel-gpu`; legacy Pixel and adaptive CPU modes reject it because they do not retain the full PBR material parameters. CPU unit tests cover front lighting, roughness response, metallic diffuse suppression, back-facing/invalid input, and a CPU render-path legacy-vs-GGX difference. Rust/WESL layout and shader-contract tests cover the new model flag and both resolve paths. These are source/unit checks only: the new 13B commits have not yet been rebuilt on Windows, and rendered CPU/WGPU image parity has not been measured. Tangent-frame anisotropy is deliberately deferred.
 
 **Exit:** deterministic CPU and native-WGPU material renders agree within the declared tolerance across the reference fixtures, and the new model has a reproducible visual improvement without unacceptable frame-time or memory cost.
 
@@ -87,11 +89,11 @@ The material-aware source path is now:
 
 **Implemented checkpoint:** validated Material/MaterialId/MaterialTable and Light contracts; canonical demo palette; stable-ID transport through scene adapters; material-aware CPU preparation; shared GPU material storage and lookup in opaque/transparent resolve; explicit legacy RGBA sentinel; and tests for validation, fallback, retained CPU parameters, GPU ID packing, and storage layouts. Existing RenderSurfel APIs and legacy lighting equations remain unchanged.
 
-**Remaining 13A work:** source-level adversarial review has checked the CPU/GPU ID transport, legacy sentinel behavior, buffer limits, and matching Rust/WESL strides. Runtime shader validation and Windows build/test evidence are still outstanding. The current GPU shader fetches material base color and opacity; roughness, metallic, and specular are stored in the shared table but intentionally unused until 13B. No BRDF or visual shading change has been made.
+**13A status:** source-level adversarial review checked CPU/GPU ID transport, legacy sentinel behavior, buffer limits, and matching Rust/WESL strides. The user subsequently reported the Windows test suite green before the 13B changes described below.
 
 ## Next implementation task
 
-Complete the adversarial 13A review and local validation. Then define the BRDF interface while retaining the legacy lighting path; do not start anisotropy or optional effects before isotropic CPU/WGPU parity is established.
+Run the new branch on Windows with `cargo fmt --check` and `cargo test`, then render the same material fixture under CPU and native WGPU using `lighting=ggx`. Compare the outputs and inspect matte dielectric, polished dielectric, metallic, grazing-light, and back-light cases. Record the measured tolerance and per-stage timings. Do not promote GGX to the default, start anisotropy, or add optional effects until parity and visual behavior are qualified.
 
 ## Phase 13A implementation contract
 
@@ -100,5 +102,7 @@ Complete the adversarial 13A review and local validation. Then define the BRDF i
 - Base color is linear RGB using sRGB primaries. No implicit sRGB decoding occurs. Opacity, roughness, metallic, and specular are finite normalized values in [0, 1]. The BRDF will apply a numerical roughness floor separately.
 - Invalid explicit material values are rejected. Legacy RGBA conversion rejects non-finite values, clamps finite channels to [0, 1], and maps to roughness 1, metallic 0, specular 0. Legacy channels retain their existing numeric interpretation; no gamma conversion is introduced.
 - `Light` remains four contiguous `f32` values in position/intensity order. Its validation contract rejects non-finite positions and non-finite or negative intensity. Existing renderer callers remain source-compatible.
-- Existing `RenderSurfel.color` remains source-compatible. GPU records now carry a material-ID lane and bind the shared MaterialTable; legacy records use a sentinel to retain their prior RGBA path. No BRDF or visual behavior changes are included in 13A.
-- Current legacy direct-light semantics remain: point-light position in world units, inverse-distance attenuation, ambient floor 0.18, diffuse scale 0.82, and current view-independent output. A view vector and radiometric light convention will be introduced with the explicitly selected 13B BRDF.
+- Existing `RenderSurfel.color` remains source-compatible. GPU records now carry a material-ID lane and bind the shared MaterialTable; legacy records use a sentinel to retain their prior RGBA path.
+- The opt-in GGX path uses camera position for the view vector, material roughness/metallic/specular, `alpha = max(roughness, 0.045)^2`, Smith G1, Schlick Fresnel, energy-reduced diffuse, and the retained intensity/distance attenuation convention. It adds no ambient contribution. `lighting=ggx` is experimental and is not the application default.
+- Current legacy direct-light semantics remain: point-light position in world units, inverse-distance attenuation, ambient floor 0.18, diffuse scale 0.82, and current view-independent output.
+- The opt-in GGX model intentionally retains the existing `intensity / distance` light convention, clamped to [0, 1]; it does not yet introduce a new radiometric light API.
