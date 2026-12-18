@@ -9,6 +9,23 @@ use super::{
     sampling::Surfel,
 };
 
+const MAX_CLUSTER_REPRESENTATIVES: usize = 48;
+
+type ProjectedSource = (usize, f32, f32, f32);
+
+fn projected_footprint_gap(
+    source: ProjectedSource,
+    representative: ProjectedSource,
+) -> f32 {
+    if source.0 == representative.0 {
+        return 0.0;
+    }
+
+    let distance = (source.1 - representative.1).hypot(source.2 - representative.2);
+    let footprint_radius = if source.3 < 0.75 { 0.0 } else { source.3 };
+    distance + footprint_radius
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ClusterBuildConfig {
     /// Maximum number of source surfels retained in a leaf.
@@ -531,147 +548,98 @@ impl SurfelClusterTree {
         node_index
     }
 
-    /// Selects up to twelve real source surfels from deterministic 4-by-3
-    /// raster-space quantile bins and measures a conservative upper bound on
-    /// the distance from each source footprint to its assigned representative's
-    /// guaranteed center pixel. Each proxy is itself a source surfel, so selection
-    /// cannot introduce a disk absent from the source union.
+    /// Selects a variable number of real source surfels using deterministic
+    /// farthest-point coverage. Each iteration adds the source surfel with the
+    /// largest remaining footprint gap until the bound is met or the proxy cap
+    /// is reached. Every proxy is an unchanged source surfel.
     fn cluster_representatives_and_error(
         &self,
         node: ClusterNode,
         view: VisibilityView,
+        maximum_error_pixels: f32,
     ) -> (Vec<(usize, Surfel)>, f32) {
         let source_range =
             node.source_start..node.source_start + node.source_count;
+        let projection_scale = view.projection_scale.abs();
         let mut projected = Vec::with_capacity(node.source_count);
         for order_index in source_range {
             let source_index = self.ordered_source_indices[order_index];
-            let position = self.source_surfels[source_index].position;
-            let Some((screen_x, screen_y)) = view.screen_pixel_center(position) else {
+            let source = self.source_surfels[source_index];
+            let Some((screen_x, screen_y)) = view.screen_pixel_center(source.position) else {
                 return (Vec::new(), f32::INFINITY);
             };
-            projected.push((source_index, screen_x, screen_y));
+            let radius_pixels = source.radius * projection_scale;
+            if !radius_pixels.is_finite() {
+                return (Vec::new(), f32::INFINITY);
+            }
+            projected.push((source_index, screen_x, screen_y, radius_pixels));
         }
 
+        if projected.len() < 2 {
+            return (Vec::new(), f32::INFINITY);
+        }
+
+        // Seed with the source nearest the center of the projected bounds. This
+        // avoids an arbitrary edge-biased start while retaining deterministic ties.
         let minimum_x = projected.iter().map(|entry| entry.1).fold(f32::INFINITY, f32::min);
         let maximum_x = projected.iter().map(|entry| entry.1).fold(f32::NEG_INFINITY, f32::max);
         let minimum_y = projected.iter().map(|entry| entry.2).fold(f32::INFINITY, f32::min);
         let maximum_y = projected.iter().map(|entry| entry.2).fold(f32::NEG_INFINITY, f32::max);
-        let split_x_first = maximum_x - minimum_x >= maximum_y - minimum_y;
-
-        // Divide the longer projected axis into four quantile strips, then divide
-        // each strip into three along the shorter axis. Quantiles avoid empty fixed
-        // grid cells on irregularly sampled surfaces and produce at most twelve bins.
-        projected.sort_by(|left, right| {
-            let (left_primary, left_secondary) = if split_x_first {
-                (left.1, left.2)
-            } else {
-                (left.2, left.1)
-            };
-            let (right_primary, right_secondary) = if split_x_first {
-                (right.1, right.2)
-            } else {
-                (right.2, right.1)
-            };
-            left_primary
-                .total_cmp(&right_primary)
-                .then_with(|| left_secondary.total_cmp(&right_secondary))
+        let center_x = minimum_x + (maximum_x - minimum_x) * 0.5;
+        let center_y = minimum_y + (maximum_y - minimum_y) * 0.5;
+        let first = projected.iter().copied().min_by(|left, right| {
+            let left_distance = (left.1 - center_x).hypot(left.2 - center_y);
+            let right_distance = (right.1 - center_x).hypot(right.2 - center_y);
+            left_distance
+                .total_cmp(&right_distance)
                 .then_with(|| left.0.cmp(&right.0))
-        });
+        }).unwrap();
 
-        let mut representatives = Vec::with_capacity(12);
-        let projection_scale = view.projection_scale.abs();
-        let mut maximum_uncovered_gap = 0.0_f32;
-        for primary_bin in 0..4 {
-            let primary_start = projected.len() * primary_bin / 4;
-            let primary_end = projected.len() * (primary_bin + 1) / 4;
-            if primary_start >= primary_end {
-                continue;
-            }
-            let mut primary_group = projected[primary_start..primary_end].to_vec();
-            primary_group.sort_by(|left, right| {
-                let (left_secondary, left_primary) = if split_x_first {
-                    (left.2, left.1)
-                } else {
-                    (left.1, left.2)
-                };
-                let (right_secondary, right_primary) = if split_x_first {
-                    (right.2, right.1)
-                } else {
-                    (right.1, right.2)
-                };
-                left_secondary
-                    .total_cmp(&right_secondary)
-                    .then_with(|| left_primary.total_cmp(&right_primary))
-                    .then_with(|| left.0.cmp(&right.0))
-            });
+        let maximum_representatives =
+            MAX_CLUSTER_REPRESENTATIVES.min(node.source_count.saturating_sub(1));
+        let mut representatives = Vec::with_capacity(maximum_representatives);
+        representatives.push((first.0, self.source_surfels[first.0]));
 
-            for secondary_bin in 0..3 {
-                let secondary_start = primary_group.len() * secondary_bin / 3;
-                let secondary_end = primary_group.len() * (secondary_bin + 1) / 3;
-                if secondary_start >= secondary_end {
-                    continue;
-                }
-                let group = &primary_group[secondary_start..secondary_end];
-                let center_x = group.iter().map(|entry| entry.1).sum::<f32>()
-                    / group.len() as f32;
-                let center_y = group.iter().map(|entry| entry.2).sum::<f32>()
-                    / group.len() as f32;
-
-                // Pick the real source sample nearest the group's projected centroid.
-                let mut best = group[0];
-                let mut best_distance = (best.1 - center_x).powi(2)
-                    + (best.2 - center_y).powi(2);
-                for candidate in group.iter().skip(1) {
-                    let distance = (candidate.1 - center_x).powi(2)
-                        + (candidate.2 - center_y).powi(2);
-                    if distance < best_distance
-                        || (distance == best_distance && candidate.0 < best.0)
-                    {
-                        best = *candidate;
-                        best_distance = distance;
-                    }
-                }
-
-                representatives.push((best.0, self.source_surfels[best.0]));
-
-                // Each source sample is assigned to exactly one selected bin
-                // representative. Its center pixel is guaranteed to be rendered;
-                // the source radius bounds the sample's other covered pixel centers.
-                for source in group {
-                    let source_radius_pixels =
-                        self.source_surfels[source.0].radius * projection_scale;
-                    let distance = (source.1 - best.1).hypot(source.2 - best.2);
-                    if !source_radius_pixels.is_finite() || !distance.is_finite() {
-                        return (Vec::new(), f32::INFINITY);
-                    }
-
-                    // Subpixel source surfels render as one pixel center. Larger
-                    // surfels may cover a disk of pixel centers; use its full radius.
-                    // The chosen representative's center pixel is always rendered,
-                    // so distance + source radius is a conservative coverage bound.
-                    let source_footprint_radius = if source_radius_pixels < 0.75 {
-                        0.0
-                    } else {
-                        source_radius_pixels
-                    };
-                    let uncovered_gap = if source.0 == best.0 {
-                        0.0
-                    } else {
-                        distance + source_footprint_radius
-                    };
-                    if !uncovered_gap.is_finite() {
-                        return (Vec::new(), f32::INFINITY);
-                    }
-                    maximum_uncovered_gap = maximum_uncovered_gap.max(uncovered_gap);
-                }
-            }
-        }
-
-        if !maximum_uncovered_gap.is_finite() {
+        // nearest_gaps[i] is a conservative upper bound from source i's complete
+        // footprint to the guaranteed center pixel of its nearest selected proxy.
+        let mut nearest_gaps = projected.iter().copied()
+            .map(|source| projected_footprint_gap(source, first))
+            .collect::<Vec<_>>();
+        if nearest_gaps.iter().any(|gap| !gap.is_finite()) {
             return (Vec::new(), f32::INFINITY);
         }
-        (representatives, maximum_uncovered_gap)
+
+        loop {
+            let mut worst_index = 0;
+            for candidate_index in 1..nearest_gaps.len() {
+                let candidate_gap = nearest_gaps[candidate_index];
+                let worst_gap = nearest_gaps[worst_index];
+                if candidate_gap > worst_gap
+                    || (candidate_gap == worst_gap
+                        && projected[candidate_index].0 < projected[worst_index].0)
+                {
+                    worst_index = candidate_index;
+                }
+            }
+
+            let maximum_uncovered_gap = nearest_gaps[worst_index];
+            if maximum_uncovered_gap <= maximum_error_pixels {
+                return (representatives, maximum_uncovered_gap);
+            }
+            if representatives.len() >= maximum_representatives {
+                return (representatives, maximum_uncovered_gap);
+            }
+
+            let next = projected[worst_index];
+            representatives.push((next.0, self.source_surfels[next.0]));
+            for (index, source) in projected.iter().copied().enumerate() {
+                let candidate_gap = projected_footprint_gap(source, next);
+                if !candidate_gap.is_finite() {
+                    return (Vec::new(), f32::INFINITY);
+                }
+                nearest_gaps[index] = nearest_gaps[index].min(candidate_gap);
+            }
+        }
     }
 
     fn select_node(
@@ -700,7 +668,11 @@ impl SurfelClusterTree {
         let mut rejection = view.cluster_rejection_reason(&node, config);
         if rejection.is_none() {
             let (candidate_representatives, coverage_error) =
-                self.cluster_representatives_and_error(node, view);
+                self.cluster_representatives_and_error(
+                    node,
+                    view,
+                    config.maximum_proxy_coverage_error_pixels,
+                );
             proxy_coverage_error_pixels = Some(coverage_error);
             if coverage_error <= config.maximum_proxy_coverage_error_pixels {
                 representatives = Some(candidate_representatives);
@@ -1147,7 +1119,7 @@ mod tests {
     }
 
     #[test]
-    fn subpixel_planar_uniform_material_cluster_emits_twelve_source_proxies() {
+    fn subpixel_planar_uniform_material_cluster_uses_one_source_proxy() {
         let source: Vec<Surfel> = (0..4)
             .flat_map(|y| {
                 (0..5).map(move |x| {
@@ -1162,7 +1134,7 @@ mod tests {
             .collect();
         let tree = SurfelClusterTree::build(&source, build_config(4)).unwrap();
         let result = tree.select(view(), SelectionConfig::default()).unwrap();
-        assert_eq!(result.surfels.len(), 12);
+        assert_eq!(result.surfels.len(), 1);
         assert_eq!(result.stats.collapsed_clusters, 1);
         assert_eq!(result.stats.represented_surfels, source.len());
         assert!(result.surfels.iter().all(|item| item.material_id == 7));
@@ -1212,7 +1184,7 @@ mod tests {
 
         let result = tree.select_with_diagnostics(view(), selection).unwrap();
         assert_eq!(result.stats.collapsed_clusters, 1);
-        assert_eq!(result.surfels.len(), 12);
+        assert_eq!(result.surfels.len(), 1);
         assert_eq!(result.stats.represented_surfels, source.len());
         assert_eq!(result.stats.rejections_by_depth[0].proxy_coverage_error, 0);
         assert!(
@@ -1223,7 +1195,7 @@ mod tests {
     }
 
     #[test]
-    fn isolated_source_footprint_gap_prevents_proxy_collapse() {
+    fn adaptive_proxy_count_grows_to_cover_isolated_source_footprints() {
         let mut source: Vec<Surfel> = (0..18)
             .map(|index| {
                 surfel(
@@ -1254,13 +1226,48 @@ mod tests {
         };
 
         let result = tree.select_with_diagnostics(view(), selection).unwrap();
-        assert_eq!(result.stats.collapsed_clusters, 0);
-        assert_eq!(result.surfels, source);
-        assert_eq!(result.stats.rejections_by_depth[0].proxy_coverage_error, 1);
+        assert_eq!(result.stats.collapsed_clusters, 1);
+        assert!(result.surfels.len() > 1);
+        assert!(result.surfels.len() < source.len());
+        assert_eq!(result.stats.represented_surfels, source.len());
         assert!(
             result.stats.rejections_by_depth[0].maximum_proxy_coverage_error_pixels
-                > selection.maximum_proxy_coverage_error_pixels
+                <= selection.maximum_proxy_coverage_error_pixels
         );
+        assert!(result.surfels.iter().all(|representative| source.contains(representative)));
+    }
+
+    #[test]
+    fn variable_proxy_cover_uses_more_than_twelve_representatives_when_needed() {
+        let source: Vec<Surfel> = (0..8)
+            .flat_map(|y| {
+                (0..10).map(move |x| {
+                    surfel(
+                        Vec3::new(x as f32 * 0.05, -(y as f32) * 0.05, 0.0),
+                        Vec3::new(0.0, 0.0, 1.0),
+                        0.001,
+                        7,
+                    )
+                })
+            })
+            .collect();
+        let tree = SurfelClusterTree::build(&source, build_config(128)).unwrap();
+        let selection = SelectionConfig {
+            maximum_proxy_coverage_error_pixels: 1.0,
+            maximum_depth_span_world_units: 0.5,
+            ..SelectionConfig::default()
+        };
+
+        let result = tree.select_with_diagnostics(view(), selection).unwrap();
+        assert_eq!(result.stats.collapsed_clusters, 1);
+        assert!(result.surfels.len() > 12);
+        assert!(result.surfels.len() < source.len());
+        assert_eq!(result.stats.represented_surfels, source.len());
+        assert!(
+            result.stats.rejections_by_depth[0].maximum_proxy_coverage_error_pixels
+                <= selection.maximum_proxy_coverage_error_pixels
+        );
+        assert!(result.surfels.iter().all(|representative| source.contains(representative)));
     }
 
     #[test]
