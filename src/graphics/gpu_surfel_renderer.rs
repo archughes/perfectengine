@@ -1771,7 +1771,10 @@ mod tests {
         assert!(raster.contains("fn transparent_owner_main"));
         assert!(raster.contains("atomicMin(&transparency_buffer[pixel_count + index]"));
         assert!(transparent_resolve.contains("fn blend_owned_pixel"));
-        assert!(transparent_resolve.contains("let alpha = clamp(surfel.color.a"));
+        assert!(transparent_resolve.contains("fn material_color_opacity(surfel: TransformedSurfel) -> vec4<f32>"));
+        assert!(transparent_resolve.contains("return materials[surfel.material_id.x].base_color_opacity;"));
+        assert!(transparent_resolve.contains("return surfel.color;"));
+        assert!(transparent_resolve.contains("let alpha = clamp(material_color_opacity(surfel).a, 0.0, 1.0);"));
         assert!(transparent_resolve.contains("output_image[index] ="));
     }
 }
