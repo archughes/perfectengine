@@ -54,7 +54,7 @@ async fn create_renderer<'a>(
     initial_surfels: &[RenderSurfel],
     legacy_teapot_lighting: bool,
     force_gpu_fallback: bool,
-) -> Box<dyn Renderer<'a>> {
+) -> Box<dyn Renderer<'a> + 'a> {
     match mode {
         RendererMode::LegacyGpu if force_gpu_fallback => {
             println!("RENDERER FALLBACK: forced smoke-test fallback.");
