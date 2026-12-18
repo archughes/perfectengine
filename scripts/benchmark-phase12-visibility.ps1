@@ -10,7 +10,8 @@ param(
     [double]$ProjectionScale = 0.0,
     [double]$TargetPixels = 2.0,
     [double]$MaximumDepthSpan = 0.005,
-    [double]$MinimumNormalCosine = 0.985
+    [double]$MinimumNormalCosine = 0.985,
+    [switch]$SkipTests
 )
 
 $ErrorActionPreference = "Stop"
@@ -35,10 +36,15 @@ if ($MinimumNormalCosine -le 0 -or $MinimumNormalCosine -gt 1) {
     throw "MinimumNormalCosine must be greater than 0 and at most 1."
 }
 
-Write-Host "== Phase 12: Rust test suite =="
-cargo test --all-targets
-if ($LASTEXITCODE -ne 0) {
-    throw "cargo test --all-targets failed with exit code $LASTEXITCODE"
+if (-not $SkipTests) {
+    Write-Host "== Phase 12: Rust test suite =="
+    cargo test --all-targets
+    if ($LASTEXITCODE -ne 0) {
+        throw "cargo test --all-targets failed with exit code $LASTEXITCODE"
+    }
+}
+else {
+    Write-Host "== Phase 12: skipping tests (focused diagnostic run) =="
 }
 
 Write-Host "== Phase 12: adaptive visibility and orbit benchmark =="
