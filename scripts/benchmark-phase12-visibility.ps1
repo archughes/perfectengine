@@ -4,6 +4,7 @@ param(
     [string]$Fixture = "",
     [switch]$AllFixtures,
     [switch]$RenderComparison,
+    [switch]$TemporalComparison,
     [double]$TargetError = 0.15,
     [double]$ProjectionScale = 0.0,
     [double]$TargetPixels = 2.0
@@ -47,6 +48,13 @@ else {
 if ($RenderComparison) {
     $benchmarkArgs += "--render-comparison"
     Write-Host "CPU fixed-density vs adaptive image comparison enabled (8 views per fixture)."
+}
+if ($TemporalComparison) {
+    $benchmarkArgs += "--temporal-comparison"
+    Write-Host "32-step CPU image-space temporal comparison enabled."
+    if ($AllFixtures) {
+        Write-Warning "Temporal comparison across every fixture is very expensive; use -Fixture for focused runs first."
+    }
 }
 
 cargo run --release --bin phase12-visibility-benchmark -- @benchmarkArgs
