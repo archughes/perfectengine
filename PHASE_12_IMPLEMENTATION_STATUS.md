@@ -976,8 +976,9 @@ The former gate rejected a cluster because its *entire support sphere* was wider
 
 The new gate:
 - Builds the same deterministic 4-by-3 quantile representatives that will actually be rendered.
-- Assigns every source surfel to its representative in the same quantile bin and measures the maximum screen-space gap between their projected disk footprints. Subpixel samples use a 0.5 px effective radius to reflect the renderer's one-pixel crisp-splat path.
-- Uses the maximum assigned gap as a conservative upper bound: the globally nearest representative can only be closer. Each representative remains an actual source surfel, so the reduced output cannot introduce a disk that was not already in the source geometry.
+- Projects centers through the renderer's exact float-to-pixel conversion (integer truncation/saturation, then pixel-center offset) before binning and measuring error. This avoids underestimating gaps across pixel boundaries.
+- Assigns every source surfel to its representative in the same quantile bin. The bound is the distance from each source footprint to that representative's guaranteed center pixel, adding the full source-disk radius when the renderer draws a disk (radius at least 0.75 px). Subpixel sources are single pixel centers. The representative disk's additional coverage is deliberately not credited, making the bound conservative.
+- Uses the maximum assigned bound; a different representative can only be closer. Each representative remains an actual source surfel, so the reduced output cannot introduce a disk that was not already in the source geometry.
 - Keeps the support sphere for conservative visibility culling. Material uniformity, normal-cone coherence, depth span, silhouette protection, and the thirteen-source minimum remain unchanged.
 - Rejects collapse when projected positions, pixel radii, or measured gaps become non-finite; the selector falls back to the original source surfels rather than treating invalid math as zero error.
 
