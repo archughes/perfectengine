@@ -100,7 +100,9 @@ $fixtures = @(
     [pscustomobject]@{ Name = "independent-overlap-layers"; Category = "overlapping_surfaces" },
     [pscustomobject]@{ Name = "depth-scale"; Category = "depth_and_scale" },
     [pscustomobject]@{ Name = "small-detail"; Category = "depth_and_scale" },
-    [pscustomobject]@{ Name = "lighting-material"; Category = "lighting" }
+    [pscustomobject]@{ Name = "lighting-material"; Category = "lighting" },
+    [pscustomobject]@{ Name = "procedural-object-scene"; Category = "production_scene" },
+    [pscustomobject]@{ Name = "coplanar-depth-tie"; Category = "depth_ties" }
 )
 
 $visualPasses = @("pass-1")
