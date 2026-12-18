@@ -768,7 +768,11 @@ fn main() {
     let default_projection_scale = if fixture_mode { 0.64 } else { 18.0 };
     let projection_scale = positive_f32(&args, "--projection-scale", default_projection_scale);
     let target_pixels = positive_f32(&args, "--target-pixels", 2.0);
-
+    let maximum_depth_span = positive_f32(
+        &args,
+        "--maximum-depth-span",
+        SelectionConfig::default().maximum_depth_span_world_units,
+    );
     let minimum_normal_cosine = positive_f32(
         &args,
         "--minimum-normal-cosine",
@@ -800,8 +804,8 @@ fn main() {
                 target_pixels,
                 has_flag(&args, "--render-comparison"),
                 temporal_comparison,
-                positive_f32(&args, "--maximum-depth-span", SelectionConfig::default().maximum_depth_span_world_units),
-                positive_f32(&args, "--minimum-normal-cosine", SelectionConfig::default().minimum_normal_cosine),
+                maximum_depth_span,
+                minimum_normal_cosine,
             );
         }
     } else if !explicit_fixtures.is_empty() {
@@ -818,8 +822,8 @@ fn main() {
                 target_pixels,
                 has_flag(&args, "--render-comparison"),
                 temporal_comparison,
-                positive_f32(&args, "--maximum-depth-span", SelectionConfig::default().maximum_depth_span_world_units),
-                positive_f32(&args, "--minimum-normal-cosine", SelectionConfig::default().minimum_normal_cosine),
+                maximum_depth_span,
+                minimum_normal_cosine,
             );
         }
     } else {
@@ -865,8 +869,8 @@ fn main() {
             target_pixels,
             has_flag(&args, "--render-comparison"),
             temporal_comparison,
-            positive_f32(&args, "--maximum-depth-span", SelectionConfig::default().maximum_depth_span_world_units),
-            positive_f32(&args, "--minimum-normal-cosine", SelectionConfig::default().minimum_normal_cosine),
+            maximum_depth_span,
+            minimum_normal_cosine,
         );
     }
 
