@@ -464,11 +464,12 @@ fn print_rejection_diagnostics(stats: &VisibilityStats) {
         }
 
         println!(
-            "  depth {}: visited={}; accepted={}; culled={}; rejected[depth-span={}, too-few-sources={}, material={}, normal-cone={}, proxy-coverage-error={}, silhouette={}, invalid-normal={}]; max[proxy-coverage-error={:.2}px, depth-span={:.4}, normal-cone-cos={:.4}..{:.4}].",
+            "  depth {}: visited={}; accepted={}; culled={}; rejected[collapse-disabled={}, depth-span={}, too-few-sources={}, material={}, normal-cone={}, proxy-coverage-error={}, silhouette={}, invalid-normal={}]; max[proxy-coverage-error={:.2}px, depth-span={:.4}, normal-cone-cos={:.4}..{:.4}].",
             depth.depth,
             depth.visited,
             depth.accepted,
             depth.culled,
+            depth.collapse_disabled,
             depth.depth_span,
             depth.too_few_sources,
             depth.material_mismatch,
