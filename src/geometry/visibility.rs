@@ -1,0 +1,767 @@
+//! Experimental view-dependent surfel clustering and conservative visibility selection.
+//!
+//! This module is deliberately separate from the production renderers. The fixed-density
+//! input remains the reference until image error, temporal stability, and end-to-end GPU
+//! costs have been measured on the target hardware.
+
+use super::{
+    implicit::Vec3,
+    sampling::Surfel,
+};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ClusterBuildConfig {
+    /// Maximum number of source surfels retained in a leaf.
+    pub leaf_capacity: usize,
+    /// Maximum hierarchy depth. A zero depth keeps one root cluster.
+    pub max_depth: u8,
+}
+
+impl Default for ClusterBuildConfig {
+    fn default() -> Self {
+        Self {
+            leaf_capacity: 32,
+            max_depth: 20,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct SelectionConfig {
+    /// A cluster may be represented by one surfel only below this projected diameter.
+    pub target_projected_diameter_pixels: f32,
+    /// Reject representatives whose normal cone is wider than this cosine permits.
+    pub minimum_normal_cosine: f32,
+    /// Keep clusters whose normal cone approaches the view tangent (a silhouette).
+    pub silhouette_guard_cosine: f32,
+}
+
+impl Default for SelectionConfig {
+    fn default() -> Self {
+        Self {
+            target_projected_diameter_pixels: 2.0,
+            minimum_normal_cosine: 0.985,
+            silhouette_guard_cosine: 0.15,
+        }
+    }
+}
+
+/// Camera parameters matching the current renderer's orthographic-like projection.
+/// camera_rotation_euler is the rotation actually applied by the renderer (normally the
+/// negated camera angles from ViewState). projection_scale is scale / (camera_z - ref_z).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct VisibilityView {
+    pub object_rotation_euler: Vec3,
+    pub camera_rotation_euler: Vec3,
+    pub reference_position: Vec3,
+    pub camera_position: Vec3,
+    pub z_offset: f32,
+    pub projection_scale: f32,
+    pub viewport_width: u32,
+    pub viewport_height: u32,
+}
+
+impl VisibilityView {
+    #[allow(clippy::too_many_arguments)]
+    pub fn new(
+        object_rotation_euler: Vec3,
+        camera_rotation_euler: Vec3,
+        reference_position: Vec3,
+        camera_position: Vec3,
+        z_offset: f32,
+        projection_scale: f32,
+        viewport_width: u32,
+        viewport_height: u32,
+    ) -> Self {
+        Self {
+            object_rotation_euler,
+            camera_rotation_euler,
+            reference_position,
+            camera_position,
+            z_offset,
+            projection_scale,
+            viewport_width,
+            viewport_height,
+        }
+    }
+
+    fn is_valid(self) -> bool {
+        let finite = |v: Vec3| v.x.is_finite() && v.y.is_finite() && v.z.is_finite();
+        finite(self.object_rotation_euler)
+            && finite(self.camera_rotation_euler)
+            && finite(self.reference_position)
+            && finite(self.camera_position)
+            && self.z_offset.is_finite()
+            && self.projection_scale.is_finite()
+            && self.projection_scale != 0.0
+            && self.viewport_width > 0
+            && self.viewport_height > 0
+    }
+
+    fn camera_point(self, local_position: Vec3) -> Vec3 {
+        let world_position = rotate_euler(local_position, self.object_rotation_euler)
+            + self.reference_position;
+        let relative_to_camera = world_position
+            - Vec3::new(0.0, 0.0, self.camera_position.z);
+        rotate_euler(relative_to_camera, self.camera_rotation_euler) + self.camera_position
+    }
+
+    fn camera_normal(self, local_normal: Vec3) -> Vec3 {
+        rotate_euler(
+            rotate_euler(local_normal, self.object_rotation_euler),
+            self.camera_rotation_euler,
+        )
+    }
+
+    fn sphere_is_visible(self, center: Vec3, radius: f32) -> bool {
+        let camera_center = self.camera_point(center);
+        let projected_radius = radius * self.projection_scale.abs();
+        let screen_x = camera_center.x * self.projection_scale
+            + self.viewport_width as f32 * 0.5;
+        let screen_y = -camera_center.y * self.projection_scale
+            + self.viewport_height as f32 * 0.5;
+
+        // Invalid intermediate values must fail open: uncertainty may cost work, but
+        // must never cause the selector to discard potentially visible geometry.
+        if !camera_center.x.is_finite()
+            || !camera_center.y.is_finite()
+            || !camera_center.z.is_finite()
+            || !projected_radius.is_finite()
+            || !screen_x.is_finite()
+            || !screen_y.is_finite()
+        {
+            return true;
+        }
+
+        let width = self.viewport_width as f32;
+        let height = self.viewport_height as f32;
+        if screen_x + projected_radius < 0.0
+            || screen_x - projected_radius > width
+            || screen_y + projected_radius < 0.0
+            || screen_y - projected_radius > height
+        {
+            return false;
+        }
+
+        // camera_position.z - camera_center.z is the renderer's positive view depth.
+        // The sphere is fully behind the near plane only when even its nearest point
+        // toward the camera remains behind z_offset.
+        self.camera_position.z - camera_center.z + radius >= self.z_offset
+    }
+
+    fn cluster_is_safely_coherent(
+        self,
+        node: &ClusterNode,
+        config: SelectionConfig,
+    ) -> bool {
+        if node.source_count < 2
+            || !node.uniform_material
+            || node.normal_cone_cos < config.minimum_normal_cosine
+            || 2.0 * node.support_radius * self.projection_scale.abs()
+                > config.target_projected_diameter_pixels
+        {
+            return false;
+        }
+
+        let normal = self.camera_normal(node.representative.normal);
+        let Some(normal) = normal.normalized() else {
+            return false;
+        };
+
+        // Bound the view-facing component of every normal in the cluster's cone.
+        // If the interval approaches zero, the cluster may cross a silhouette and
+        // must be refined instead of replaced by a single broad surfel.
+        let axis_dot = normal.z.clamp(-1.0, 1.0);
+        let cone_cos = node.normal_cone_cos.clamp(-1.0, 1.0);
+        let cone_sin = (1.0 - cone_cos * cone_cos).max(0.0).sqrt();
+        let tangent = (1.0 - axis_dot * axis_dot).max(0.0).sqrt();
+        let center_component = axis_dot * cone_cos;
+        let uncertainty = tangent * cone_sin;
+        let minimum_view_dot = center_component - uncertainty;
+        let maximum_view_dot = center_component + uncertainty;
+
+        minimum_view_dot > config.silhouette_guard_cosine
+            || maximum_view_dot < -config.silhouette_guard_cosine
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum VisibilityError {
+    EmptyInput,
+    InvalidBuildConfig,
+    InvalidSelectionConfig,
+    InvalidView,
+    InvalidSurfel { index: usize },
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct VisibilityStats {
+    pub input_surfels: usize,
+    pub output_surfels: usize,
+    pub visited_clusters: usize,
+    pub culled_clusters: usize,
+    pub culled_surfels: usize,
+    pub collapsed_clusters: usize,
+    pub represented_surfels: usize,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct SelectionResult {
+    /// Selected source surfels and conservative cluster representatives.
+    pub surfels: Vec<Surfel>,
+    pub stats: VisibilityStats,
+}
+
+#[derive(Clone, Copy, Debug)]
+struct ClusterNode {
+    source_start: usize,
+    source_count: usize,
+    left: Option<usize>,
+    right: Option<usize>,
+    representative: Surfel,
+    support_radius: f32,
+    normal_cone_cos: f32,
+    uniform_material: bool,
+    first_source_index: usize,
+}
+
+/// A deterministic binary hierarchy built from a fixed, immutable surfel snapshot.
+///
+/// The hierarchy uses longest-axis median splits. Each node stores a sphere that encloses
+/// every member surfel's support disk, an average normal with a conservative normal-cone
+/// bound, a uniform-material flag, and a candidate representative. Input order is retained
+/// as a stable tie-break after view-dependent traversal.
+pub struct SurfelClusterTree {
+    source_surfels: Vec<Surfel>,
+    ordered_source_indices: Vec<usize>,
+    nodes: Vec<ClusterNode>,
+    root: usize,
+}
+
+impl SurfelClusterTree {
+    pub fn build(
+        surfels: &[Surfel],
+        config: ClusterBuildConfig,
+    ) -> Result<Self, VisibilityError> {
+        if surfels.is_empty() {
+            return Err(VisibilityError::EmptyInput);
+        }
+        if config.leaf_capacity < 2 || config.max_depth > 32 {
+            return Err(VisibilityError::InvalidBuildConfig);
+        }
+        for (index, surfel) in surfels.iter().enumerate() {
+            if !surfel.position.x.is_finite()
+                || !surfel.position.y.is_finite()
+                || !surfel.position.z.is_finite()
+                || !surfel.normal.x.is_finite()
+                || !surfel.normal.y.is_finite()
+                || !surfel.normal.z.is_finite()
+                || surfel.normal.normalized().is_none()
+                || !surfel.radius.is_finite()
+                || surfel.radius <= 0.0
+            {
+                return Err(VisibilityError::InvalidSurfel { index });
+            }
+        }
+
+        let source_surfels = surfels.to_vec();
+        let mut tree = Self {
+            ordered_source_indices: (0..surfels.len()).collect(),
+            source_surfels,
+            nodes: Vec::new(),
+            root: 0,
+        };
+        let root = tree.build_node(0, surfels.len(), 0, config);
+        tree.root = root;
+        Ok(tree)
+    }
+
+    pub fn input_count(&self) -> usize {
+        self.source_surfels.len()
+    }
+
+    pub fn cluster_count(&self) -> usize {
+        self.nodes.len()
+    }
+
+    pub fn select(
+        &self,
+        view: VisibilityView,
+        config: SelectionConfig,
+    ) -> Result<SelectionResult, VisibilityError> {
+        if !view.is_valid() {
+            return Err(VisibilityError::InvalidView);
+        }
+        if !config.target_projected_diameter_pixels.is_finite()
+            || config.target_projected_diameter_pixels <= 0.0
+            || !config.minimum_normal_cosine.is_finite()
+            || !(0.0..=1.0).contains(&config.minimum_normal_cosine)
+            || !config.silhouette_guard_cosine.is_finite()
+            || !(0.0..1.0).contains(&config.silhouette_guard_cosine)
+        {
+            return Err(VisibilityError::InvalidSelectionConfig);
+        }
+
+        let mut stats = VisibilityStats {
+            input_surfels: self.source_surfels.len(),
+            ..VisibilityStats::default()
+        };
+        let mut selected = Vec::with_capacity(self.source_surfels.len());
+        self.select_node(self.root, view, config, &mut stats, &mut selected);
+        selected.sort_by_key(|(source_index, _)| *source_index);
+        let surfels = selected.into_iter().map(|(_, surfel)| surfel).collect();
+        stats.output_surfels = surfels.len();
+        Ok(SelectionResult { surfels, stats })
+    }
+
+    fn build_node(
+        &mut self,
+        source_start: usize,
+        source_end: usize,
+        depth: u8,
+        config: ClusterBuildConfig,
+    ) -> usize {
+        let metadata = cluster_metadata(
+            &self.source_surfels,
+            &self.ordered_source_indices[source_start..source_end],
+        );
+        let node_index = self.nodes.len();
+        self.nodes.push(ClusterNode {
+            source_start,
+            source_count: source_end - source_start,
+            left: None,
+            right: None,
+            representative: metadata.representative,
+            support_radius: metadata.support_radius,
+            normal_cone_cos: metadata.normal_cone_cos,
+            uniform_material: metadata.uniform_material,
+            first_source_index: metadata.first_source_index,
+        });
+
+        if source_end - source_start <= config.leaf_capacity || depth >= config.max_depth {
+            return node_index;
+        }
+
+        let axis = longest_axis(metadata.minimum, metadata.maximum);
+        let source = &self.source_surfels;
+        self.ordered_source_indices[source_start..source_end].sort_by(|left, right| {
+            coordinate(source[*left].position, axis)
+                .total_cmp(&coordinate(source[*right].position, axis))
+                .then_with(|| left.cmp(right))
+        });
+        let middle = source_start + (source_end - source_start) / 2;
+        let left = self.build_node(source_start, middle, depth + 1, config);
+        let right = self.build_node(middle, source_end, depth + 1, config);
+        self.nodes[node_index].left = Some(left);
+        self.nodes[node_index].right = Some(right);
+        node_index
+    }
+
+    fn select_node(
+        &self,
+        node_index: usize,
+        view: VisibilityView,
+        config: SelectionConfig,
+        stats: &mut VisibilityStats,
+        selected: &mut Vec<(usize, Surfel)>,
+    ) {
+        let node = self.nodes[node_index];
+        stats.visited_clusters += 1;
+
+        if !view.sphere_is_visible(node.representative.position, node.support_radius) {
+            stats.culled_clusters += 1;
+            stats.culled_surfels += node.source_count;
+            return;
+        }
+
+        if view.cluster_is_safely_coherent(&node, config) {
+            selected.push((node.first_source_index, node.representative));
+            stats.collapsed_clusters += 1;
+            stats.represented_surfels += node.source_count;
+            return;
+        }
+
+        match (node.left, node.right) {
+            (Some(left), Some(right)) => {
+                self.select_node(left, view, config, stats, selected);
+                self.select_node(right, view, config, stats, selected);
+            }
+            _ => {
+                for order_index in node.source_start..node.source_start + node.source_count {
+                    let source_index = self.ordered_source_indices[order_index];
+                    let surfel = self.source_surfels[source_index];
+                    if view.sphere_is_visible(surfel.position, surfel.radius) {
+                        selected.push((source_index, surfel));
+                    } else {
+                        stats.culled_surfels += 1;
+                    }
+                }
+            }
+        }
+    }
+}
+
+struct ClusterMetadata {
+    representative: Surfel,
+    support_radius: f32,
+    normal_cone_cos: f32,
+    uniform_material: bool,
+    first_source_index: usize,
+    minimum: Vec3,
+    maximum: Vec3,
+}
+
+fn cluster_metadata(source: &[Surfel], indices: &[usize]) -> ClusterMetadata {
+    let first = source[indices[0]];
+    let mut position_sum = Vec3::ZERO;
+    let mut normal_sum = Vec3::ZERO;
+    let mut minimum = first.position;
+    let mut maximum = first.position;
+    let mut uniform_material = true;
+    let mut first_source_index = indices[0];
+
+    for &source_index in indices {
+        let surfel = source[source_index];
+        let normal = surfel.normal.normalized().unwrap_or(first.normal);
+        position_sum = position_sum + surfel.position;
+        normal_sum = normal_sum + normal;
+        minimum = Vec3::new(
+            minimum.x.min(surfel.position.x),
+            minimum.y.min(surfel.position.y),
+            minimum.z.min(surfel.position.z),
+        );
+        maximum = Vec3::new(
+            maximum.x.max(surfel.position.x),
+            maximum.y.max(surfel.position.y),
+            maximum.z.max(surfel.position.z),
+        );
+        uniform_material &= surfel.material_id == first.material_id;
+        first_source_index = first_source_index.min(source_index);
+    }
+
+    let center = position_sum / indices.len() as f32;
+    let average_normal = normal_sum.normalized();
+    let normal_axis = average_normal.unwrap_or_else(|| {
+        first.normal.normalized().unwrap_or(Vec3::new(0.0, 0.0, 1.0))
+    });
+    let normal_cone_cos = average_normal.map_or(-1.0, |_| {
+        indices
+            .iter()
+            .map(|&index| {
+                source[index]
+                    .normal
+                    .normalized()
+                    .unwrap_or(normal_axis)
+                    .dot(normal_axis)
+                    .clamp(-1.0, 1.0)
+            })
+            .fold(1.0, f32::min)
+    });
+    let support_radius = indices
+        .iter()
+        .map(|&index| {
+            let surfel = source[index];
+            (surfel.position - center).length() + surfel.radius
+        })
+        .fold(0.0, f32::max);
+
+    ClusterMetadata {
+        representative: Surfel {
+            position: center,
+            normal: normal_axis,
+            radius: support_radius,
+            material_id: first.material_id,
+        },
+        support_radius,
+        normal_cone_cos,
+        uniform_material,
+        first_source_index,
+        minimum,
+        maximum,
+    }
+}
+
+fn longest_axis(minimum: Vec3, maximum: Vec3) -> usize {
+    let extent = maximum - minimum;
+    if extent.x >= extent.y && extent.x >= extent.z {
+        0
+    } else if extent.y >= extent.z {
+        1
+    } else {
+        2
+    }
+}
+
+fn coordinate(position: Vec3, axis: usize) -> f32 {
+    match axis {
+        0 => position.x,
+        1 => position.y,
+        _ => position.z,
+    }
+}
+
+/// Matches the renderer/shader Euler order: X, then Y, then Z.
+fn rotate_euler(value: Vec3, angle: Vec3) -> Vec3 {
+    let (sin_x, cos_x) = angle.x.sin_cos();
+    let (sin_y, cos_y) = angle.y.sin_cos();
+    let (sin_z, cos_z) = angle.z.sin_cos();
+
+    let rotated_x = Vec3::new(
+        value.x,
+        cos_x * value.y - sin_x * value.z,
+        sin_x * value.y + cos_x * value.z,
+    );
+    let rotated_y = Vec3::new(
+        cos_y * rotated_x.x + sin_y * rotated_x.z,
+        rotated_x.y,
+        -sin_y * rotated_x.x + cos_y * rotated_x.z,
+    );
+    Vec3::new(
+        cos_z * rotated_y.x - sin_z * rotated_y.y,
+        sin_z * rotated_y.x + cos_z * rotated_y.y,
+        rotated_y.z,
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{
+        ClusterBuildConfig, SelectionConfig, SurfelClusterTree, VisibilityError,
+        VisibilityView,
+    };
+    use crate::geometry::{
+        implicit::Vec3,
+        sampling::Surfel,
+    };
+
+    fn surfel(position: Vec3, normal: Vec3, radius: f32, material_id: u32) -> Surfel {
+        Surfel {
+            position,
+            normal,
+            radius,
+            material_id,
+        }
+    }
+
+    fn view() -> VisibilityView {
+        VisibilityView::new(
+            Vec3::ZERO,
+            Vec3::ZERO,
+            Vec3::ZERO,
+            Vec3::new(0.0, 0.0, 10.0),
+            0.05,
+            20.0,
+            800,
+            600,
+        )
+    }
+
+    fn build_config(leaf_capacity: usize) -> ClusterBuildConfig {
+        ClusterBuildConfig {
+            leaf_capacity,
+            max_depth: 20,
+        }
+    }
+
+    #[test]
+    fn empty_and_invalid_inputs_are_rejected() {
+        assert_eq!(
+            SurfelClusterTree::build(&[], ClusterBuildConfig::default()).err(),
+            Some(VisibilityError::EmptyInput)
+        );
+        let invalid = [surfel(Vec3::ZERO, Vec3::ZERO, 0.1, 1)];
+        assert_eq!(
+            SurfelClusterTree::build(&invalid, ClusterBuildConfig::default()).err(),
+            Some(VisibilityError::InvalidSurfel { index: 0 })
+        );
+    }
+
+    #[test]
+    fn fixed_density_mode_preserves_every_visible_source_surfel_and_order() {
+        let source: Vec<Surfel> = (0..12)
+            .map(|index| {
+                surfel(
+                    Vec3::new(index as f32 * 0.01, 0.0, 0.0),
+                    Vec3::new(0.0, 0.0, 1.0),
+                    0.004,
+                    1,
+                )
+            })
+            .collect();
+        let tree = SurfelClusterTree::build(&source, build_config(3)).unwrap();
+        let result = tree.select(
+            view(),
+            SelectionConfig {
+                target_projected_diameter_pixels: 0.001,
+                ..SelectionConfig::default()
+            },
+        ).unwrap();
+        assert_eq!(result.surfels, source);
+        assert_eq!(result.stats.output_surfels, source.len());
+        assert_eq!(result.stats.collapsed_clusters, 0);
+        assert_eq!(result.stats.culled_surfels, 0);
+    }
+
+    #[test]
+    fn subpixel_planar_uniform_material_cluster_collapses() {
+        let source: Vec<Surfel> = (0..4)
+            .flat_map(|y| {
+                (0..4).map(move |x| {
+                    surfel(
+                        Vec3::new(x as f32 * 0.006, y as f32 * 0.006, 0.0),
+                        Vec3::new(0.0, 0.0, 1.0),
+                        0.002,
+                        7,
+                    )
+                })
+            })
+            .collect();
+        let tree = SurfelClusterTree::build(&source, build_config(4)).unwrap();
+        let result = tree.select(view(), SelectionConfig::default()).unwrap();
+        assert_eq!(result.surfels.len(), 1);
+        assert_eq!(result.stats.collapsed_clusters, 1);
+        assert_eq!(result.stats.represented_surfels, source.len());
+        let representative = result.surfels[0];
+        assert_eq!(representative.material_id, 7);
+        assert!(representative.radius >= 0.0);
+    }
+
+    #[test]
+    fn mixed_material_cluster_is_never_collapsed() {
+        let source = [
+            surfel(Vec3::new(0.0, 0.0, 0.0), Vec3::new(0.0, 0.0, 1.0), 0.002, 1),
+            surfel(Vec3::new(0.004, 0.0, 0.0), Vec3::new(0.0, 0.0, 1.0), 0.002, 2),
+        ];
+        let tree = SurfelClusterTree::build(&source, build_config(4)).unwrap();
+        let result = tree.select(view(), SelectionConfig::default()).unwrap();
+        assert_eq!(result.surfels, source);
+        assert_eq!(result.stats.collapsed_clusters, 0);
+    }
+
+    #[test]
+    fn normal_discontinuity_prevents_collapse() {
+        let source = [
+            surfel(Vec3::new(0.0, 0.0, 0.0), Vec3::new(0.0, 0.0, 1.0), 0.002, 1),
+            surfel(Vec3::new(0.004, 0.0, 0.0), Vec3::new(0.0, 0.0, -1.0), 0.002, 1),
+        ];
+        let tree = SurfelClusterTree::build(&source, build_config(4)).unwrap();
+        let result = tree.select(view(), SelectionConfig::default()).unwrap();
+        assert_eq!(result.surfels, source);
+        assert_eq!(result.stats.collapsed_clusters, 0);
+    }
+
+    #[test]
+    fn silhouette_guard_keeps_tangent_facing_clusters_at_full_density() {
+        let source: Vec<Surfel> = (0..8)
+            .map(|index| {
+                surfel(
+                    Vec3::new(index as f32 * 0.001, 0.0, 0.0),
+                    Vec3::new(1.0, 0.0, 0.0),
+                    0.001,
+                    1,
+                )
+            })
+            .collect();
+        let tree = SurfelClusterTree::build(&source, build_config(16)).unwrap();
+        let result = tree.select(view(), SelectionConfig::default()).unwrap();
+        assert_eq!(result.surfels, source);
+        assert_eq!(result.stats.collapsed_clusters, 0);
+    }
+
+    #[test]
+    fn offscreen_cluster_is_pruned_without_affecting_visible_cluster() {
+        let mut source = vec![
+            surfel(Vec3::ZERO, Vec3::new(0.0, 0.0, 1.0), 0.02, 1),
+            surfel(Vec3::new(0.05, 0.0, 0.0), Vec3::new(0.0, 0.0, 1.0), 0.02, 1),
+        ];
+        for index in 0..16 {
+            source.push(surfel(
+                Vec3::new(50.0 + index as f32 * 0.01, 0.0, 0.0),
+                Vec3::new(0.0, 0.0, 1.0),
+                0.02,
+                1,
+            ));
+        }
+        let tree = SurfelClusterTree::build(&source, build_config(2)).unwrap();
+        let result = tree.select(
+            view(),
+            SelectionConfig {
+                target_projected_diameter_pixels: 0.1,
+                ..SelectionConfig::default()
+            },
+        ).unwrap();
+        assert_eq!(result.surfels.len(), 2);
+        assert!(result.stats.culled_clusters > 0);
+        assert_eq!(result.stats.culled_surfels, 16);
+    }
+
+    #[test]
+    fn clusters_behind_the_near_plane_are_pruned_conservatively() {
+        let source = [
+            surfel(Vec3::new(0.0, 0.0, 9.98), Vec3::new(0.0, 0.0, 1.0), 0.01, 1),
+            surfel(Vec3::new(0.01, 0.0, 9.98), Vec3::new(0.0, 0.0, 1.0), 0.01, 1),
+        ];
+        let tree = SurfelClusterTree::build(&source, build_config(4)).unwrap();
+        let result = tree.select(view(), SelectionConfig::default()).unwrap();
+        assert!(result.surfels.is_empty());
+        assert_eq!(result.stats.culled_surfels, source.len());
+    }
+
+    #[test]
+    fn invalid_view_and_thresholds_are_rejected() {
+        let source = [surfel(Vec3::ZERO, Vec3::new(0.0, 0.0, 1.0), 0.01, 1)];
+        let tree = SurfelClusterTree::build(&source, ClusterBuildConfig::default()).unwrap();
+        let mut invalid_view = view();
+        invalid_view.viewport_width = 0;
+        assert_eq!(
+            tree.select(invalid_view, SelectionConfig::default()).err(),
+            Some(VisibilityError::InvalidView)
+        );
+        assert_eq!(
+            tree.select(
+                view(),
+                SelectionConfig {
+                    target_projected_diameter_pixels: 0.0,
+                    ..SelectionConfig::default()
+                }
+            ).err(),
+            Some(VisibilityError::InvalidSelectionConfig)
+        );
+    }
+
+
+    #[test]
+    fn overflowing_projection_bounds_fail_open_instead_of_culling() {
+        let source = [surfel(
+            Vec3::ZERO,
+            Vec3::new(0.0, 0.0, 1.0),
+            4.0,
+            1,
+        )];
+        let tree = SurfelClusterTree::build(&source, ClusterBuildConfig::default()).unwrap();
+        let mut extreme_view = view();
+        extreme_view.projection_scale = f32::MAX;
+        let result = tree.select(extreme_view, SelectionConfig::default()).unwrap();
+        assert_eq!(result.surfels, source);
+        assert_eq!(result.stats.culled_surfels, 0);
+    }
+
+    #[test]
+    fn selection_remains_in_source_order_after_spatial_partitioning() {
+        let source = [
+            surfel(Vec3::new(0.04, 0.0, 0.0), Vec3::new(0.0, 0.0, 1.0), 0.001, 1),
+            surfel(Vec3::new(-0.04, 0.0, 0.0), Vec3::new(0.0, 0.0, 1.0), 0.001, 1),
+            surfel(Vec3::new(0.02, 0.0, 0.0), Vec3::new(0.0, 0.0, 1.0), 0.001, 1),
+            surfel(Vec3::new(-0.02, 0.0, 0.0), Vec3::new(0.0, 0.0, 1.0), 0.001, 1),
+        ];
+        let tree = SurfelClusterTree::build(&source, build_config(2)).unwrap();
+        let result = tree.select(
+            view(),
+            SelectionConfig {
+                target_projected_diameter_pixels: 0.0001,
+                ..SelectionConfig::default()
+            },
+        ).unwrap();
+        assert_eq!(result.surfels, source);
+    }
+}

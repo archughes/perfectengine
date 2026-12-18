@@ -1,7 +1,7 @@
 # PerfectEngine Development Roadmap
 
-**Current baseline:** Phases 6–10 are complete and merged to `main`. Native WGPU oriented surfels are the no-argument renderer default.  
-**Next planned phase:** Phase 11 — Renderer Stabilization and Visual Coverage.  
+**Current baseline:** Phases 6–10 are complete and merged to `main`; Phase 11 visual qualification is complete on `phase/11-renderer-stabilization`. Native WGPU oriented surfels remain the no-argument renderer default.  
+**Current work:** Phase 12 — Adaptive Surfel Density and Visibility on `phase/12-adaptive-surfel-density-visibility`.  
 **Roadmap scope:** Phases 11–20.
 
 This roadmap is an evidence-gated sequence, not a commitment to implement every proposed subsystem regardless of results. Each major research track has an explicit decision point. In particular, the custom surfel collider is intended to compete fairly with Rapier; it is not presumed to replace Rapier.
@@ -35,7 +35,7 @@ The new collider research below is a separately scoped effort. It does not retro
 
 ### Phase 11 — Renderer Stabilization and Visual Coverage
 
-**Status:** In progress on `phase/11-renderer-stabilization`. The original 11-fixture suite and target-machine visual/interactive checks were reported complete by the user. The current branch extends coverage with a hierarchical procedural-object scene, explicit coplanar ownership, and a documented single-front-layer transparency rule; the expanded 18-fixture suite (144 camera/light views) still needs a fresh run.
+**Status:** Visual qualification complete on `phase/11-renderer-stabilization`. The user reports the full 18-fixture / 144-view capture set has been run and all captures visually verified. Reported minimum IoU, CPU recall, and GPU precision are 1.0000; contour p95 is 0.00 px. The provided qualification excerpt did not include the complete all-target test/build/smoke console, so that evidence is not claimed here.
 
 **Goal:** establish where the adopted renderer is reliable, where it has visual limitations, and which defects should drive subsequent work.
 
@@ -51,6 +51,8 @@ The new collider research below is a separately scoped effort. It does not retro
 **Exit gate:** no known release-blocking renderer, camera, lighting, or resize defects in the qualified target matrix. Any accepted visual limitations are documented with reproduction scenes.
 
 ### Phase 12 — Adaptive Surfel Density and Visibility
+
+**Status:** Initial CPU hierarchy/visibility prototype in progress on `phase/12-adaptive-surfel-density-visibility`; compile, target-machine, visual-error, temporal, and end-to-end performance gates remain open.
 
 **Goal:** reduce work for surfels that do not materially contribute to the final image while preserving silhouette and surface detail.
 
@@ -225,4 +227,4 @@ A complete custom physics solver is not required for a collider GO. It must earn
 
 ## Immediate next step
 
-Finish the expanded Phase 11 build/test/capture run and inspect its newly added scene, tie, transparency, scale, cavity, and channel artifacts. Preserve the user-reported historical visual and interactive checks; use the completed fixture set as the baseline for Phase 12 and the later collider competition.
+Qualify the Phase 12 deterministic cluster selector on the target Windows/Vulkan machine. Compare it against the fixed-density Phase 11 renderer on the same fixtures and camera/light views, add continuous camera sweeps for threshold stability, then measure the full cost including CPU selection, GPU input updates, rendering, and presentation. Do not promote the selector or change the default renderer until its image-error and end-to-end performance gates pass.

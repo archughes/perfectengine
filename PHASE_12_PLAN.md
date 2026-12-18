@@ -1,0 +1,72 @@
+# Phase 12 — Adaptive Surfel Density and Visibility
+
+**Branch:** phase/12-adaptive-surfel-density-visibility  
+**Parent:** Phase 11 renderer stabilization  
+**Status:** Prototype implementation; qualification pending.
+
+## Goal
+
+Reduce per-frame surfel work when a cluster is outside the view or when multiple small, coherent surfels can be represented by one conservative candidate. Preserve the Phase 11 fixed-density renderer as the image-quality reference and production fallback until the prototype passes target-machine comparison.
+
+## Scope and staged implementation
+
+### 12A — Deterministic hierarchy and conservative visibility (prototype)
+
+- Build a deterministic binary hierarchy over an immutable surfel snapshot using longest-axis median splits.
+- Store source ranges, a support sphere enclosing every source surfel disk, a candidate representative, normal-cone metadata, material uniformity, and stable first-source index.
+- Cull a node only when its support sphere is wholly outside the projected viewport or wholly behind the renderer's near-depth threshold.
+- Fail open on non-finite intermediate projection values; uncertain bounds must retain work.
+- Preserve source ordering after traversal so equal-depth ownership and deterministic output remain stable.
+- Keep this API independent from the application renderer and default path.
+
+### 12B — Conservative view-dependent cluster reduction
+
+A cluster may collapse to one representative only when all conditions hold:
+
+1. It contains at least two source surfels.
+2. All source surfels use the same material ID.
+3. Its normal cone is narrow enough to meet the configured cosine threshold.
+4. Its maximum support diameter is within the projected pixel threshold.
+5. The complete normal cone stays away from the view tangent/silhouette guard band.
+
+Otherwise descend into children or retain visible source surfels individually. Mixed materials, normal discontinuities, and silhouette-facing clusters are never collapsed by the current selector.
+
+### 12C — Quality and temporal qualification
+
+- Compare full-density and selected CPU/GPU images across the Phase 11 fixture family and eight camera/light views.
+- Track coverage/IoU, precision/recall, contour p95, max byte/shading error, and per-fixture outliers.
+- Add camera sweeps that cross cluster screen-size and silhouette thresholds; record frame-to-frame changes and visible popping.
+- Add stable transition/hysteresis only if the deterministic selector demonstrates unacceptable threshold flicker; keep hysteresis bounded and test camera reversal.
+- Measure hierarchy build/update time, per-view query time, selected count, GPU upload/rebuild cost, GPU stage time, memory, and complete frame time.
+- Test at least the GTX 650/Vulkan target. Preserve full-density input as a side-by-side baseline and fallback.
+
+## Current prototype behavior
+
+geometry::visibility::SurfelClusterTree implements the deterministic hierarchy, conservative support spheres, viewport/near-plane culling, material and normal-coherence checks, a projected-size threshold, silhouette protection, and stable source ordering. Its unit tests cover those decisions and fixed-density fallback behavior.
+
+scripts/benchmark-phase12-visibility.ps1 runs the Rust test suite and a CPU selector microbenchmark across eight object orientations for sphere, rounded-box, or capsule input. The microbenchmark reports sampler build time, hierarchy build time, per-view query time, cull/collapse counts, represented sample count, and reduction relative to the visible fixed-density selection.
+
+The current prototype is deliberately not connected to either renderer. This avoids hiding the GPU buffer re-upload, per-view CPU selection, and visual-error costs behind a headline reduction number.
+
+## Error budget and promotion gates
+
+The current selector is experimental, not yet assigned a passing image-error budget. Promotion requires all of the following:
+
+- No unexplained missing visible clusters or false culls in adversarial/offscreen/near-plane tests.
+- Full-density Phase 11 mode remains bit-for-bit available as a reference.
+- On every selected fixture/view, establish a project-approved image-error budget using the Phase 7/8 metric definitions; do not loosen existing thresholds silently.
+- No unacceptable temporal popping during continuous camera movement and reversal.
+- Repeatable reduction in selected visible surfels on representative scenes, not only a synthetic planar patch.
+- End-to-end frame-time improvement after CPU selection, upload/rebuild, GPU render, and presentation costs are included.
+- Record memory and hierarchy construction/update costs; a smaller draw list alone is insufficient.
+- Any cluster crossing material, normal, depth, or silhouette boundaries must refine rather than collapse.
+
+Until these gates pass, no default renderer switch and no removal of fixed-density behavior.
+
+## Non-goals
+
+- No custom collider, Rapier integration, or collision representation changes.
+- No material/lighting model changes (Phase 13).
+- No full scene/asset pipeline or streaming work (Phases 19–20).
+- No assumption that GPU-side culling is automatically faster than CPU selection.
+- No general transparency changes; Phase 11's single-front-layer rule remains unchanged.
