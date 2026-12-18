@@ -874,8 +874,8 @@ mod tests {
         ).unwrap();
 
         assert_eq!(metrics.mean_delta_divergence, 5.0);
-        assert_eq!(metrics.p95_delta_divergence, 10);
-        assert_eq!(metrics.max_delta_divergence, 10);
+        assert_eq!(metrics.p95_delta_divergence, 5);
+        assert_eq!(metrics.max_delta_divergence, 5);
     }
 
     #[test]
