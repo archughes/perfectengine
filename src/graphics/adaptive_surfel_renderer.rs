@@ -571,7 +571,9 @@ mod tests {
         let source = (0..4)
             .flat_map(|y| {
                 (0..4).map(move |x| RenderSurfel {
-                    position: SurfelVec3::new(x as f32, y as f32, 0.0),
+                    // Four-pixel spacing makes this a genuinely broad patch: omitting
+                    // a source sample must exceed the runtime's one-pixel coverage budget.
+                    position: SurfelVec3::new(x as f32 * 4.0, y as f32 * 4.0, 0.0),
                     normal: SurfelVec3::new(0.0, 0.0, 1.0),
                     radius: 0.05,
                     color: [0.3, 0.6, 0.9, 1.0],
