@@ -830,7 +830,7 @@ The scene-level visibility cache now checks its field, sampler, bounds, topology
 Added an explicitly selected CPU runtime for the Phase 12 visibility hierarchy:
 
 - Launch with `renderer=surfel-adaptive-cpu`. Example: `cargo run --release -- renderer=surfel-adaptive-cpu surfel-demo`.
-- The runtime uses the last measured twelve-representative Sphere operating point: 24 px target projected diameter, 0.975 minimum normal cosine, 301 world-unit maximum depth span, and the existing silhouette guard. These are benchmark-derived experimental values, not a claim of generally optimal thresholds.
+- The first live Field Demo revealed visible holes at the benchmark's 24 px cluster threshold. The runtime now uses a coverage-first 4 px target projected diameter, with the same 0.975 normal cosine, 301 world-unit maximum depth span, and unchanged silhouette guard. The 24 px value remains only the Sphere benchmark operating point; the new 4 px runtime setting is conservative and awaits a fresh Field Demo comparison.
 - The runtime builds a hierarchy from the active scene's oriented-surfel snapshot and evaluates view-dependent visibility against the live object rotation, camera rotation/position, projection scale, near plane, and current viewport on every frame.
 - Selected source representatives are converted back to render surfels and replace the CPU renderer's active set each frame. The fixed-density `surfel-cpu` renderer and native `surfel-gpu` renderer are unchanged and remain separate modes; the application default is unchanged.
 - Exact RGBA colors are assigned stable material IDs before hierarchy construction. Mixed-color clusters therefore cannot collapse into one representative, preserving material and alpha boundaries.
