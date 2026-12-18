@@ -72,9 +72,9 @@ Fixtures should be deterministic, named, parameterized, and independently addres
 
 ## Production-style object composition
 
-`geometry::scene::ProceduralScene` now holds independently revisioned `ProceduralGeometry` objects. Each object keeps its own sampler/bounds/revision-keyed cache; scene sampling rebuilds them independently and flattens cached surfels in stable insertion order. Objects can be inspected, mutated, added, and removed. The `procedural-object-scene` fixture exercises three independently transformed objects with separate materials through both CPU and native WGPU renderers.
+`geometry::scene::ProceduralScene` now holds a depth-first hierarchy of `SceneNode` objects. Nodes may carry a `ProceduralGeometry`, act as transform parents, and own children. Each geometry retains an independent world-space cache keyed by field revision, the complete root-to-node transform path, sampler configuration, and bounds. Moving an ancestor invalidates only affected descendants; flattening is stable in node/child insertion order. Nodes and geometry can be added, inspected, mutated, and removed. The `procedural-object-scene` fixture exercises nested transformed children plus a separate root object through both CPU and native WGPU renderers.
 
-This is a flat production-object scene collection, not yet a hierarchical scene graph with parent/child transforms, instancing, culling, or shared GPU asset residency. Those belong to the later scene/asset and scalability phases.
+This is a procedural geometry scene graph, not yet the full scene/asset pipeline: there are no shared GPU geometry/material resources, instancing, camera/light nodes, spatial culling, or asynchronous asset loading. Those belong to the later scene/asset and scalability phases.
 
 ## Coplanar ownership rule
 
