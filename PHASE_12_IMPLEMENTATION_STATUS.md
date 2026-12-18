@@ -1,66 +1,77 @@
 # Phase 12 — Adaptive Surfel Density and Visibility
 
-**Status:** 12A/12B deterministic CPU prototype implemented; dropdown and benchmark fixture coverage expanded; CPU image-comparison and selector-orbit diagnostics implemented. Windows baseline validation passed before the latest changes (76 tests; both release binaries built; Native WGPU app launched). A subsequent all-target run reported 122 passed / 1 failed: the new transparency dropdown entry had been inserted twice. The duplicate catalogue entry was removed in commit `5c402f`; this correction still needs a fresh Windows run. Target-machine image metrics, temporal behavior, native GPU cost, and end-to-end performance qualification remain pending.  
+**Status:** 12A/12B CPU selector prototype and Phase 12C comparison tooling are implemented. Windows validation now reports 78 tests passed, and the focused Thin Limit Slab image/temporal benchmark completed successfully. That fixture retained all visible surfels in every view, producing identical fixed/adaptive images and zero temporal divergence; it validates conservative retention but demonstrates no performance reduction. Dense planar reduction, the full fixture matrix, native WGPU costs, and end-to-end performance remain unqualified.  
 **Branch:** phase/12-adaptive-surfel-density-visibility  
-**Parent commit:** fc9ea6b9c92cb28cd178ce64bab7f5257b15a266
+**Parent commit:** fc9ea6b9c92cb28cd178ce64bab7f5257b15a266  
+**Current branch head at this update:** e41807b27b74839570eddd1ce4c1e7209e01956d
 
 ## Implemented in the prototype
 
 - Deterministic longest-axis median-split hierarchy over an immutable source surfel array.
-- Per-node support sphere that encloses each source surfel's support disk.
+- Per-node support sphere enclosing each source surfel's support disk.
 - Representative position/normal, conservative normal-cone bound, material-uniformity flag, source range, and stable source-order key.
 - Conservative viewport and near-plane pruning with fail-open handling for non-finite projected intermediates.
 - View-dependent cluster collapse only for small, same-material, normal-coherent clusters whose view-space depth span remains within tolerance and whose normal cone stays away from the silhouette guard band.
-- Stable output ordering, selection statistics, input validation, and unit tests covering invalid data, fixed-density behavior, planar collapse, material/normal/depth discontinuities, silhouettes, offscreen/near-plane rejection, and stable order.
+- Stable output ordering, selection statistics, validation, and unit tests covering invalid data, fixed-density behavior, planar collapse, material/normal/depth discontinuities, silhouettes, offscreen/near-plane rejection, and stable order.
 
 ## Live application viewer
 
-- The default `perfectengine` application now has a top-left FPS badge and a scene dropdown backed by a renderer-independent interactive fixture catalogue.
-- Selecting a scene clears and replaces the live renderer contents. The menu includes the Teapot + Cube baseline, individual assets, one canonical entry for each simple primitive, every Phase 11 geometry/render fixture, and synthetic benchmark stress cases.
-- Removed redundant `Field Object: Sphere`, `Field Object: Rounded Box`, and `Field Object: Capsule` aliases; removed the misleading `Field Object: Cutout` entry, which was only a small solid sphere.
-- Added benchmark profiles for a 350k synthetic sphere, synthetic cube, high-overlap data, large splats, and 8x duplicated independent-overlap layers.
-- The live viewer still uses coarser sampling where appropriate; qualification inputs are built separately with caller-selected sampling error so the selector is compared at Phase 11's 0.15 normalized sampling target by default.
-- Projection defaults are mode-aware: geometry fixtures scaled by 100 use 0.64 pixels per scaled world unit (64 pixels per original unit); the retained unit-scale `--shape` benchmark uses 18 pixels per unit. `-ProjectionScale` overrides auto selection.
-- HUD input is kept separate from camera dragging; mouse wheel scrolls the open menu and retains its normal light-intensity behavior when the menu is closed.
-- All four renderer modes draw the overlay through SDL after presenting the scene texture. Legacy Pixel renderers receive the calibrated surfel-to-Pixel adapter for geometry fixtures.
-- The default fixed-density renderer path is unchanged; the Phase 12 hierarchy is not enabled by scene selection.
+- The default `perfectengine` application has a top-left FPS badge and a scene dropdown backed by a renderer-independent fixture catalogue.
+- The menu includes the Teapot + Cube baseline, individual assets, canonical primitives, Phase 11 geometry/render fixtures, and synthetic benchmark stress cases. `Transparency: Single Layer` is placed on the first dropdown page.
+- Selecting a scene replaces the renderer contents. HUD input is separate from camera dragging; wheel scrolling is bounded and context-dependent.
+- Qualification inputs use caller-selected sampling error; the live viewer uses coarser sampling where appropriate.
+- The default fixed-density renderer path is unchanged. The Phase 12 hierarchy is not enabled by scene selection.
 
-## Phase 12C diagnostics added
+## Phase 12C diagnostics
 
-- Expanded `phase12-visibility-benchmark` from three primitive-only inputs to the geometry-backed Phase 11 fixture family plus synthetic stress profiles and the coplanar depth-tie fixture.
-- Retained `--shape sphere|rounded-box|capsule` for compatibility; added `--fixture <name>` and `--all-fixtures`.
-- Added a deterministic 32-step orbit that reports adjacent selected-set Jaccard churn and selected-count changes.
-- Added optional `-TemporalComparison` / `--temporal-comparison`: the same 32 camera poses render fixed-density and adaptive CPU frames, then compare signed per-channel frame-to-frame changes. It reports mean fixed/adaptive motion deltas plus mean, p95, and max temporal delta divergence. This is a diagnostic, not a perceptual metric or approved pass threshold.
-- Added optional CPU image comparison (`-RenderComparison`) using the production off-screen oriented-surfel rasterizer. It compares the visible fixed-density result with adaptive output across four Phase 11 camera orientations and two light placements, reporting IoU, recall, precision, contour p95, byte/shading errors, and comparison time.
-- Image comparison uses the fixed-density renderer output as its reference; it does not establish agreement with the analytic surface, native WGPU parity, or end-to-end performance.
-- The all-fixture selector sweep intentionally excludes Teapot/Cube asset loading and `Transparency: Single Layer`; the latter's alpha values are not represented by the current `Surfel` record.
+- Retained `--shape sphere|rounded-box|capsule`; added `--fixture <name>` and `--all-fixtures`.
+- Added hierarchy/source-memory/query/reduction statistics and a 32-step selector-membership orbit with Jaccard churn and selected-count deltas.
+- Added optional CPU image comparison using the production off-screen oriented-surfel rasterizer across four camera orientations × two light placements. It reports mask IoU, recall, precision, contour p95, byte/shading errors, and comparison time.
+- Added optional 32-step temporal comparison of signed per-channel frame-to-frame changes. It reports mean fixed/adaptive motion deltas and mean/p95/max temporal divergence. This is diagnostic only; no perceptual pass threshold has been assigned.
+- CPU comparisons measure selector-induced changes relative to fixed-density CPU rendering, not analytic ground truth, native WGPU parity, or end-to-end frame time.
+- The all-fixture selector sweep excludes Teapot/Cube asset loading and the transparency fixture because alpha is not represented by the current `Surfel` record.
+
+## Windows validation received
+
+### Test and executable
+
+- `cargo test --all-targets`: the latest user-reported run passed **78 tests, 0 failed**.
+- The release `phase12-visibility-benchmark` executable compiled and ran successfully.
+- Earlier user-reported validation also built the release `perfectengine` binary and launched the app in Native WGPU mode. The latest 78-test run does not independently repeat that application launch.
+
+### Thin Limit Slab — `-RenderComparison -TemporalComparison`
+
+- Source: 1,172 surfels; hierarchy: 127 nodes.
+- Across front, three-quarter, grazing, and rotated views: 1,172 visible fixed-density surfels and 1,172 adaptive outputs; 0% reduction, 0 collapsed clusters, and 0 culled clusters.
+- All eight CPU image comparisons were exact: IoU, recall, and precision all 1.0; contour p95 0 px; byte and shading errors 0.
+- The 32-step camera sweep showed 0 adjacent selector churn and 0 temporal frame-delta divergence.
+- Aggregate query time: 2.234 ms fixed versus 2.228 ms adaptive. This is effectively no performance change and is not evidence of a useful speedup.
+
+Interpretation: this is a successful conservative thin-feature retention result. It is not evidence that the selector reduces work on representative dense geometry. No default thresholds should be relaxed based on this single fixture.
 
 ## Not yet qualified
 
-- Windows `cargo test --all-targets` passes (76 passed, 0 failed); `perfectengine` and `phase12-visibility-benchmark` release builds pass, and the application was launched in Native WGPU mode.
+- A dense, planar workload has not yet demonstrated nonzero adaptive reduction with acceptable image error.
+- The full geometry-backed and synthetic fixture matrix has not yet been reviewed.
 - The selector is not connected to the CPU or native WGPU production renderer.
-- The CPU fixed-density versus adaptive image-comparison path is implemented, but no target-machine image metrics have been run or reviewed yet.
-- No analytic-reference comparison or native WGPU fixed-density/adaptive image comparison exists yet.
-- Image-space temporal comparison is now implemented but has not yet been run on the target machine; inspect its per-step output and compare it with the existing membership orbit.
-- GPU input re-upload, GPU stage, memory, and end-to-end frame costs have not been measured.
+- No analytic-reference or native WGPU fixed-density/adaptive comparison exists.
+- GPU re-upload/rebuild, GPU stage, GPU memory, and end-to-end presentation costs have not been measured.
 - No production/default behavior has changed.
 
-## Immediate qualification
+## Next targeted qualification
 
-First compile and test all targets, then run a representative thin-feature comparison:
+Run a synthetic planar cube with an exploratory threshold large enough to include clusters of the fixture's authored surfels:
 
-~~~powershell
-cargo test --all-targets
-cargo build --release --bin perfectengine
-cargo build --release --bin phase12-visibility-benchmark
-.\scripts\benchmark-phase12-visibility.ps1 -Fixture "Thin Limit Slab" -RenderComparison
-.\scripts\benchmark-phase12-visibility.ps1 -Fixture "Thin Limit Slab" -TemporalComparison
-~~~
+```powershell
+.\scripts\benchmark-phase12-visibility.ps1 -Fixture "Benchmark: Synthetic Cube" -TargetPixels 16 -RenderComparison
+```
 
-Run the full geometry-backed Phase 11 and synthetic stress matrix:
+This is a diagnostic threshold experiment, not a proposed default. Review selected-count reduction, every view's mask/contour/shading errors, and query time. Only if it demonstrates useful reduction without unacceptable image changes, run:
 
-~~~powershell
-.\scripts\benchmark-phase12-visibility.ps1 -AllFixtures -RenderComparison
-~~~
+```powershell
+.\scripts\benchmark-phase12-visibility.ps1 -Fixture "Benchmark: Synthetic Cube" -TargetPixels 16 -TemporalComparison
+```
 
-The complete matrix is intentionally heavier, especially for the 350k-sphere and 8x-overlap cases. Review image metrics, the selector-membership orbit, and temporal frame-delta divergence together; none is a pass by itself. Phase 12 still requires image-space temporal testing, native WGPU cost/quality comparison, memory/upload accounting, and end-to-end savings before promotion.
+Then run the complete fixture sweep with `-AllFixtures -RenderComparison`. That matrix is intentionally heavier, especially for the 350k-sphere and 8x-overlap profiles.
+
+Phase 12 still requires image-space temporal review on representative reduced fixtures, native WGPU selection/upload/render comparison, memory/upload accounting, and end-to-end savings before promotion. Fixed-density behavior remains the production reference and fallback.
