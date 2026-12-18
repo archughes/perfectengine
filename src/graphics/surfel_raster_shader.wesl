@@ -110,6 +110,12 @@ fn visit_footprint(surfel: TransformedSurfel, local_index: u32, stage: u32) {
     let depth_key = ordered_float_bits(screen.z);
     let global_index = batch.base_index + local_index;
     let alpha = clamp(surfel.color.a, 0.0, 1.0);
+    if (stage <= 1u && alpha < 1.0) {
+        return;
+    }
+    if (stage >= 2u && !(alpha > 0.0 && alpha < 1.0)) {
+        return;
+    }
 
     // Match the CPU reference's crisp one-pixel representation below 0.75 px.
     if (surfel.world_position_radius.w * abs(screen.w) < 0.75) {
