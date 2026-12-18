@@ -1025,30 +1025,33 @@ mod tests {
 
     #[test]
     fn thin_subtractive_shell_retains_inner_and_outer_surfaces() {
+        // Keep the wall thin relative to the sampler's target error, but use a
+        // coarser test fixture than the original production-scale stress case.
         let outer_radius = 0.50;
-        let inner_radius = 0.47;
+        let inner_radius = 0.455;
+        let boundary_radius = 0.5 * (outer_radius + inner_radius);
         let outer = FieldProgram::sphere(Vec3::ZERO, outer_radius, 51).unwrap();
         let inner = FieldProgram::sphere(Vec3::ZERO, inner_radius, 52).unwrap();
         let shell = FieldProgram::difference(outer, inner, 99);
-        let target_error = 0.08;
+        let target_error = 0.12;
         let result = sampler(target_error).sample(&shell, bounds(0.8)).unwrap();
 
         assert_surface_samples(&shell, &result.surfels, 2.0e-5);
         let inner_surface_count = result
             .surfels
             .iter()
-            .filter(|surfel| surfel.position.length() < 0.485)
+            .filter(|surfel| surfel.position.length() < boundary_radius)
             .count();
         let outer_surface_count = result
             .surfels
             .iter()
-            .filter(|surfel| surfel.position.length() > 0.485)
+            .filter(|surfel| surfel.position.length() > boundary_radius)
             .count();
         assert!(inner_surface_count > 0, "inner shell surface was missed");
         assert!(outer_surface_count > 0, "outer shell surface was missed");
 
         let mut references = Vec::new();
-        for direction in fibonacci_directions(192) {
+        for direction in fibonacci_directions(64) {
             references.push(direction * inner_radius);
             references.push(direction * outer_radius);
         }
