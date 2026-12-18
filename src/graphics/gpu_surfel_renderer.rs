@@ -112,11 +112,15 @@ struct SurfelPipelines {
     depth: wgpu::ComputePipeline,
     owner: wgpu::ComputePipeline,
     resolve: wgpu::ComputePipeline,
+    transparent_depth: wgpu::ComputePipeline,
+    transparent_owner: wgpu::ComputePipeline,
+    transparent_resolve: wgpu::ComputePipeline,
 }
 
 struct FrameBuffers {
     depth: Buffer,
     owners: Buffer,
+    transparency: Buffer,
     image: Buffer,
     staging: Buffer,
 }
@@ -135,6 +139,13 @@ impl FrameBuffers {
             owners: device.create_buffer(&wgpu::BufferDescriptor {
                 label: Some("Surfel Winning Indices"),
                 size: byte_count,
+                usage: storage_usage,
+                mapped_at_creation: false,
+            }),
+            // Two u32 lanes per pixel: nearest translucent depth key, then owner index.
+            transparency: device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some("Surfel Transparency Depth and Owner"),
+                size: byte_count * 2,
                 usage: storage_usage,
                 mapped_at_creation: false,
             }),
@@ -164,10 +175,13 @@ struct SurfelBatch {
     depth_bind_group: wgpu::BindGroup,
     owner_bind_group: wgpu::BindGroup,
     resolve_bind_group: wgpu::BindGroup,
+    transparent_depth_bind_group: wgpu::BindGroup,
+    transparent_owner_bind_group: wgpu::BindGroup,
+    transparent_resolve_bind_group: wgpu::BindGroup,
     surfel_count: usize,
 }
 
-const GPU_PROFILE_QUERY_COUNT: u32 = 10;
+const GPU_PROFILE_QUERY_COUNT: u32 = 16;
 
 struct GpuTimestampProfiler {
     query_set: wgpu::QuerySet,
@@ -183,6 +197,9 @@ pub struct GpuStageTimings {
     pub depth_ms: f64,
     pub owner_ms: f64,
     pub shade_ms: f64,
+    pub transparent_depth_ms: f64,
+    pub transparent_owner_ms: f64,
+    pub transparent_resolve_ms: f64,
 }
 
 impl GpuTimestampProfiler {
@@ -377,8 +394,8 @@ impl GpuSurfelFrameRenderer {
         {
             return Err("Adapter does not support the native surfel renderer's compute workgroups.".to_string());
         }
-        if limits.max_storage_buffers_per_shader_stage < 3 {
-            return Err("Adapter does not support the native surfel pipeline's three storage bindings.".to_string());
+        if limits.max_storage_buffers_per_shader_stage < 4 {
+            return Err("Adapter does not support the native surfel pipeline's four storage bindings.".to_string());
         }
 
         let batch_capacity = max_surfel_batch_size(
@@ -782,7 +799,15 @@ impl GpuSurfelFrameRenderer {
 
     fn rebind_batches(&mut self) {
         for batch in &mut self.batches {
-            let (transform, depth, owner, resolve) = create_batch_bind_groups(
+            let (
+                transform,
+                depth,
+                owner,
+                resolve,
+                transparent_depth,
+                transparent_owner,
+                transparent_resolve,
+            ) = create_batch_bind_groups(
                 &self.device,
                 &self.pipelines,
                 &self.uniforms,
@@ -795,6 +820,9 @@ impl GpuSurfelFrameRenderer {
             batch.depth_bind_group = depth;
             batch.owner_bind_group = owner;
             batch.resolve_bind_group = resolve;
+            batch.transparent_depth_bind_group = transparent_depth;
+            batch.transparent_owner_bind_group = transparent_owner;
+            batch.transparent_resolve_bind_group = transparent_resolve;
         }
     }
 }
@@ -940,6 +968,11 @@ fn create_pipelines(device: &wgpu::Device) -> SurfelPipelines {
         device,
         include_wesl!("surfel_resolve_shader"),
     );
+    let transparent_resolve_module = create_shader_module(
+        "Native Surfel Transparency Resolve Shader",
+        device,
+        include_wesl!("surfel_transparency_resolve_shader"),
+    );
 
     SurfelPipelines {
         clear: create_pipeline(device, "Native Surfel Clear Pipeline", &clear_module, "main"),
@@ -949,22 +982,25 @@ fn create_pipelines(device: &wgpu::Device) -> SurfelPipelines {
             &transform_module,
             "main",
         ),
-        depth: create_pipeline(
+        depth: create_pipeline(device, "Native Surfel Depth Pipeline", &raster_module, "depth_main"),
+        owner: create_pipeline(device, "Native Surfel Owner Pipeline", &raster_module, "owner_main"),
+        resolve: create_pipeline(device, "Native Surfel Resolve Pipeline", &resolve_module, "main"),
+        transparent_depth: create_pipeline(
             device,
-            "Native Surfel Depth Pipeline",
+            "Native Surfel Transparent Depth Pipeline",
             &raster_module,
-            "depth_main",
+            "transparent_depth_main",
         ),
-        owner: create_pipeline(
+        transparent_owner: create_pipeline(
             device,
-            "Native Surfel Owner Pipeline",
+            "Native Surfel Transparent Owner Pipeline",
             &raster_module,
-            "owner_main",
+            "transparent_owner_main",
         ),
-        resolve: create_pipeline(
+        transparent_resolve: create_pipeline(
             device,
-            "Native Surfel Resolve Pipeline",
-            &resolve_module,
+            "Native Surfel Transparent Resolve Pipeline",
+            &transparent_resolve_module,
             "main",
         ),
     }
@@ -1038,6 +1074,7 @@ fn create_clear_bind_group(
             wgpu::BindGroupEntry { binding: 1, resource: buffers.owners.as_entire_binding() },
             wgpu::BindGroupEntry { binding: 2, resource: buffers.image.as_entire_binding() },
             wgpu::BindGroupEntry { binding: 3, resource: params.as_entire_binding() },
+            wgpu::BindGroupEntry { binding: 4, resource: buffers.transparency.as_entire_binding() },
         ],
     })
 }
@@ -1051,6 +1088,9 @@ fn create_batch_bind_groups(
     transformed: &Buffer,
     params_buffer: &Buffer,
 ) -> (
+    wgpu::BindGroup,
+    wgpu::BindGroup,
+    wgpu::BindGroup,
     wgpu::BindGroup,
     wgpu::BindGroup,
     wgpu::BindGroup,
@@ -1078,16 +1118,19 @@ fn create_batch_bind_groups(
                 wgpu::BindGroupEntry { binding: 2, resource: frame_buffers.depth.as_entire_binding() },
                 wgpu::BindGroupEntry { binding: 3, resource: frame_buffers.owners.as_entire_binding() },
                 wgpu::BindGroupEntry { binding: 4, resource: params_buffer.as_entire_binding() },
+                wgpu::BindGroupEntry { binding: 5, resource: frame_buffers.transparency.as_entire_binding() },
             ],
         })
     };
-    let depth_bind_group = make_raster_group(
-        "Native Surfel Depth Bind Group",
-        &pipelines.depth,
+    let depth_bind_group = make_raster_group("Native Surfel Depth Bind Group", &pipelines.depth);
+    let owner_bind_group = make_raster_group("Native Surfel Owner Bind Group", &pipelines.owner);
+    let transparent_depth_bind_group = make_raster_group(
+        "Native Surfel Transparent Depth Bind Group",
+        &pipelines.transparent_depth,
     );
-    let owner_bind_group = make_raster_group(
-        "Native Surfel Owner Bind Group",
-        &pipelines.owner,
+    let transparent_owner_bind_group = make_raster_group(
+        "Native Surfel Transparent Owner Bind Group",
+        &pipelines.transparent_owner,
     );
 
     let resolve_layout = pipelines.resolve.get_bind_group_layout(0);
@@ -1103,11 +1146,27 @@ fn create_batch_bind_groups(
         ],
     });
 
+    let transparent_resolve_layout = pipelines.transparent_resolve.get_bind_group_layout(0);
+    let transparent_resolve_bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+        label: Some("Native Surfel Transparent Resolve Bind Group"),
+        layout: &transparent_resolve_layout,
+        entries: &[
+            wgpu::BindGroupEntry { binding: 0, resource: uniforms.as_entire_binding() },
+            wgpu::BindGroupEntry { binding: 1, resource: transformed.as_entire_binding() },
+            wgpu::BindGroupEntry { binding: 2, resource: frame_buffers.transparency.as_entire_binding() },
+            wgpu::BindGroupEntry { binding: 3, resource: frame_buffers.image.as_entire_binding() },
+            wgpu::BindGroupEntry { binding: 4, resource: params_buffer.as_entire_binding() },
+        ],
+    });
+
     (
         transform_bind_group,
         depth_bind_group,
         owner_bind_group,
         resolve_bind_group,
+        transparent_depth_bind_group,
+        transparent_owner_bind_group,
+        transparent_resolve_bind_group,
     )
 }
 
@@ -1144,8 +1203,15 @@ fn build_batches(
             contents: bytemuck::cast_slice(&[params]),
             usage: wgpu::BufferUsages::UNIFORM,
         });
-        let (transform_bind_group, depth_bind_group, owner_bind_group, resolve_bind_group) =
-            create_batch_bind_groups(
+        let (
+            transform_bind_group,
+            depth_bind_group,
+            owner_bind_group,
+            resolve_bind_group,
+            transparent_depth_bind_group,
+            transparent_owner_bind_group,
+            transparent_resolve_bind_group,
+        ) = create_batch_bind_groups(
                 device,
                 pipelines,
                 uniforms,
@@ -1163,6 +1229,9 @@ fn build_batches(
             depth_bind_group,
             owner_bind_group,
             resolve_bind_group,
+            transparent_depth_bind_group,
+            transparent_owner_bind_group,
+            transparent_resolve_bind_group,
             surfel_count: chunk.len(),
         });
     }
@@ -1220,7 +1289,13 @@ fn framebuffer_fits_limits(
     else {
         return false;
     };
-    bytes <= max_storage_buffer_binding_size as u64 && bytes <= max_buffer_size
+    let Some(transparency_bytes) = bytes.checked_mul(2) else {
+        return false;
+    };
+    bytes <= max_storage_buffer_binding_size as u64
+        && bytes <= max_buffer_size
+        && transparency_bytes <= max_storage_buffer_binding_size as u64
+        && transparency_bytes <= max_buffer_size
 }
 
 async fn request_device(
