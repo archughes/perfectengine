@@ -846,6 +846,72 @@ mod tests {
     }
 
     #[test]
+    fn nearest_translucent_surfel_blends_over_the_nearest_opaque_surface() {
+        let opaque_blue = RenderSurfel {
+            position: SurfelVec3::new(0.0, 0.0, -0.25),
+            normal: SurfelVec3::new(0.0, 0.0, 1.0),
+            radius: 2.0,
+            color: [0.0, 0.0, 1.0, 1.0],
+        };
+        let front_red = RenderSurfel {
+            position: SurfelVec3::new(0.0, 0.0, 0.25),
+            color: [1.0, 0.0, 0.0, 0.5],
+            ..opaque_blue
+        };
+        let farther_green = RenderSurfel {
+            position: SurfelVec3::new(0.0, 0.0, 0.10),
+            color: [0.0, 1.0, 0.0, 0.75],
+            ..opaque_blue
+        };
+
+        let frame = render_surfel_frame(
+            &[opaque_blue, front_red, farther_green],
+            &view_state(),
+            &light(),
+            16,
+            16,
+        );
+        let center = (8 * 16 + 8) * 4;
+
+        // The nearest red layer is blended at 50% over blue. Byte order is A,B,G,R.
+        assert_eq!(&frame[center..center + 4], &[255, 127, 0, 127]);
+    }
+
+    #[test]
+    fn opaque_surface_occludes_translucent_surfaces_behind_it() {
+        let opaque_blue = RenderSurfel {
+            position: SurfelVec3::new(0.0, 0.0, 0.4),
+            normal: SurfelVec3::new(0.0, 0.0, 1.0),
+            radius: 2.0,
+            color: [0.0, 0.0, 1.0, 1.0],
+        };
+        let behind_red = RenderSurfel {
+            position: SurfelVec3::new(0.0, 0.0, 0.2),
+            color: [1.0, 0.0, 0.0, 0.5],
+            ..opaque_blue
+        };
+        let frame = render_surfel_frame(
+            &[behind_red, opaque_blue],
+            &view_state(),
+            &light(),
+            16,
+            16,
+        );
+        let center = (8 * 16 + 8) * 4;
+        assert_eq!(&frame[center..center + 4], &[255, 255, 0, 0]);
+    }
+
+    #[test]
+    fn zero_alpha_surfel_contributes_no_pixels() {
+        let invisible = RenderSurfel {
+            color: [1.0, 0.5, 0.25, 0.0],
+            ..surfel(SurfelVec3::new(0.0, 0.0, 1.0), 0.0)
+        };
+        let frame = render_surfel_frame(&[invisible], &view_state(), &light(), 16, 16);
+        assert!(frame.iter().all(|byte| *byte == 0));
+    }
+
+    #[test]
     fn coplanar_depth_ties_choose_the_first_input_surfel() {
         let red = RenderSurfel {
             position: SurfelVec3::new(0.0, 0.0, 0.0),
