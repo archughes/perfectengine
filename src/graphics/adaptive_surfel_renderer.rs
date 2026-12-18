@@ -18,7 +18,7 @@ use crate::{
     },
     types::{
         hud::HudState,
-        light::Light,
+        light::{Light, LightingModel},
         material::MaterialId,
         pixel::Pixel,
         renderer::{Renderer, RendererDiagnostics},
@@ -86,6 +86,10 @@ impl<'a> AdaptiveSurfelRenderer<'a> {
 }
 
 impl Renderer<'_> for AdaptiveSurfelRenderer<'_> {
+    fn set_lighting_model(&mut self, model: LightingModel) {
+        self.inner.set_lighting_model(model);
+    }
+
     fn render(&mut self, view_state: &ViewState, light: &Light) {
         // Collect detailed gate diagnostics only for the first selection after a
         // scene change. The selector still runs once; normal frame selection avoids
