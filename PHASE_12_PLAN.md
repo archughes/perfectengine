@@ -2,7 +2,7 @@
 
 **Branch:** phase/12-adaptive-surfel-density-visibility  
 **Parent:** Phase 11 renderer stabilization  
-**Status:** 12A/12B prototype implemented; expanded fixture and orbit diagnostics underway; image/temporal/performance qualification pending.
+**Status:** 12A/12B prototype implemented; expanded fixture coverage, CPU image comparison, and selector-orbit diagnostics implemented. Target-machine image, temporal, GPU, and end-to-end performance qualification pending.
 
 ## Goal
 
@@ -34,9 +34,9 @@ Otherwise descend into children or retain visible source surfels individually. M
 
 ### 12C — Quality and temporal qualification
 
-- Compare full-density and selected CPU/GPU images across the Phase 11 fixture family and eight camera/light views.
+- Compare visible fixed-density and selected CPU images across the Phase 11 fixture family and four camera orientations × two light placements; later extend the same comparison to native WGPU after CPU image error is understood.
 - Track coverage/IoU, precision/recall, contour p95, max byte/shading error, and per-fixture outliers.
-- Add camera sweeps that cross cluster screen-size and silhouette thresholds; record frame-to-frame changes and visible popping.
+- Run image-space camera sweeps that cross cluster screen-size and silhouette thresholds; record frame-to-frame image changes and visible popping. The current 32-step membership orbit is only an initial diagnostic.
 - Add stable transition/hysteresis only if the deterministic selector demonstrates unacceptable threshold flicker; keep hysteresis bounded and test camera reversal.
 - Measure hierarchy build/update time, per-view query time, selected count, GPU upload/rebuild cost, GPU stage time, memory, and complete frame time.
 - Test at least the GTX 650/Vulkan target. Preserve full-density input as a side-by-side baseline and fallback.
@@ -49,9 +49,9 @@ The interactive `perfectengine` binary exposes the default Teapot + Cube scene, 
 
 geometry::visibility::SurfelClusterTree implements the deterministic hierarchy, conservative support spheres, viewport/near-plane culling, material and normal-coherence checks, a projected-size threshold, a view-space depth-span gate, silhouette protection, and stable source ordering. Its unit tests cover those decisions and fixed-density fallback behavior.
 
-scripts/benchmark-phase12-visibility.ps1 runs the Rust test suite and a CPU selector benchmark. The legacy `-Shape sphere|rounded-box|capsule` interface remains available; `-Fixture <name>` selects one geometry-backed fixture; `-AllFixtures` runs the expanded Phase 11 and synthetic stress set. Each fixture reports hierarchy construction, source memory, eight view selections, fixed-density versus adaptive sample counts, cull/collapse statistics, and selector query times. A separate 32-step orbit reports adjacent selection-set Jaccard churn and sample-count changes as diagnostics.
+scripts/benchmark-phase12-visibility.ps1 runs the Rust test suite and a CPU selector benchmark. The legacy `-Shape sphere|rounded-box|capsule` interface remains available; `-Fixture <name>` selects one geometry-backed fixture; `-AllFixtures` runs the expanded Phase 11 and synthetic stress set. Each fixture reports hierarchy construction, source memory, four camera-orientation selections, fixed-density versus adaptive sample counts, cull/collapse statistics, and selector query times. With `-RenderComparison`, the production off-screen CPU oriented-surfel renderer compares fixed-density visible input against adaptive output at the Phase 11 four-camera-by-two-light matrix (eight image comparisons). Metrics include mask IoU, reference recall, candidate precision, contour p95, mean/max byte error, and covered-pixel shading error. Qualification inputs use a separate target-error-controlled builder, defaulting to the Phase 11 0.15 normalized error; live viewer samples remain coarser for responsiveness. A separate 32-step orbit reports adjacent selection-set Jaccard churn and sample-count changes as diagnostics.
 
-The current prototype is deliberately not connected to either renderer. This avoids hiding the GPU buffer re-upload, per-view CPU selection, and visual-error costs behind a headline reduction number. Orbit Jaccard churn is only a change in selected surfel membership; it is not a perceptual popping score and cannot justify hysteresis by itself. The all-fixture selector benchmark excludes Teapot/Cube asset loading and the translucent renderer-only fixture because alpha is not represented in the current `Surfel` record.
+The selector is still not connected to either production renderer. The CPU image comparison measures how adaptive output changes the existing CPU oriented-surfel rasterizer relative to the visible fixed-density selection; it is not an analytic ground-truth comparison, a native WGPU result, or an end-to-end frame-time measurement. Orbit Jaccard churn is only a change in selected surfel membership; it is not a perceptual popping score and cannot justify hysteresis by itself. The all-fixture selector benchmark excludes Teapot/Cube asset loading and the translucent renderer-only fixture because alpha is not represented in the current `Surfel` record.
 
 ## Error budget and promotion gates
 
