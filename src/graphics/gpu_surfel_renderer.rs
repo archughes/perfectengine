@@ -646,13 +646,13 @@ impl GpuSurfelFrameRenderer {
             scale: view_state.scale,
             canvas_width: self.canvas_width as f32,
             canvas_height: self.canvas_height as f32,
-            light_x: light.x,
-            light_y: light.y,
-            light_z: light.z,
-            intensity: light.intensity,
-            camera_x: view_state.camera_x,
-            camera_y: view_state.camera_y,
-            camera_z: view_state.camera_z,
+            light_x: if light.validate().is_ok() { light.x } else { 0.0 },
+            light_y: if light.validate().is_ok() { light.y } else { 0.0 },
+            light_z: if light.validate().is_ok() { light.z } else { 0.0 },
+            intensity: if light.validate().is_ok() { light.intensity } else { 0.0 },
+            camera_x: if view_state.camera_x.is_finite() { view_state.camera_x } else { 0.0 },
+            camera_y: if view_state.camera_y.is_finite() { view_state.camera_y } else { 0.0 },
+            camera_z: if view_state.camera_z.is_finite() { view_state.camera_z } else { 0.0 },
             ref_x: view_state.ref_x,
             ref_y: view_state.ref_y,
             ref_z: view_state.ref_z,
@@ -1804,6 +1804,13 @@ mod tests {
     }
 
     #[test]
+    fn surfel_uniform_layout_matches_the_extended_wesl_contract() {
+        assert_eq!(size_of::<SurfelUniforms>(), 112);
+        assert_eq!(std::mem::offset_of!(SurfelUniforms, lighting_model), 92);
+        assert_eq!(std::mem::offset_of!(SurfelUniforms, _padding), 96);
+    }
+
+    #[test]
     fn shader_stages_keep_the_deterministic_pipeline_contract() {
         let transform = include_str!("surfel_transform_shader.wesl");
         let raster = include_str!("surfel_raster_shader.wesl");
@@ -1827,5 +1834,19 @@ mod tests {
         assert!(transparent_resolve.contains("return surfel.color;"));
         assert!(transparent_resolve.contains("let alpha = clamp(material_color_opacity(surfel).a, 0.0, 1.0);"));
         assert!(transparent_resolve.contains("output_image[index] ="));
+        assert!(transform.contains("lighting_model: u32"));
+        assert!(raster.contains("lighting_model: u32"));
+        assert!(resolve.contains("lighting_model: u32"));
+        assert!(transparent_resolve.contains("lighting_model: u32"));
+        assert!(resolve.contains("fn shade_ggx("));
+        assert!(transparent_resolve.contains("fn shade_ggx("));
+        assert!(resolve.contains("fn smith_ggx_g1("));
+        assert!(transparent_resolve.contains("fn smith_ggx_g1("));
+        assert!(resolve.contains("let distribution = alpha_squared"));
+        assert!(transparent_resolve.contains("let distribution = alpha_squared"));
+        assert!(resolve.contains("let fresnel = f0"));
+        assert!(transparent_resolve.contains("let fresnel = f0"));
+        assert!(resolve.contains("if (uniforms.lighting_model == 1u)"));
+        assert!(transparent_resolve.contains("if (uniforms.lighting_model == 1u)"));
     }
 }
