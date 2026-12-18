@@ -271,9 +271,9 @@ Next useful diagnostic: inspect selector rejection counters/reasons per hierarch
 
 ## Selector rejection diagnostics
 
-Added first-failure diagnostics to the experimental selector:
+Added opt-in first-failure diagnostics to the experimental selector via `select_with_diagnostics`. The ordinary `select` path leaves diagnostic vectors empty and avoids diagnostic counter updates/allocations. The benchmark runs a separate diagnostic selection after each timed adaptive selection, so instrumentation does not contaminate fixed/adaptive query timings.
 
-- Every visited node records its hierarchy depth.
+- Every diagnostic pass records visited nodes by hierarchy depth.
 - Culled nodes are counted separately and are not assigned a coherence rejection.
 - Visible, non-culled nodes record exactly one first-failing gate: depth span, too few sources, material mismatch, normal cone, projected support diameter, silhouette guard, or invalid representative normal.
 - Accepted collapses are counted separately.
