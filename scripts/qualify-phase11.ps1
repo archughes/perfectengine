@@ -140,14 +140,14 @@ if (-not $SkipSecondVisualPass) {
     $firstImages = Get-ChildItem -LiteralPath (Join-Path $repoRoot $pass1) -Recurse -File -Filter "*.png" |
         ForEach-Object {
             [pscustomobject]@{
-                Relative = $_.FullName.Substring((Join-Path $repoRoot $pass1).Length).TrimStart([char[]]@("\", "/"))
+                Relative = $_.FullName.Substring((Join-Path $repoRoot $pass1).Length).TrimStart([char[]]@('\', '/')))
                 Hash = (Get-FileHash -LiteralPath $_.FullName -Algorithm SHA256).Hash
             }
         } | Sort-Object Relative
     $secondImages = Get-ChildItem -LiteralPath (Join-Path $repoRoot $pass2) -Recurse -File -Filter "*.png" |
         ForEach-Object {
             [pscustomobject]@{
-                Relative = $_.FullName.Substring((Join-Path $repoRoot $pass2).Length).TrimStart("\\", "/")
+                Relative = $_.FullName.Substring((Join-Path $repoRoot $pass2).Length).TrimStart([char[]]@('\', '/'))
                 Hash = (Get-FileHash -LiteralPath $_.FullName -Algorithm SHA256).Hash
             }
         } | Sort-Object Relative
