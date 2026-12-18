@@ -373,8 +373,8 @@ pub struct SurfelFrameRenderer {
 
 impl SurfelFrameRenderer {
     /// Builds the deterministic CPU reference from fully resolved materials.
-    /// The current legacy lighting equation intentionally uses only base color
-    /// and opacity; the remaining parameters are retained for the Phase 13 BRDF.
+    /// The default remains legacy shading. Call set_lighting_model(Ggx) to use
+    /// the material parameters in the opt-in microfacet reference path.
     pub fn new_materials(
         surfels: &[ResolvedMaterialSurfel],
         canvas_width: u32,
@@ -441,7 +441,7 @@ impl SurfelFrameRenderer {
     }
 
     /// Returns the authored roughness, metallic, and specular values in
-    /// prepared-surfel order. The legacy lighting path does not consume them yet.
+    /// prepared-surfel order for BRDF qualification and diagnostics.
     pub fn material_parameters(&self) -> Vec<[f32; 3]> {
         self.surfels.iter().map(|surfel| {
             [surfel.roughness, surfel.metallic, surfel.specular]
@@ -478,6 +478,10 @@ impl SurfelFrameRenderer {
 }
 
 impl Renderer<'_> for SurfelRenderer<'_> {
+    fn set_lighting_model(&mut self, model: LightingModel) {
+        self.lighting_model = model;
+    }
+
     fn render(&mut self, view_state: &ViewState, light: &Light) {
         render_prepared_surfel_frame_into(
             &self.surfels,
@@ -1341,6 +1345,7 @@ mod tests {
             &light,
             true,
             true,
+            LightingModel::Legacy,
             16,
             16,
             &mut depth,
@@ -1361,6 +1366,7 @@ mod tests {
             &light,
             false,
             true,
+            LightingModel::Legacy,
             16,
             16,
             &mut depth,
