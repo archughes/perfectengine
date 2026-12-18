@@ -328,3 +328,19 @@ User-reported focused release run, with tests skipped because the preceding full
 - Aggregate query timing was 13.651 ms fixed versus 9.323 ms adaptive, but selected counts were identical and timing-only differences are not a useful optimization result.
 
 Interpretation: raising the depth-span limit from 0.005 to 0.25 did not clear the gate for any Sphere cluster. Next use one deliberately permissive depth-span-only probe (4.0 world units) to expose the next first-failure gate. This is diagnostic only: do not treat any resulting collapse as acceptable without image comparison, and do not change the default.
+
+## Sphere rejection diagnostics — depth-span limit 4.0
+
+User-reported focused release run:
+
+- Parameters: target projected support 8 px; maximum depth span 4.0; minimum normal cosine 0.985.
+- Source: 5,067 surfels; 511 hierarchy nodes; hierarchy build 8.092 ms.
+- No nodes collapsed in any view; output remained 5,067 surfels.
+- Front view: depth-span was still the first rejection for 249 leaf nodes at depth 8; projected support diameter was the first rejection for the other 7. Every ancestor at depths 0–7 still failed depth span.
+- Three-quarter, grazing, and rotated views: all 256 leaf nodes and every ancestor still failed depth span.
+- No visible node was culled. No node reached normal-cone or silhouette evaluation as its first rejection.
+- Images were not rendered in this selector-only run. Orbit membership remained unchanged at 5,067.
+
+Interpretation: 4.0 world units still does not clear depth span for nearly all Sphere nodes. The 7 front-view leaf nodes that pass depth span then fail projected support diameter. Another arbitrary depth-span increase would obscure the scale of the geometry rather than explain it.
+
+The diagnostics are being extended to report actual maximum depth span, maximum projected support diameter, and minimum normal-cone cosine at each hierarchy depth. Use those measured values to select a bounded follow-up threshold rather than guessing. The numeric diagnostic extension has been pushed but is pending Windows compilation/qualification.
