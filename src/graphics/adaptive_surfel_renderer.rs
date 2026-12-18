@@ -155,7 +155,14 @@ impl AdaptiveSurfelSelector {
             source_surfels: Vec::new(),
             material_colors: Vec::new(),
             build_config: ClusterBuildConfig::default(),
-            selection_config: SelectionConfig::default(),
+            // Match the last measured twelve-representative Sphere operating point.
+            // This remains an opt-in experimental configuration, not a production default.
+            selection_config: SelectionConfig {
+                target_projected_diameter_pixels: 24.0,
+                minimum_normal_cosine: 0.975,
+                maximum_depth_span_world_units: 301.0,
+                ..SelectionConfig::default()
+            },
         }
     }
 
