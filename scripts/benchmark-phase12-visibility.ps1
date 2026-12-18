@@ -3,6 +3,7 @@ param(
     [string]$Shape = "rounded-box",
     [string]$Fixture = "",
     [switch]$AllFixtures,
+    [switch]$RenderComparison,
     [double]$TargetError = 0.08,
     [double]$ProjectionScale = 18.0,
     [double]$TargetPixels = 2.0
@@ -37,6 +38,15 @@ else {
         "--shape", $Shape,
         "--target-error", "$TargetError"
     )
+}
+
+cargo run --release --bin phase12-visibility-benchmark -- @benchmarkArgs
+if ($RenderComparison) {
+    $benchmarkArgs += "--render-comparison"
+}
+
+if ($RenderComparison) {
+    Write-Host "CPU fixed-density vs adaptive image comparison enabled (8 views per fixture)."
 }
 
 cargo run --release --bin phase12-visibility-benchmark -- @benchmarkArgs
