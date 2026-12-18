@@ -399,6 +399,14 @@ impl SurfelFrameRenderer {
         self.surfels.len()
     }
 
+    /// Returns the authored roughness, metallic, and specular values in
+    /// prepared-surfel order. The legacy lighting path does not consume them yet.
+    pub fn material_parameters(&self) -> Vec<[f32; 3]> {
+        self.surfels.iter().map(|surfel| {
+            [surfel.roughness, surfel.metallic, surfel.specular]
+        }).collect()
+    }
+
     pub fn render<'a>(
         &'a mut self,
         view_state: &ViewState,
