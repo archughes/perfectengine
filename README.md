@@ -6,11 +6,11 @@ After <a href="https://rust-lang.org/tools/install/">setting up your rust enviro
 
 Command line arguments to be used:
 <ul>
-    <li><b>gpu</b>: runs in GPU mode (enabled by default)</li>
-    <li><b>cpu</b>: runs in CPU mode</li>
+    <li><b>gpu</b>: selects the legacy WGPU Pixel/WESL renderer</li>
+    <li><b>cpu</b>: selects the legacy CPU Pixel renderer</li>
     <li><b>gpu-info</b>: prints GPU adapter, driver, and device limits</li>
     <li><b>surfel-demo</b>: runs the Phase 6 implicit-field and CPU oriented-surfel reference</li>
-    <li><b>gpu-surfel-demo</b>: runs the opt-in native WGPU oriented-surfel renderer</li>
+    <li><b>gpu-surfel-demo</b>: runs the native WGPU oriented-surfel renderer for the field demo</li>
     <li><b>teapot</b>: renders only the original textured teapot through the legacy Pixel/WESL renderer</li>
     <li><b>teapot-surfel</b>: renders the same MSH node set as oriented surfels</li>
     <li><b>fullscreen</b>: runs in fullscreen mode</li>
@@ -27,7 +27,7 @@ The main feature is that this engine does not render based on polygon calculatio
 <br>
 
 <br>
-The next step will be to detect the surface angle based on the 3D position of the pixels around a pixel and then use it to detect and then use the reflection factor based on the angle of the camera and the light source to the surface.
+The native oriented-surfel path now carries explicit surface normals into its lighting pipeline, enabling angle-aware shading from the camera and light geometry.
 <br>
 <br>
 Another next step will be implementing dynamic level of details by not rendering the pixels that are fully overlaped given depth and angle.
@@ -79,7 +79,7 @@ Run the consolidated compile/test/release-build batch in Windows PowerShell with
 
 
 
-The original Pixel/Gmsh scene remains the default. The new field-generated scene is opt-in:
+The field-generated scene is available as an opt-in demo:
 
 ```powershell
 cargo run --release -- surfel-demo
@@ -150,7 +150,7 @@ The follow-on work is divided into evidence-gated phases:
 - **Phase 9 — Quality and Performance Optimization:** profile-backed optimization with frozen Phase 7 quality thresholds and explicit p95 performance gates.
 - **Phase 10 — Application Adoption and Renderer Decision:** selectable application integration and a documented go/no-go decision on changing the default.
 
-See `PHASE_7_PLAN.md`, `PHASE_8_PLAN.md`, `PHASE_9_PLAN.md`, and `PHASE_10_PLAN.md`. The legacy renderer remains available until the new path passes its acceptance gates.
+See `PHASE_7_PLAN.md`, `PHASE_8_PLAN.md`, `PHASE_9_PLAN.md`, and `PHASE_10_PLAN.md`. The native WGPU oriented-surfel renderer has been promoted to the application default. The legacy renderer remains available as an explicit alternative and fallback.
 
 
 ## Phase 7 renderer qualification
@@ -192,10 +192,10 @@ Defaults are 30 warmup frames, 120 measured frames, and two matrix repetitions. 
 
 ## Phase 10 renderer selection and adoption decision
 
-The application exposes four renderer modes independently of the selected scene. The legacy WGPU Pixel/WESL mode remains the default so existing launches keep their previous behavior.
+The application exposes four renderer modes independently of the selected scene. The native WGPU oriented-surfel mode is now the no-argument default. The legacy WGPU Pixel/WESL and both CPU modes remain selectable.
 
 ```powershell
-# The default; equivalent to renderer=legacy-gpu
+# The default; equivalent to renderer=surfel-gpu
 cargo run --release --
 
 # Explicit renderer choices
@@ -223,4 +223,4 @@ Run the Phase 10 target build, tests, and four-mode render/resize/shutdown smoke
 
 The script checks the WGPU paths on the current target by default, then deliberately forces and verifies both GPU-to-CPU fallback mappings. Use `-AllowGpuFallback` only on hardware where native WGPU is unavailable; the forced-fallback cases still run independently.
 
-**Adoption decision:** native WGPU surfels remain opt-in. Phase 9 passed its numerical performance matrix, and the Phase 10 Windows GTX 650/Vulkan suite passed all-target tests, release build, all four renderer modes, resize/shutdown checks, and both forced GPU-to-CPU fallback paths. An initial 800x600 application comparison at 383,941 samples reported 30 ms / 33 FPS in legacy WGPU and 23 ms / 43 FPS in native WGPU surfels; the native lighting was also judged visually better. This is a single-run observation, not a substitute for the repeated Phase 9 benchmark. The Phase 8/9 PNGs still need manual review, and full mouse camera/light interaction and ordinary resize behavior still need verification. See `RENDERER_DECISION.md` for the measurements, limits, fallback policy, and current no-go decision on replacing the default.
+**Adoption decision: GO.** Native WGPU oriented surfels are the no-argument application default. Phase 9 passed its repeated numerical performance matrix, and the Phase 10 Windows GTX 650/Vulkan suite passed all-target tests, release build, all four renderer modes, resize/shutdown checks, and both forced GPU-to-CPU fallback paths. An 800x600 application comparison at 383,941 samples reported 30 ms / 33 FPS in legacy WGPU and 23 ms / 43 FPS in native WGPU surfels; the native lighting was also judged visually better. This single-run observation supplements the repeated Phase 9 results. Manual Phase 8/9 PNG review and full mouse camera/light/ordinary-resize checks remain post-merge follow-ups, not blockers to the approved target adoption. Use `renderer=legacy-gpu` or `gpu` to select the legacy WGPU path. See `RENDERER_DECISION.md` for details.
