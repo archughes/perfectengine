@@ -432,3 +432,30 @@ Next focused run (no full test suite, one fixture, selector-only):
 ```
 
 Only proceed to image comparison if this run reports accepted collapses.
+
+## Sphere — first effective collapse: depth 301, normal cosine 0.975, projected target 41 px
+
+User-reported Windows selector-only release run:
+
+- Parameters: Sphere; target projected support 41 px; maximum depth span 301; minimum normal cosine 0.975; default silhouette guard unchanged.
+- Source: 5,067 surfels; 511 hierarchy nodes; hierarchy build 5.419 ms.
+- All four views produced cluster collapses:
+  - Front: 133 collapsed clusters; 2,015 outputs (60.23% reduction).
+  - Three-quarter: 121 collapsed clusters; 2,047 outputs (59.60% reduction).
+  - Grazing: 132 collapsed clusters; 1,994 outputs (60.65% reduction).
+  - Rotated: 125 collapsed clusters; 2,026 outputs (60.02% reduction).
+- Aggregate: 20,268 visible fixed-density samples versus 8,082 adaptive outputs, for **60.12% selected-count reduction**.
+- First-failure diagnostics show the silhouette guard rejects additional nodes at depths 7 and 8. No nodes were culled.
+- Selector query time: 11.762 ms fixed versus 12.023 ms adaptive. Adaptive selection is slightly slower in this measurement, before the 5.419 ms hierarchy build.
+- 32-step orbit: selected count ranged from 1,882 to 2,114; maximum adjacent count change 232; maximum Jaccard membership churn **49.37%**.
+- This was a selector-only run: no image comparison was performed.
+
+Interpretation: this is the first Sphere result with substantial adaptive count reduction, but it is not yet a successful optimization. The selector query itself is slightly slower, hierarchy construction is extra, and membership churn is high. The next qualification must render the adaptive output and compare it against fixed density using the exact same parameters. Do not start tuning the silhouette guard or adding hysteresis until image fidelity and temporal appearance are measured.
+
+Focused next run (the benchmark's existing test suite can be skipped because this is the same already-built code):
+
+```powershell
+.\scripts\benchmark-phase12-visibility.ps1 -SkipTests -Fixture "Sphere" -TargetPixels 41 -MaximumDepthSpan 301 -MinimumNormalCosine 0.975 -RenderComparison
+```
+
+Review all eight image comparisons (four camera views × two lights), especially mask recall/precision, contour p95, alpha coverage error, and shared-pixel RGB error. If quality is unacceptable, reject this operating point rather than interpreting the count reduction as a win. Keep the default settings and production renderer unchanged.
