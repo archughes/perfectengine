@@ -1017,3 +1017,12 @@ Corrections committed:
 - The live Field Demo maximum proxy-coverage error was reduced from 4 px to 1 px. The 4 px allowance produced visibly patchy output; 1 px is a more conservative validation point. It is not yet a qualified production threshold.
 
 The next Windows run should repeat `cargo test --all-targets`, `cargo build --release`, and the Field Demo. Compare output count and image quality at the new 1 px limit. If the image remains splotchy, do not relax the error gate just to recover reduction; investigate representative placement/coverage and normal/material boundaries instead.
+
+
+## Windows validation — one-pixel proxy coverage gate
+
+The latest Windows run compiled the branch and completed 115 of 116 library tests successfully. The only failure was `runtime_default_keeps_larger_projected_patches_at_source_density`: its 4-by-4 fixture used one-pixel sample spacing, so a twelve-proxy selection could legitimately meet the inclusive one-pixel maximum coverage-error bound.
+
+The fixture now uses four-pixel spacing, making it a genuinely broad projected patch that should remain at source density under the runtime's one-pixel bound. This changes the test input, not the selector threshold or runtime behavior.
+
+The same run launched the Field Demo successfully, but the one-pixel setting retained all 163,988 source surfels and collapsed no clusters. This is a full-density image baseline only; it does not demonstrate adaptive reduction. The targeted test correction and the complete all-target suite still need a Windows rerun.
