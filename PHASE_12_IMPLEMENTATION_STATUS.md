@@ -932,4 +932,8 @@ Subsequent frames use the standard non-diagnostic selection path, so per-depth d
 
 Implementation commit: `4d0c4c9152f7cbc1f996cc7aac9759e060960671`.
 
+A regression in `procedural_runtime_consumes_the_scene_owned_visibility_cache` now exercises the diagnostic selection path and asserts that per-depth rejection data is returned.
+
+Runtime diagnostics commit: `4d0c4c9152f7cbc1f996cc7aac9759e060960671`. Regression coverage commit: `0d626cf4859aac43cfa080164b560bbfca1c2b4b`.
+
 This diagnostics change awaits the next Windows `cargo test --all-targets` and adaptive Field Demo launch. It does not change the fixed-density renderer, adaptive selection settings, or promotion status.
