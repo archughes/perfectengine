@@ -11,11 +11,14 @@ use geometry::demo::{
     build_interactive_fixture,
     build_surfel_demo_scene,
     interactive_fixture_names,
-    material_color,
+    demo_material_table,
 };
 use graphics::cpu_renderer::CpuRenderer;
 use graphics::gpu_renderer::GpuRenderer;
-use graphics::surfel_renderer::{RenderSurfel, SurfelRenderer, SurfelVec3};
+use graphics::surfel_renderer::{
+    resolve_material_surfels, MaterialRenderSurfel, RenderSurfel, SurfelRenderer, SurfelVec3,
+};
+use types::material::MaterialId;
 use graphics::adaptive_surfel_renderer::AdaptiveSurfelRenderer;
 use graphics::gpu_surfel_renderer::GpuSurfelRenderer;
 use types::hud::HudState;
@@ -138,12 +141,15 @@ async fn create_renderer<'a>(
 }
 
 fn field_scene_surfels(scene: &geometry::demo::SurfelDemoScene) -> Vec<RenderSurfel> {
-    scene.samples.surfels.iter().map(|surfel| RenderSurfel {
-        position: SurfelVec3::new(surfel.position.x, surfel.position.y, surfel.position.z),
-        normal: SurfelVec3::new(surfel.normal.x, surfel.normal.y, surfel.normal.z),
-        radius: surfel.radius,
-        color: material_color(surfel.material_id),
-    }).collect()
+    resolve_material_surfels(
+        scene.samples.surfels.iter().map(|surfel| MaterialRenderSurfel {
+            position: SurfelVec3::new(surfel.position.x, surfel.position.y, surfel.position.z),
+            normal: SurfelVec3::new(surfel.normal.x, surfel.normal.y, surfel.normal.z),
+            radius: surfel.radius,
+            material_id: MaterialId(surfel.material_id),
+        }),
+        geometry::demo::demo_material_table(),
+    )
 }
 
 /// Small deterministic scene used by the Phase 10 launch/render/resize smoke runner.
@@ -188,12 +194,15 @@ fn renderer_smoke_data() -> (Vec<Pixel>, Vec<RenderSurfel>) {
 
 
 fn geometry_surfels_to_render(surfels: Vec<geometry::sampling::Surfel>) -> Vec<RenderSurfel> {
-    surfels.into_iter().map(|surfel| RenderSurfel {
-        position: SurfelVec3::new(surfel.position.x, surfel.position.y, surfel.position.z),
-        normal: SurfelVec3::new(surfel.normal.x, surfel.normal.y, surfel.normal.z),
-        radius: surfel.radius,
-        color: material_color(surfel.material_id),
-    }).collect()
+    resolve_material_surfels(
+        surfels.into_iter().map(|surfel| MaterialRenderSurfel {
+            position: SurfelVec3::new(surfel.position.x, surfel.position.y, surfel.position.z),
+            normal: SurfelVec3::new(surfel.normal.x, surfel.normal.y, surfel.position.z),
+            radius: surfel.radius,
+            material_id: MaterialId(surfel.material_id),
+        }),
+        geometry::demo::demo_material_table(),
+    )
 }
 
 fn renderer_authored_fixture(scene_name: &str) -> Option<Vec<RenderSurfel>> {
