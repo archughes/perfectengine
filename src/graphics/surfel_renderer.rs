@@ -111,8 +111,13 @@ pub fn resolve_material_surfel_records(
 ) -> Vec<ResolvedMaterialSurfel> {
     surfels.into_iter().map(|surfel| {
         let material = materials.resolve(surfel.material_id);
+        let material_id = if materials.get(surfel.material_id).is_some() {
+            surfel.material_id
+        } else {
+            crate::types::material::MaterialId(0)
+        };
         ResolvedMaterialSurfel {
-            material_id: surfel.material_id,
+            material_id,
             position: surfel.position,
             normal: surfel.normal,
             radius: surfel.radius,
@@ -1051,6 +1056,7 @@ mod tests {
         assert_eq!(records[0].metallic, 0.0);
         assert_eq!(records[0].specular, 0.04);
         assert_eq!(records[1].base_color, [1.0, 1.0, 1.0]);
+        assert_eq!(records[1].material_id, MaterialId(0));
         let resolved = resolve_material_surfels(inputs, &table);
         assert_eq!(resolved.len(), 2);
         assert_eq!(resolved[0].color, [0.8, 0.1, 0.2, 0.5]);
