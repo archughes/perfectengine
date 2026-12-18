@@ -72,7 +72,7 @@ Latest user-reported Windows qualification for maximum-source-radius quadrant pr
 - `cargo test --all-targets`: 79 passed, 0 failed; release benchmark compiled and ran.
 - Source: 100,000 surfels; 8,191 hierarchy nodes; hierarchy build 182.866 ms.
 - Front view: 78,890 outputs (21.11% reduction), 1,034 collapsed clusters representing 25,246 source surfels.
-- Both front-lighting images: IoU 0.963933, recall 0.966068, precision 0.997712, contour p95 0 px, 8,304 candidate pixels versus 8,576 reference pixels. Mean byte errors were 0.051830 and 0.051548; mean shading byte errors were 0.020599 and 0.008449. Max byte error remained 255.
+- Both front-lighting images: IoU 0.963933, recall 0.966068, precision 0.997712, contour p95 0 px, 8,304 candidate pixels versus 8,576 reference pixels. Mean byte errors were 0.051830 and 0.051548; mean shading byte errors were 0.020599 and 0.008449. The legacy aggregate max-byte error remained 255; it includes the leading alpha/coverage byte and cannot by itself identify an RGB shading outlier. The updated benchmark now reports maximum alpha error and maximum shared-pixel RGB error separately; those new fields await Windows qualification.
 - Three-quarter, grazing, and rotated views all retained 100,000 samples and rendered exactly.
 - Aggregate reduction: 5.28%. Query totals: 176.358 ms fixed vs. 174.234 ms adaptive (about 1.2% improvement), before the 182.866 ms hierarchy build. Per-view timing was mixed.
 - Orbit membership churn reached 28.14%, with adjacent selected-count changes up to 21,121. No temporal image comparison was run.
