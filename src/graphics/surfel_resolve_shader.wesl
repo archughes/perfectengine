@@ -77,7 +77,7 @@ fn shade_ggx(
     base_color: vec3<f32>,
     surface: vec4<f32>
 ) -> vec3<f32> {
-    let base_color = clamp(base_color, vec3<f32>(0.0), vec3<f32>(1.0));
+    let clamped_base_color = clamp(base_color, vec3<f32>(0.0), vec3<f32>(1.0));
     let to_light = light_position - position;
     let distance = length(to_light);
     let to_view = view_position - position;
@@ -118,13 +118,13 @@ fn shade_ggx(
     let metallic = clamp(surface.y, 0.0, 1.0);
     let specular_control = clamp(surface.z, 0.0, 1.0);
     let dielectric_f0 = 0.04 * specular_control;
-    let f0 = vec3<f32>(dielectric_f0) * (1.0 - metallic) + base_color * metallic;
+    let f0 = vec3<f32>(dielectric_f0) * (1.0 - metallic) + clamped_base_color * metallic;
     let one_minus_v_dot_h = 1.0 - v_dot_h;
     let fresnel_weight = one_minus_v_dot_h * one_minus_v_dot_h
         * one_minus_v_dot_h * one_minus_v_dot_h * one_minus_v_dot_h;
     let fresnel = f0 + (vec3<f32>(1.0) - f0) * fresnel_weight;
 
-    let diffuse = base_color * (1.0 - metallic) * (vec3<f32>(1.0) - fresnel)
+    let diffuse = clamped_base_color * (1.0 - metallic) * (vec3<f32>(1.0) - fresnel)
         / 3.141592653589793;
     let specular_scale = distribution * geometry
         / max(4.0 * n_dot_v * n_dot_l, 1.0e-6);
