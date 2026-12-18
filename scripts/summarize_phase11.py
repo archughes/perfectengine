@@ -53,15 +53,19 @@ def main():
             (view.get("symmetric_contour_distance_pixels") or {}).get("p95")
             for view in views
         ]
-        is_independent_layers = record.get("shape") == "independent-overlap-layers"
+        scene_or_render_only = record.get("shape") in {
+            "independent-overlap-layers",
+            "procedural-object-scene",
+            "coplanar-depth-tie",
+        }
         records.append({
             "path": path,
             "record": record,
             "views": views,
             "sampling": sampling,
-            "coverage_p95": None if is_independent_layers else (sampling.get("coverage_distance") or {}).get("p95"),
-            "coverage_max": None if is_independent_layers else (sampling.get("coverage_distance") or {}).get("max"),
-            "within_target_fraction": None if is_independent_layers else sampling.get("coverage_within_target_error_fraction"),
+            "coverage_p95": None if scene_or_render_only else (sampling.get("coverage_distance") or {}).get("p95"),
+            "coverage_max": None if scene_or_render_only else (sampling.get("coverage_distance") or {}).get("max"),
+            "within_target_fraction": None if scene_or_render_only else sampling.get("coverage_within_target_error_fraction"),
             "min_iou": min((v.get("mask_iou", 0.0) for v in views), default=None),
             "min_recall": min((v.get("cpu_reference_recall", 0.0) for v in views), default=None),
             "min_precision": minimum(v.get("gpu_precision") for v in views),
@@ -130,7 +134,7 @@ def main():
         "- Historical Phase 8/9 captures: pending user-side inventory and visual review.",
         "- Native and legacy GPU camera/light interaction: pending Windows target-machine check.",
         "- Resize, minimize/restore, and shutdown: pending Windows target-machine check.",
-        "- Arbitrary production scene-graph objects, coplanar tie-breaking, and translucent material rules are not covered by the independent-layer fixture.",
+        "- Production object composition and coplanar tie-breaking have dedicated fixtures; translucent-material coverage is reported separately.",
         "",
         "## Validation limitations",
         "",
@@ -140,8 +144,8 @@ def main():
     ]
     if errors:
         lines += ["## Artifact errors", ""] + [f"- {error}" for error in errors] + [""]
-    if len(records) != 11:
-        lines += [f"**Incomplete fixture set:** found {len(records)} of 11 expected GPU fixture reports.", ""]
+    if len(records) != 13:
+        lines += [f"**Incomplete fixture set:** found {len(records)} of 13 expected GPU fixture reports.", ""]
     if any(len(item["views"]) != 8 for item in records):
         lines += ["**Incomplete view set:** one or more fixtures did not produce all eight camera/light comparisons.", ""]
     if missing_images:
@@ -150,7 +154,7 @@ def main():
     output.parent.mkdir(parents=True, exist_ok=True)
     output.write_text("\n".join(lines), encoding="utf-8")
     print(f"Wrote {output}")
-    if len(records) != 11 or any(len(item["views"]) != 8 for item in records) or missing_images or errors:
+    if len(records) != 13 or any(len(item["views"]) != 8 for item in records) or missing_images or errors:
         raise SystemExit(1)
 
 
