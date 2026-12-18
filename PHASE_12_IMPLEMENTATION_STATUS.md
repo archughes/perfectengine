@@ -810,3 +810,11 @@ Connected the refit API to ProceduralScene:
 - The environment used for this change has no Rust toolchain, so these new refit/scene-cache changes are not locally compiled. Windows validation is still required; do not treat the code as test-passed until that run completes.
 
 Next development: consume the scene-cached visibility tree from an explicit experimental runtime path, then carry selected surfels through the renderer update/upload contract. Keep current render modes and default fixed-density behavior unchanged.
+
+
+Scene-cache follow-up hardening:
+
+- Added per-node structure revisions for child insertion/removal and geometry removal.
+- The scene visibility-cache key now includes the ordered structure signature, so replacing a child with another child while keeping object/node counts unchanged still forces a rebuild instead of reusing the old partition.
+- Commit: d9857ebc83e61f62a81d5a69d20b4ebfda3d5b95.
+- This follow-up is also pending Windows compilation and test validation.
