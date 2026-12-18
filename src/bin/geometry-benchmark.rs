@@ -2,11 +2,11 @@
 // No SDL window or production renderer is created.
 #[allow(dead_code)]
 #[path = "../types/mod.rs"]
-mod types;
+pub mod types;
 
 #[allow(dead_code)]
 #[path = "geometry_benchmark_graphics/mod.rs"]
-mod graphics;
+pub mod graphics;
 
 #[allow(dead_code)]
 #[path = "geometry_benchmark_gpu/mod.rs"]
