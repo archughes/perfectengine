@@ -1,6 +1,6 @@
 # Phase 11 — Renderer Stabilization and Visual Coverage
 
-**Status:** Expanded qualification implementation is on the Phase 11 branch. The user reports the original 11-fixture automated run and original manual/interactive checks passed. The current 18-fixture extension has not yet been rerun or visually reviewed.
+**Status:** Phase 11 visual qualification is complete. The user reports the expanded 18-fixture / 144-view capture set was run and all captures were visually inspected and verified.
 **Branch:** `phase/11-renderer-stabilization`
 **Base:** `048a84b2180fa61785aa39264f3615a743147490`
 
@@ -49,23 +49,17 @@ Most analytic fixtures sample one implicit field and its exposed zero set. `inde
 
 Opaque coplanar ownership is deterministic: the earliest input surfel wins. Fractional alpha blends only the nearest transparent surface over the nearest opaque surface; alpha 0 is invisible and alpha 1 is opaque. Multiple transparent layers are not composited. The new fixtures cover a parent/child procedural scene graph, a four-level scale sweep, a sealed spherical cavity, and a narrow enclosed channel. The scene graph is not yet the complete scene/asset pipeline, and the alpha rule is not a general multi-layer glass/material system.
 
-## Validation performed here
+## Final target-machine evidence reported by the user
 
-- Inspected the renderer benchmark, analytic field constructors, Phase 7–10 scripts, Phase 8 summary tool, and renderer-mode smoke conventions.
-- Added a hierarchical procedural scene graph with nested transforms, independently revisioned per-object world caches, stable depth-first flattening, ancestor-transform invalidation tests, and a regression proving that moving one parent reuses an unrelated root's existing sample cache.
-- Added direct CPU coplanar-depth ownership tests; the native GPU pipeline resolves exact-depth ties to the lowest stable global input index.
-- Added a deterministic single-translucent-layer rule to CPU and native WGPU renderers, with straight-alpha output, cached CPU alpha classification, opaque-only second-pass/dispatch bypass, foreground blending, opaque occlusion, zero-alpha, GPU shader-contract tests, and a three-frame regression for stale CPU transparency owners.
-- Added seven new capture fixtures: production object hierarchy, coplanar tie, translucency, 4.2:1 scale sweep, closed cavity, enclosed channel, and a near-sampling-limit thin slab. The expanded suite now has 18 fixture comparisons / 144 camera-light views.
-- Source was inspected through GitHub, but no Rust tests/build, PowerShell run, or new GPU capture has been executed in this environment. The current extension remains uncompiled and unqualified.
+- Windows 10 build 19045; NVIDIA GeForce GTX 650 / Vulkan.
+- Eighteen fixtures and 144 camera/light view comparisons were generated.
+- All captures, including production-object scene, coplanar tie, transparency, scale sweep, thin-limit slab, cavity, and enclosed channel, have been visually inspected and verified by the user.
+- Reported minimum IoU: 1.0000; minimum CPU recall: 1.0000; minimum GPU precision: 1.0000.
+- Reported maximum contour p95: 0.00 px; maximum byte error: 16 on small-detail; maximum shading error: 0.0019 on small-detail.
+- Thin-limit slab coverage p95: 0.0268, within target.
 
-## Outstanding evidence
-
-- The user reports the original Phase 8/9 image review and original native/legacy GPU camera/light/resize/minimize/restore/shutdown checks complete.
-- Re-run the expanded 18-fixture suite on Windows/Vulkan/GTX 650/driver 475.14 after the current code changes.
-- Inspect CPU/GPU/difference captures for `procedural-object-scene`, `coplanar-depth-tie`, `translucent-single-layer`, `scale-sweep`, `thin-limit-slab`, `closed-cavity-shell`, and `enclosed-channel`, including maximum and contour errors.
-- Run the updated all-target tests and release build; this report does not claim they have been run against the current branch head.
-- Fix demonstrated defects and document accepted limitations with reproduction scenes.
+The report excerpt supplied for this final visual confirmation did not include console output for the complete all-target Rust test, release build, and smoke sequence. Those specific checks are therefore not recorded as newly verified at the final Phase 11 head. The historical Phase 8/9 visual and interactive checks remain user-reported complete.
 
 ## Exit status
 
-**Not complete.** The pre-extension 11-fixture Phase 11 baseline was reported green by the user. The current 18-fixture extension has not yet been compiled, tested, captured, or visually inspected on the target machine.
+**Visual qualification complete.** The fixed-density CPU/native-WGPU path remains the reference baseline for Phase 12. Phase 11's documented limitations remain: single-front-layer transparency, no shared GPU asset/instancing resources, and no full scene/asset pipeline or spatial culling.

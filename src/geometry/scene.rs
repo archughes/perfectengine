@@ -1,7 +1,8 @@
 use super::{
     cache::ProceduralGeometry,
     implicit::{FieldError, FieldProgram, Vec3},
-    sampling::{Aabb, AdaptiveSurfelSampler, SamplingError, SamplingResult, Surfel},
+    sampling::{Aabb, AdaptiveSurfelSampler, SamplerConfig, SamplingError, SamplingResult, Surfel},
+    visibility::{ClusterBuildConfig, SurfelClusterTree, VisibilityError},
 };
 
 /// Local translation, Euler rotation, and positive uniform scale for a scene node.
@@ -38,6 +39,7 @@ pub struct SceneNode {
     transform: SceneTransform,
     geometry: Option<ProceduralGeometry>,
     children: Vec<SceneNode>,
+    structure_revision: u64,
     cache: Option<SceneNodeCache>,
 }
 
@@ -55,6 +57,7 @@ impl SceneNode {
             transform,
             geometry: None,
             children: Vec::new(),
+            structure_revision: 0,
             cache: None,
         }
     }
@@ -64,6 +67,7 @@ impl SceneNode {
             transform,
             geometry: Some(geometry),
             children: Vec::new(),
+            structure_revision: 1,
             cache: None,
         }
     }
@@ -86,6 +90,7 @@ impl SceneNode {
 
     pub fn add_child(&mut self, child: SceneNode) {
         self.children.push(child);
+        self.structure_revision = self.structure_revision.wrapping_add(1);
     }
 
     pub fn child_count(&self) -> usize {
@@ -102,6 +107,7 @@ impl SceneNode {
 
     pub fn remove_child(&mut self, index: usize) -> Option<SceneNode> {
         if index < self.children.len() {
+            self.structure_revision = self.structure_revision.wrapping_add(1);
             Some(self.children.remove(index))
         } else {
             None
@@ -109,13 +115,30 @@ impl SceneNode {
     }
 }
 
+struct SceneVisibilityCache {
+    source_surfels: Vec<Surfel>,
+    field_revisions: Vec<u64>,
+    sampler_config: SamplerConfig,
+    bounds: Aabb,
+    build_config: ClusterBuildConfig,
+    object_count: usize,
+    node_count: usize,
+    structure_signature: Vec<(u64, bool)>,
+    transform_signature: Vec<SceneTransform>,
+    tree: SurfelClusterTree,
+}
+
 /// A deterministic depth-first scene graph of independently cached procedural objects.
 ///
 /// Rendering consumes a flattened surfel vector in node/child insertion order.
-/// Sampling and cache invalidation remain local to each geometry node.
+/// Sampling and cache invalidation remain local to each geometry node. The optional
+/// visibility hierarchy follows the same lifecycle: transform-only changes can refit
+/// its existing partition, while field/sampler/bounds/topology changes rebuild it.
 #[derive(Default)]
 pub struct ProceduralScene {
     roots: Vec<SceneNode>,
+    visibility_cache: Option<SceneVisibilityCache>,
+    visibility_build_revision: u64,
 }
 
 impl ProceduralScene {
@@ -129,7 +152,7 @@ impl ProceduralScene {
             .into_iter()
             .map(|object| SceneNode::with_geometry(object, SceneTransform::IDENTITY))
             .collect();
-        Self { roots }
+        Self { roots, visibility_cache: None, visibility_build_revision: 0 }
     }
 
     pub fn add_object(&mut self, object: ProceduralGeometry) {
@@ -210,6 +233,141 @@ impl ProceduralScene {
         }
         Some(combined)
     }
+
+    /// Returns cached per-object sampling results in depth-first scene order.
+    /// Returns None unless every geometry cache matches the current field revision,
+    /// transform path, sampler settings, and bounds.
+    pub fn cached_sampling_results(
+        &self,
+        sampler: &AdaptiveSurfelSampler,
+        bounds: Aabb,
+    ) -> Option<Vec<&SamplingResult>> {
+        let mut results = Vec::new();
+        let mut transform_path = Vec::new();
+        for root in &self.roots {
+            collect_cached_results(
+                root,
+                &mut transform_path,
+                sampler,
+                bounds,
+                &mut results,
+            )?;
+        }
+        Some(results)
+    }
+
+    /// Returns a visibility hierarchy for the current, fully valid scene cache.
+    ///
+    /// Reuses the hierarchy when source data is unchanged. Transform-only changes
+    /// refit node metadata when the sample count is stable; field revisions,
+    /// sampler/bounds changes, scene structure changes, and sample-count changes
+    /// rebuild the hierarchy. Returns None until all geometry sampling caches are
+    /// current, or when the scene contains no surfels.
+    pub fn cached_visibility_tree(
+        &mut self,
+        sampler: &AdaptiveSurfelSampler,
+        bounds: Aabb,
+        build_config: ClusterBuildConfig,
+    ) -> Result<Option<&SurfelClusterTree>, VisibilityError> {
+        let mut field_revisions = Vec::new();
+        let mut structure_signature = Vec::new();
+        let mut transform_signature = Vec::new();
+        for root in &self.roots {
+            collect_field_revisions(root, &mut field_revisions);
+            collect_scene_structure(root, &mut structure_signature);
+            collect_scene_transforms(root, &mut transform_signature);
+        }
+
+        let object_count = self.object_count();
+        let node_count = self.roots.iter().map(count_scene_nodes).sum::<usize>();
+        let sampler_config = sampler.config();
+
+        // Avoid flattening/copying every surfel on the steady-state path.
+        let cache_matches = self.visibility_cache.as_ref().map_or(false, |cache| {
+            cache.build_config == build_config
+                && cache.field_revisions == field_revisions
+                && cache.sampler_config == sampler_config
+                && cache.bounds == bounds
+                && cache.object_count == object_count
+                && cache.node_count == node_count
+                && cache.structure_signature == structure_signature
+                && cache.transform_signature == transform_signature
+        });
+        if cache_matches {
+            return Ok(self.visibility_cache.as_ref().map(|cache| &cache.tree));
+        }
+
+        let Some(surfels) = self.cached_surfels(sampler, bounds) else {
+            return Ok(None);
+        };
+        if surfels.is_empty() {
+            self.visibility_cache = None;
+            return Ok(None);
+        }
+
+        let must_rebuild = self.visibility_cache.as_ref().map_or(true, |cache| {
+            cache.build_config != build_config
+                || cache.field_revisions != field_revisions
+                || cache.sampler_config != sampler_config
+                || cache.bounds != bounds
+                || cache.object_count != object_count
+                || cache.node_count != node_count
+                || cache.structure_signature != structure_signature
+                || cache.source_surfels.len() != surfels.len()
+        });
+
+        if must_rebuild {
+            let tree = SurfelClusterTree::build(&surfels, build_config)?;
+            self.visibility_build_revision = self.visibility_build_revision.wrapping_add(1);
+            self.visibility_cache = Some(SceneVisibilityCache {
+                source_surfels: surfels,
+                field_revisions,
+                sampler_config,
+                bounds,
+                build_config,
+                object_count,
+                node_count,
+                structure_signature,
+                transform_signature,
+                tree,
+            });
+        } else if let Some(cache) = self.visibility_cache.as_mut() {
+            if cache.source_surfels != surfels {
+                cache.tree.refit(&surfels)?;
+                cache.source_surfels = surfels;
+            }
+            cache.transform_signature = transform_signature;
+        }
+
+        Ok(self.visibility_cache.as_ref().map(|cache| &cache.tree))
+    }
+}
+
+fn count_scene_nodes(node: &SceneNode) -> usize {
+    1 + node.children.iter().map(count_scene_nodes).sum::<usize>()
+}
+
+fn collect_scene_structure(node: &SceneNode, signature: &mut Vec<(u64, bool)>) {
+    signature.push((node.structure_revision, node.geometry.is_some()));
+    for child in &node.children {
+        collect_scene_structure(child, signature);
+    }
+}
+
+fn collect_field_revisions(node: &SceneNode, revisions: &mut Vec<u64>) {
+    if let Some(geometry) = node.geometry.as_ref() {
+        revisions.push(geometry.field_revision());
+    }
+    for child in &node.children {
+        collect_field_revisions(child, revisions);
+    }
+}
+
+fn collect_scene_transforms(node: &SceneNode, transforms: &mut Vec<SceneTransform>) {
+    transforms.push(node.transform);
+    for child in &node.children {
+        collect_scene_transforms(child, transforms);
+    }
 }
 
 fn count_node_objects(node: &SceneNode) -> usize {
@@ -252,6 +410,7 @@ fn remove_geometry_at(
     if node.geometry.is_some() {
         if *remaining == 0 {
             node.cache = None;
+            node.structure_revision = node.structure_revision.wrapping_add(1);
             return node.geometry.take();
         }
         *remaining -= 1;
@@ -303,6 +462,35 @@ fn rebuild_node(
     Ok(())
 }
 
+fn collect_cached_results<'a>(
+    node: &'a SceneNode,
+    transform_path: &mut Vec<SceneTransform>,
+    sampler: &AdaptiveSurfelSampler,
+    bounds: Aabb,
+    results: &mut Vec<&'a SamplingResult>,
+) -> Option<()> {
+    transform_path.push(node.transform);
+
+    if let Some(geometry) = node.geometry.as_ref() {
+        let cache = node.cache.as_ref()?;
+        if cache.field_revision != geometry.field_revision()
+            || cache.transform_path.as_slice() != transform_path.as_slice()
+            || cache.bounds != bounds
+            || cache.sampler_config != sampler.config()
+        {
+            return None;
+        }
+        results.push(&cache.result);
+    }
+
+    for child in &node.children {
+        collect_cached_results(child, transform_path, sampler, bounds, results)?;
+    }
+
+    transform_path.pop();
+    Some(())
+}
+
 fn collect_cached_node(
     node: &SceneNode,
     transform_path: &mut Vec<SceneTransform>,
@@ -339,6 +527,7 @@ mod tests {
         cache::ProceduralGeometry,
         implicit::{FieldProgram, Vec3},
         sampling::{Aabb, AdaptiveSurfelSampler, SamplerConfig},
+        visibility::{ClusterBuildConfig, SelectionConfig, SurfelClusterTree, VisibilityView},
     };
 
     fn scene_bounds() -> Aabb {
@@ -541,5 +730,134 @@ mod tests {
         assert_eq!(scene.object_count(), 1);
         assert!(scene.remove_object(usize::MAX).is_none());
         assert!(scene.root_mut(0).unwrap().remove_child(usize::MAX).is_none());
+    }
+
+    #[test]
+    fn scene_visibility_tree_tracks_transform_refits_and_field_revision_rebuilds() {
+        let mut scene = ProceduralScene::new();
+        scene.add_object(ProceduralGeometry::new(
+            FieldProgram::sphere(Vec3::ZERO, 0.42, 41).unwrap(),
+        ));
+        let bounds = scene_bounds();
+        let sampler = sampler(0.22);
+        let build_config = ClusterBuildConfig::default();
+        scene.rebuild_surfels(&sampler, bounds).unwrap();
+
+        let original_surfels = scene.cached_surfels(&sampler, bounds).unwrap();
+        let original_tree = scene
+            .cached_visibility_tree(&sampler, bounds, build_config)
+            .unwrap()
+            .expect("valid scene should build a visibility tree");
+        assert_eq!(original_tree.input_count(), original_surfels.len());
+        let original_tree_ptr = original_tree as *const SurfelClusterTree;
+        let original_build_revision = scene.visibility_build_revision;
+
+        let repeated_tree = scene
+            .cached_visibility_tree(&sampler, bounds, build_config)
+            .unwrap()
+            .expect("unchanged scene should reuse its visibility tree");
+        let repeated_tree_ptr = repeated_tree as *const SurfelClusterTree;
+        assert_eq!(original_tree_ptr, repeated_tree_ptr);
+
+        scene.root_mut(0).unwrap().set_transform(SceneTransform::new(
+            Vec3::new(0.06, -0.02, 0.01),
+            Vec3::ZERO,
+            1.0,
+        ));
+        assert!(scene
+            .cached_visibility_tree(&sampler, bounds, build_config)
+            .unwrap()
+            .is_none());
+        scene.rebuild_surfels(&sampler, bounds).unwrap();
+
+        let transformed_surfels = scene.cached_surfels(&sampler, bounds).unwrap();
+        assert_ne!(transformed_surfels, original_surfels);
+        let visibility_view = VisibilityView::new(
+            Vec3::ZERO,
+            Vec3::ZERO,
+            Vec3::ZERO,
+            Vec3::new(0.0, 0.0, 10.0),
+            0.05,
+            20.0,
+            800,
+            600,
+        );
+        let (transformed_tree_ptr, transformed_input_count, fixed_density_surfels) = {
+            let transformed_tree = scene
+                .cached_visibility_tree(&sampler, bounds, build_config)
+                .unwrap()
+                .expect("rebuilt scene cache should refresh its visibility tree");
+            let tree_ptr = transformed_tree as *const SurfelClusterTree;
+            let input_count = transformed_tree.input_count();
+            let selection = transformed_tree
+                .select(
+                    visibility_view,
+                    SelectionConfig {
+                        enable_cluster_collapse: false,
+                        ..SelectionConfig::default()
+                    },
+                )
+                .unwrap();
+            (tree_ptr, input_count, selection.surfels)
+        };
+        // A transform-only edit can change the adaptive sampler's emitted count
+        // because its octree is grid-aligned. Preserve the existing partition only
+        // when the count is unchanged; a changed count must rebuild the hierarchy.
+        let transform_kept_source_count = transformed_surfels.len() == original_surfels.len();
+        if transform_kept_source_count {
+            assert_eq!(transformed_tree_ptr, original_tree_ptr,
+                "stable-count transform should refit the existing hierarchy");
+            assert_eq!(scene.visibility_build_revision, original_build_revision,
+                "stable-count transform must not increment the hierarchy build revision");
+        } else {
+            assert_eq!(
+                scene.visibility_build_revision,
+                original_build_revision.wrapping_add(1),
+                "a transform that changes the sampled surfel count must rebuild the hierarchy",
+            );
+        }
+        let build_revision_after_transform = scene.visibility_build_revision;
+        assert_eq!(transformed_input_count, transformed_surfels.len());
+        assert_eq!(fixed_density_surfels, transformed_surfels);
+
+        // A field revision invalidates the scene sampling cache and requires a new
+        // visibility hierarchy rather than refitting a partition from another field.
+        scene.object_mut(0).unwrap().replace_field(
+            FieldProgram::sphere(Vec3::ZERO, 0.36, 99).unwrap(),
+        ).unwrap();
+        assert!(scene
+            .cached_visibility_tree(&sampler, bounds, build_config)
+            .unwrap()
+            .is_none());
+        scene.rebuild_surfels(&sampler, bounds).unwrap();
+
+        let revised_surfels = scene.cached_surfels(&sampler, bounds).unwrap();
+        let (revised_input_count, revised_selection_surfels) = {
+            let revised_tree = scene
+                .cached_visibility_tree(&sampler, bounds, build_config)
+                .unwrap()
+                .expect("revised geometry should build a fresh visibility hierarchy");
+            let input_count = revised_tree.input_count();
+            let selection = revised_tree
+                .select(
+                    visibility_view,
+                    SelectionConfig {
+                        enable_cluster_collapse: false,
+                        ..SelectionConfig::default()
+                    },
+                )
+                .unwrap();
+            (input_count, selection.surfels)
+        };
+        // The tree lives inline in the scene cache, so its address may remain
+        // unchanged when the cache is replaced. Assert the logical build revision.
+        assert_eq!(
+            scene.visibility_build_revision,
+            build_revision_after_transform.wrapping_add(1),
+            "field revision must rebuild the hierarchy regardless of the transform outcome",
+        );
+        assert_eq!(revised_input_count, revised_surfels.len());
+        assert_eq!(revised_selection_surfels, revised_surfels);
+        assert!(revised_selection_surfels.iter().all(|item| item.material_id == 99));
     }
 }

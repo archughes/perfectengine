@@ -1,6 +1,6 @@
 # Phase 11 — Manual Visual and Interactive Review
 
-This checklist supplements `scripts/qualify-phase11.ps1`. The user reports that the original Phase 8/9 visual review and Phase 11 native/legacy GPU interaction, camera/light, resize, minimize/restore, and shutdown checks were completed successfully. The expanded production-object, coplanar-tie, transparency, scale-sweep, closed-cavity, and enclosed-channel captures still need their own review after the new qualification run.
+This record supplements `scripts/qualify-phase11.ps1`. The user confirms that all expanded Phase 11 captures have now been visually inspected and verified, including production-object, coplanar-tie, transparency, scale-sweep, thin-limit slab, closed-cavity, and enclosed-channel captures. Historical Phase 8/9 visual review and native/legacy GPU interaction, camera/light, resize, minimize/restore, and shutdown checks are user-reported complete. No Phase 11 capture remains awaiting inspection.
 
 ## Historical capture review
 

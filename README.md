@@ -30,7 +30,7 @@ The main feature is that this engine does not render based on polygon calculatio
 The native oriented-surfel path now carries explicit surface normals into its lighting pipeline, enabling angle-aware shading from the camera and light geometry.
 <br>
 <br>
-Another next step will be implementing dynamic level of details by not rendering the pixels that are fully overlaped given depth and angle.
+Phase 12 is investigating adaptive surfel density and conservative visibility using a separate hierarchy; the fixed-density renderer remains the reference until visual and end-to-end performance gates pass.
 <br>
 <br>
 
@@ -150,7 +150,27 @@ The forward plan is maintained in **[ROADMAP.md](ROADMAP.md)**. It covers:
 - **Phase 19:** full scene and asset pipeline.
 - **Phase 20:** large-scene scalability, streaming, spatial partitioning, and coordinated render/collision LOD.
 
-The Phase 6–10 documents below remain the historical implementation and qualification records. The next planned work is Phase 11.
+The Phase 6–10 documents below remain the historical implementation and qualification records. Phase 11 visual qualification is complete; Phase 12 adaptive surfel density and visibility is in progress.
+
+
+## Live scene and fixture viewer
+
+Launch the interactive app directly:
+
+~~~powershell
+cargo run --release --bin perfectengine
+~~~
+
+The top-left overlay shows the current FPS by default and includes a scene dropdown. Click the scene field to open it, click an entry to replace the live scene, and use the mouse wheel while the list is open to scroll through the options. The menu includes the original default scene, teapot and cube, individual implicit-field objects, and the Phase 11 geometry/render fixtures.
+
+The four renderer modes remain selectable independently:
+
+~~~powershell
+cargo run --release --bin perfectengine -- renderer=surfel-gpu
+cargo run --release --bin perfectengine -- renderer=surfel-cpu
+cargo run --release --bin perfectengine -- renderer=legacy-gpu
+cargo run --release --bin perfectengine -- renderer=legacy-cpu
+~~~
 
 ## Phase 7 renderer qualification
 
@@ -225,16 +245,25 @@ The script checks the WGPU paths on the current target by default, then delibera
 **Adoption decision: GO.** Native WGPU oriented surfels are the no-argument application default. Phase 9 passed its repeated numerical performance matrix, and the Phase 10 Windows GTX 650/Vulkan suite passed all-target tests, release build, all four renderer modes, resize/shutdown checks, and both forced GPU-to-CPU fallback paths. An 800x600 application comparison at 383,941 samples reported 30 ms / 33 FPS in legacy WGPU and 23 ms / 43 FPS in native WGPU surfels; the native lighting was also judged visually better. This single-run observation supplements the repeated Phase 9 results. Manual Phase 8/9 PNG review and full mouse camera/light/ordinary-resize checks remain post-merge follow-ups, not blockers to the approved target adoption. Use `renderer=legacy-gpu` or `gpu` to select the legacy WGPU path. See `RENDERER_DECISION.md` for details.
 
 
-## Phase 11 renderer stabilization (in progress)
+## Phase 11 renderer stabilization — visually qualified
 
-The Phase 11 branch adds deterministic fixtures for hard edges, thin geometry, open concavity, closed cavities, enclosed interior channels, intersecting and independently sampled depth layers, a four-level scale sweep, a near-sampling-limit thin slab, small detail, multi-material lighting, a hierarchical procedural-object scene, coplanar depth ties, and single-layer transparency.
+The Phase 11 branch adds eighteen deterministic CPU/native-WGPU fixture comparisons across eight camera/light views (144 per-view comparisons), including hard edges, thin geometry, open concavity, closed cavities, an enclosed channel, overlapping/depth layers, scale sweep, small detail, multi-material lighting, hierarchical procedural objects, coplanar ownership, and single-front-layer transparency.
 
-The new `geometry::scene::ProceduralScene` supports parent/child transform nodes and independent per-object `ProceduralGeometry` caches. World caches are keyed by each object's field revision and full ancestor transform path, then flattened in stable depth-first insertion order. The depth rule is deterministic: the first input surfel wins exact opaque-depth ties. Transparency is intentionally limited: alpha 0 is invisible, alpha 1 is opaque, and the nearest fractional-alpha surfel blends over the nearest opaque surface using straight-alpha output. Multiple transparent layers are not composited. Opaque-only CPU frames skip the second raster pass and transparency-buffer clears; opaque-only GPU frames skip the added transparency dispatches.
+The user reports all Phase 11 captures have been visually inspected and verified on Windows 10 build 19045 with an NVIDIA GeForce GTX 650 / Vulkan. Reported minimum IoU, CPU recall, and GPU precision are 1.0000; contour p95 is 0.00 px. Maximum byte error is 16 and maximum shading error is 0.0019, both on small-detail; the thin-limit slab's coverage p95 is 0.0268 and within target.
 
-Run the expanded qualification:
+Transparency remains limited to one frontmost translucent layer per pixel. The expanded report excerpt did not include the full all-target test/build/smoke console, so it is not used to claim those checks were rerun at the final branch head. See PHASE_11_REVIEW.md and results/phase11/IMPLEMENTATION_STATUS.md.
 
-```powershell
-.\scripts\qualify-phase11.ps1
-```
+## Phase 12 adaptive surfel density and visibility — in progress
 
-By default, the script repeats the Phase 8 CPU/native-WGPU image comparisons and checks PNG hash determinism, qualifies all 18 fixtures across eight camera/light views, tests/builds the application, exercises all four renderer modes, and checks both forced fallback mappings. It does not rerun the Phase 9 performance matrix. The user reports the original historical visual and interactive checks complete; the new scene, coplanar, transparency, scale-sweep, near-limit thin-slab, cavity, and channel captures still require review after this expanded run. See `PHASE_11_REVIEW.md` for scope, rules, and remaining limitations.
+The opt-in geometry::visibility prototype builds a deterministic hierarchy over an immutable surfel snapshot. It uses conservative support spheres to reject fully offscreen or behind-near-plane clusters, and only collapses a cluster when projected size, material uniformity, normal coherence, and silhouette guards all pass. Output order remains stable. The production CPU and WGPU renderers are not modified or switched to this selector.
+
+Run the test suite and selector-only CPU benchmark on Windows PowerShell:
+
+~~~powershell
+.\scripts\benchmark-phase12-visibility.ps1
+.\scripts\benchmark-phase12-visibility.ps1 -Shape sphere
+.\scripts\benchmark-phase12-visibility.ps1 -Shape rounded-box
+.\scripts\benchmark-phase12-visibility.ps1 -Shape capsule
+~~~
+
+The benchmark reports sampler and hierarchy build time, visible fixed-density count, adaptive selected count, cull/collapse statistics, and query time across eight object orientations. It does not measure image error, temporal popping, GPU upload cost, or full frame time. The fixed-density Phase 11 path remains the reference and fallback until those gates pass. See PHASE_12_PLAN.md and PHASE_12_IMPLEMENTATION_STATUS.md.

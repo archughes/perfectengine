@@ -1,4 +1,12 @@
-use crate::types::{light::Light, pixel::Pixel, view_state::ViewState};
+use crate::{
+    geometry::{sampling::{Aabb, SamplerConfig}, scene::ProceduralScene},
+    graphics::surfel_renderer::RenderSurfel,
+    types::{hud::HudState, light::Light, pixel::Pixel, view_state::ViewState},
+};
+
+/// Keep the legacy square-splat conversion independent from the geometry module
+/// so standalone renderer benchmark binaries can reuse this trait unchanged.
+const LEGACY_SURFEL_FOOTPRINT_SCALE: f32 = 0.65;
 
 #[derive(Clone, Debug)]
 pub struct RendererDiagnostics {
@@ -22,6 +30,44 @@ pub struct RendererDiagnostics {
 pub trait Renderer<'a> {
     fn render(&mut self, view_state: &ViewState, light: &Light);
     fn load_pixels(&mut self, new_pixels: Vec<Pixel>);
+
+    /// Removes all geometry from the current interactive scene.
+    fn clear_scene(&mut self) {}
+
+    /// Appends oriented surfels. Pixel renderers receive a calibrated compatibility adapter.
+    fn load_surfels(&mut self, surfels: Vec<RenderSurfel>) {
+        let pixels = surfels.into_iter().map(|surfel| Pixel {
+            id: 1,
+            x: surfel.position.x,
+            y: surfel.position.y,
+            z: surfel.position.z,
+            r: surfel.color[0],
+            g: surfel.color[1],
+            b: surfel.color[2],
+            a: surfel.color[3],
+            size_factor: surfel.radius * 2.0 * LEGACY_SURFEL_FOOTPRINT_SCALE,
+        }).collect();
+        self.load_pixels(pixels);
+    }
+
+    /// Supplies a sampled procedural scene and its cache inputs. The experimental
+    /// adaptive renderer can consume the scene-owned visibility hierarchy directly.
+    fn load_procedural_scene(
+        &mut self,
+        _scene: ProceduralScene,
+        _sampler_config: SamplerConfig,
+        _bounds: Aabb,
+    ) {}
+
+    /// Replaces the active oriented-surfel set. Renderers may override this to
+    /// avoid the clear-and-append path when geometry changes every frame.
+    fn replace_surfels(&mut self, surfels: Vec<RenderSurfel>) {
+        self.clear_scene();
+        self.load_surfels(surfels);
+    }
+
+    /// Replaces the HUD snapshot used during the next frame presentation.
+    fn set_hud(&mut self, _hud: HudState) {}
     // The interactive app calls resize; the standalone benchmark has no window event loop.
     #[allow(dead_code)]
     fn resize(&mut self, width: u32, height: u32);

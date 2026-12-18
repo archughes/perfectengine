@@ -10,8 +10,12 @@ use std::mem::size_of;
 use wesl_core::include_wesl;
 use wgpu::{util::DeviceExt, Buffer};
 
-use crate::graphics::surfel_renderer::{RenderSurfel, SurfelVec3};
+use crate::graphics::{
+    hud::draw_hud,
+    surfel_renderer::{RenderSurfel, SurfelVec3},
+};
 use crate::types::{
+    hud::HudState,
     light::Light,
     pixel::Pixel,
     renderer::{Renderer, RendererDiagnostics},
@@ -876,6 +880,10 @@ impl GpuSurfelFrameRenderer {
         true
     }
 
+    pub fn replace_surfels(&mut self, surfels: &[RenderSurfel]) {
+        self.set_surfels(surfels);
+    }
+
     fn set_surfels(&mut self, surfels: &[RenderSurfel]) {
         self.surfels = surfels
             .iter()
@@ -952,6 +960,7 @@ pub struct GpuSurfelRenderer<'a> {
     texture_creator: &'a TextureCreator<WindowContext>,
     texture: Texture<'a>,
     last_presentation_ms: f64,
+    hud: HudState,
 }
 
 impl GpuSurfelRenderer<'_> {
@@ -993,6 +1002,7 @@ impl GpuSurfelRenderer<'_> {
             texture_creator,
             texture,
             last_presentation_ms: 0.0,
+            hud: HudState::default(),
         })
     }
 }
@@ -1010,6 +1020,7 @@ impl Renderer<'_> for GpuSurfelRenderer<'_> {
         self.canvas
             .copy(&self.texture, None, None)
             .expect("could not present native surfel texture");
+        draw_hud(&mut self.canvas, &self.hud);
         self.canvas.present();
         self.last_presentation_ms = presentation_started.elapsed().as_secs_f64() * 1000.0;
     }
@@ -1025,6 +1036,18 @@ impl Renderer<'_> for GpuSurfelRenderer<'_> {
             })
             .collect();
         self.frame.append_surfels(&surfels);
+    }
+
+    fn clear_scene(&mut self) {
+        self.frame.replace_surfels(&[]);
+    }
+
+    fn load_surfels(&mut self, surfels: Vec<RenderSurfel>) {
+        self.frame.append_surfels(&surfels);
+    }
+
+    fn set_hud(&mut self, hud: HudState) {
+        self.hud = hud;
     }
 
     fn diagnostics(&self) -> Option<RendererDiagnostics> {

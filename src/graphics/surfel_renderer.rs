@@ -57,11 +57,15 @@ impl Mul<f32> for SurfelVec3 {
         Self::new(self.x * rhs, self.y * rhs, self.z * rhs)
     }
 }
-use crate::types::{
-    light::Light,
-    pixel::Pixel,
-    renderer::Renderer,
-    view_state::ViewState,
+use crate::{
+    graphics::hud::draw_hud,
+    types::{
+        hud::HudState,
+        light::Light,
+        pixel::Pixel,
+        renderer::Renderer,
+        view_state::ViewState,
+    },
 };
 use super::operations::Operations;
 
@@ -115,6 +119,23 @@ impl PreparedSurfel {
     }
 }
 
+fn replace_prepared_surfels(
+    prepared: &mut Vec<PreparedSurfel>,
+    has_translucent_surfels: &mut bool,
+    new_surfels: impl IntoIterator<Item = RenderSurfel>,
+) {
+    // Keep the existing allocation across adaptive frame updates.
+    prepared.clear();
+    let mut has_translucent = false;
+    for surfel in new_surfels {
+        if let Some(surfel) = PreparedSurfel::from_render_surfel(surfel) {
+            has_translucent |= prepared_surfel_is_translucent(&surfel);
+            prepared.push(surfel);
+        }
+    }
+    *has_translucent_surfels = has_translucent;
+}
+
 pub struct SurfelRenderer<'a> {
     canvas: sdl2::render::Canvas<sdl2::video::Window>,
     #[allow(dead_code)]
@@ -130,6 +151,7 @@ pub struct SurfelRenderer<'a> {
     transparent_depth_buffer: Vec<f32>,
     transparent_owner_buffer: Vec<u32>,
     frame_rgba: Vec<u8>,
+    hud: HudState,
 }
 
 impl SurfelRenderer<'_> {
@@ -182,14 +204,15 @@ impl SurfelRenderer<'_> {
             transparent_depth_buffer: vec![f32::NEG_INFINITY; pixel_count],
             transparent_owner_buffer: vec![u32::MAX; pixel_count],
             frame_rgba: Vec::with_capacity(pixel_count * 4),
+            hud: HudState::default(),
         }
     }
 }
 
-/// Off-screen reference renderer used by benchmarks and image-quality fixtures.
+/// Off-screen oriented-surfel reference renderer used by benchmarks and image-quality fixtures.
 /// Surfel preparation and framebuffer allocation happen once; repeated calls to
 /// render() exercise only the per-frame transform/raster/resolve path.
-pub(crate) struct SurfelFrameRenderer {
+pub struct SurfelFrameRenderer {
     surfels: Vec<PreparedSurfel>,
     has_translucent_surfels: bool,
     normal_lighting: bool,
@@ -203,7 +226,7 @@ pub(crate) struct SurfelFrameRenderer {
 }
 
 impl SurfelFrameRenderer {
-    pub(crate) fn new(
+    pub fn new(
         surfels: &[RenderSurfel],
         canvas_width: u32,
         canvas_height: u32,
@@ -230,11 +253,12 @@ impl SurfelFrameRenderer {
         }
     }
 
-    pub(crate) fn surfel_count(&self) -> usize {
+    /// Number of source surfels accepted during preparation.
+    pub fn surfel_count(&self) -> usize {
         self.surfels.len()
     }
 
-    pub(crate) fn render<'a>(
+    pub fn render<'a>(
         &'a mut self,
         view_state: &ViewState,
         light: &Light,
@@ -279,6 +303,7 @@ impl Renderer<'_> for SurfelRenderer<'_> {
             .unwrap();
         self.canvas.clear();
         self.canvas.copy(&self.texture, None, None).unwrap();
+        draw_hud(&mut self.canvas, &self.hud);
         self.canvas.present();
     }
 
@@ -297,6 +322,33 @@ impl Renderer<'_> for SurfelRenderer<'_> {
         self.has_translucent_surfels |=
             prepared.iter().any(prepared_surfel_is_translucent);
         self.surfels.extend(prepared);
+    }
+
+    fn clear_scene(&mut self) {
+        self.surfels.clear();
+        self.has_translucent_surfels = false;
+    }
+
+    fn load_surfels(&mut self, new_surfels: Vec<RenderSurfel>) {
+        let prepared: Vec<PreparedSurfel> = new_surfels
+            .into_iter()
+            .filter_map(PreparedSurfel::from_render_surfel)
+            .collect();
+        self.has_translucent_surfels |=
+            prepared.iter().any(prepared_surfel_is_translucent);
+        self.surfels.extend(prepared);
+    }
+
+    fn replace_surfels(&mut self, new_surfels: Vec<RenderSurfel>) {
+        replace_prepared_surfels(
+            &mut self.surfels,
+            &mut self.has_translucent_surfels,
+            new_surfels,
+        );
+    }
+
+    fn set_hud(&mut self, hud: HudState) {
+        self.hud = hud;
     }
 
     fn resize(&mut self, width: u32, height: u32) {
@@ -703,8 +755,9 @@ fn shade_surfel(
 #[cfg(test)]
 mod tests {
     use super::{
-        PreparedSurfel, RenderSurfel, Rotation3, SurfelFrameRenderer, SurfelVec3,
-        render_prepared_surfel_frame_into, render_surfel_frame, shade_surfel,
+        replace_prepared_surfels, PreparedSurfel, RenderSurfel, Rotation3,
+        SurfelFrameRenderer, SurfelVec3, render_prepared_surfel_frame_into,
+        render_surfel_frame, shade_surfel,
     };
     use crate::graphics::operations::Operations;
     use crate::types::{light::Light, view_state::ViewState};
@@ -746,6 +799,35 @@ mod tests {
 
     fn occupied_pixels(frame: &[u8]) -> usize {
         frame.chunks_exact(4).filter(|pixel| pixel[0] > 0).count()
+    }
+
+    #[test]
+    fn replacing_surfels_reuses_storage_and_refreshes_transparency_state() {
+        let mut prepared = Vec::with_capacity(16);
+        let mut has_translucent = false;
+        replace_prepared_surfels(
+            &mut prepared,
+            &mut has_translucent,
+            vec![
+                surfel(SurfelVec3::new(0.0, 0.0, 1.0), 0.0),
+                RenderSurfel {
+                    color: [0.0, 1.0, 0.0, 0.5],
+                    ..surfel(SurfelVec3::new(0.0, 0.0, 1.0), 0.0)
+                },
+            ],
+        );
+        assert_eq!(prepared.len(), 2);
+        assert!(has_translucent);
+        let original_capacity = prepared.capacity();
+
+        replace_prepared_surfels(
+            &mut prepared,
+            &mut has_translucent,
+            vec![surfel(SurfelVec3::new(0.0, 0.0, 1.0), 0.0)],
+        );
+        assert_eq!(prepared.len(), 1);
+        assert!(prepared.capacity() >= original_capacity);
+        assert!(!has_translucent);
     }
 
     #[test]

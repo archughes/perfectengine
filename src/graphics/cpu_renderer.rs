@@ -1,10 +1,14 @@
 use std::time::Instant;
 use sdl2::{pixels::PixelFormatEnum, render::TextureCreator, video::WindowContext};
-use crate::types::{
-    light::Light,
-    pixel::Pixel,
-    renderer::Renderer,
-    view_state::ViewState,
+use crate::{
+    graphics::hud::draw_hud,
+    types::{
+        hud::HudState,
+        light::Light,
+        pixel::Pixel,
+        renderer::Renderer,
+        view_state::ViewState,
+    },
 };
 use super::operations::Operations;
 
@@ -18,6 +22,7 @@ pub struct CpuRenderer<'a> {
     canvas_width: u32,
     canvas_height: u32,
     last_presentation_ms: f64,
+    hud: HudState,
 }
 
 impl CpuRenderer<'_> {
@@ -38,6 +43,7 @@ impl CpuRenderer<'_> {
             canvas_width,
             canvas_height,
             last_presentation_ms: 0.0,
+            hud: HudState::default(),
         }
     }
 }
@@ -58,12 +64,21 @@ impl Renderer<'_> for CpuRenderer<'_> {
             .unwrap();
         self.canvas.clear();
         self.canvas.copy(&self.texture, None, None).unwrap();
+        draw_hud(&mut self.canvas, &self.hud);
         self.canvas.present();
         self.last_presentation_ms = presentation_started.elapsed().as_secs_f64() * 1000.0;
     }
 
     fn load_pixels(&mut self, new_pixels: Vec<Pixel>) {
         self.pixels.extend(new_pixels);
+    }
+
+    fn clear_scene(&mut self) {
+        self.pixels.clear();
+    }
+
+    fn set_hud(&mut self, hud: HudState) {
+        self.hud = hud;
     }
 
     fn last_presentation_time_ms(&self) -> Option<f64> {
@@ -91,7 +106,9 @@ impl Renderer<'_> for CpuRenderer<'_> {
     }
 }
 
-pub(crate) fn render_cpu_frame(
+/// Renders a legacy Pixel frame into an off-screen RGBA buffer.
+/// Exposed for benchmark and image-comparison clients that need the exact CPU reference path.
+pub fn render_cpu_frame(
     pixels: &[Pixel],
     view_state: &ViewState,
     light: &Light,
