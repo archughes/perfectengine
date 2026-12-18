@@ -562,6 +562,11 @@ fn benchmark_fixture(
             .unwrap_or_else(|error| panic!("{name}: adaptive selection failed: {error:?}"));
         let adaptive_ms = adaptive_started.elapsed().as_secs_f64() * 1000.0;
 
+        // Run diagnostics separately so counter collection and its small allocations
+        // do not contaminate the fixed/adaptive selector timing comparison.
+        let diagnostic = tree.select_with_diagnostics(view, adaptive_config)
+            .unwrap_or_else(|error| panic!("{name}: diagnostic selection failed: {error:?}"));
+
         let reduction = if fixed.surfels.is_empty() {
             0.0
         } else {
@@ -572,11 +577,11 @@ fn benchmark_fixture(
             "{view_index},{},{},{reduction:.2},{},{},{},{fixed_ms:.3},{adaptive_ms:.3}",
             fixed.surfels.len(),
             adaptive.surfels.len(),
-            adaptive.stats.culled_clusters,
-            adaptive.stats.collapsed_clusters,
-            adaptive.stats.represented_surfels,
+            diagnostic.stats.culled_clusters,
+            diagnostic.stats.collapsed_clusters,
+            diagnostic.stats.represented_surfels,
         );
-        for depth in &adaptive.stats.rejections_by_depth {
+        for depth in &diagnostic.stats.rejections_by_depth {
             if depth.visited + depth.culled + depth.accepted == 0 {
                 continue;
             }
