@@ -1,7 +1,7 @@
 # PerfectEngine Development Roadmap
 
-**Current baseline:** Phases 6–10 are complete and merged to `main`; Phase 11 visual qualification is complete on `phase/11-renderer-stabilization`. Native WGPU oriented surfels remain the no-argument renderer default.  
-**Current work:** Phase 12 — Adaptive Surfel Density and Visibility on `phase/12-adaptive-surfel-density-visibility`.  
+**Current baseline:** Phases 6–12 are integrated into `main`. Phase 11 visual qualification is complete; Phase 12's adaptive CPU visibility prototype is opt-in and remains separate from the production renderer. Native WGPU oriented surfels remain the no-argument renderer default.  
+**Current work:** Phase 13 — Materials and Advanced Lighting on `phase/13-materials-advanced-lighting`.  
 **Roadmap scope:** Phases 11–20.
 
 This roadmap is an evidence-gated sequence, not a commitment to implement every proposed subsystem regardless of results. Each major research track has an explicit decision point. In particular, the custom surfel collider is intended to compete fairly with Rapier; it is not presumed to replace Rapier.
@@ -26,6 +26,8 @@ This roadmap is an evidence-gated sequence, not a commitment to implement every 
 | 8 | Native WGPU oriented-surfel renderer | Complete |
 | 9 | Renderer quality/performance optimization | Complete |
 | 10 | Application integration and renderer adoption decision | Complete; native WGPU surfels are the default |
+| 11 | Renderer stabilization and visual coverage | Complete; qualification captures user-verified and integrated into `main` |
+| 12 | Adaptive surfel density and visibility | Integrated opt-in CPU prototype; fixed-density production path retained; performance advantage not established |
 
 The new collider research below is a separately scoped effort. It does not retroactively restart Phase 4 or make Rapier a required engine dependency.
 
@@ -35,7 +37,7 @@ The new collider research below is a separately scoped effort. It does not retro
 
 ### Phase 11 — Renderer Stabilization and Visual Coverage
 
-**Status:** Visual qualification complete on `phase/11-renderer-stabilization`. The user reports the full 18-fixture / 144-view capture set has been run and all captures visually verified. Reported minimum IoU, CPU recall, and GPU precision are 1.0000; contour p95 is 0.00 px. The provided qualification excerpt did not include the complete all-target test/build/smoke console, so that evidence is not claimed here.
+**Status:** Complete and integrated into `main`. The user reports the full 18-fixture / 144-view capture set has been run and all captures visually verified. Reported minimum IoU, CPU recall, and GPU precision are 1.0000; contour p95 is 0.00 px. The provided qualification excerpt did not include the complete all-target test/build/smoke console, so that evidence is not claimed here.
 
 **Goal:** establish where the adopted renderer is reliable, where it has visual limitations, and which defects should drive subsequent work.
 
@@ -52,7 +54,7 @@ The new collider research below is a separately scoped effort. It does not retro
 
 ### Phase 12 — Adaptive Surfel Density and Visibility
 
-**Status:** CPU hierarchy/visibility prototype, expanded Phase 11/stress fixture viewer, and fixed-density-versus-adaptive CPU image diagnostics implemented on `phase/12-adaptive-surfel-density-visibility`; compile, target-machine image review, temporal, native-GPU, and end-to-end performance gates remain open.
+**Status:** Integrated into `main` as an opt-in CPU prototype. The user accepted the visual result for integration. Variable-count source proxies and fail-open coverage limits are included. Native-GPU implementation, temporal qualification, and repeatable end-to-end performance advantage are not established; fixed-density native WGPU remains the production default.
 
 **Goal:** reduce work for surfels that do not materially contribute to the final image while preserving silhouette and surface detail.
 
