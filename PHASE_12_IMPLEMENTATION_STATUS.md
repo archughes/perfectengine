@@ -290,3 +290,29 @@ cargo test --bin phase12-visibility-benchmark rejection_diagnostics_count_first_
 ```
 
 If the focused test passes, use the per-view `gate_depth` rows to choose one follow-up fixture/gate experiment. Avoid another full fixture sweep until the counters identify a useful target.
+
+## Sphere rejection diagnostics — default depth-span limit
+
+User-reported Windows qualification after adding opt-in diagnostics:
+
+- Focused test `rejection_diagnostics_count_first_failure_at_each_visited_depth`: **1 passed**.
+- The script's `cargo test --all-targets` completed successfully:
+  - geometry benchmark: **125 passed**
+  - main app: **104 passed**
+  - general benchmark: **53 passed**
+  - Phase 12 benchmark: **81 passed**
+- Release benchmark ran successfully for Sphere: 5,067 source surfels, 511 hierarchy nodes, 11.528 ms hierarchy build.
+- In all four views, all 511 nodes were reached and visible. Every node's first rejection was **depth span**. Counts by depth were 1, 2, 4, 8, 16, 32, 64, 128, and 256, respectively.
+- No nodes were rejected first by source count, material, normal cone, projected diameter, or silhouette. No nodes collapsed or were culled.
+- All eight CPU images were exact because adaptive selection retained full density. Orbit selection stayed at 5,067 with zero churn.
+- Aggregate query time was 11.215 ms fixed versus 11.191 ms adaptive; with zero reduction, this is not a useful optimization result.
+
+Interpretation: for this Sphere fixture under the default 0.005 depth-span threshold, depth span is conclusively the first failing gate at every visited node. This does not show that depth span is the only issue once it is relaxed, nor does it generalize to Large Splats, where a 0.5 depth span plus a 0.90 normal cosine still produced no collapse.
+
+The PowerShell harness now accepts `-SkipTests` to avoid rerunning the full test suite during focused parameter diagnostics. Next isolate depth span only, keep the other selector settings unchanged, and omit image comparison until the counters show at least one accepted collapse:
+
+```powershell
+.\scripts\benchmark-phase12-visibility.ps1 -SkipTests -Fixture "Sphere" -TargetPixels 8 -MaximumDepthSpan 0.25
+```
+
+If this run reports accepted nodes, rerun that exact configuration with `-RenderComparison` before judging it useful. If depth span remains the first rejection throughout, increase only this diagnostic limit once more; do not loosen normal, projected-size, or silhouette gates together.
