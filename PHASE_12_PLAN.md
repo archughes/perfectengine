@@ -2,7 +2,7 @@
 
 **Branch:** phase/12-adaptive-surfel-density-visibility  
 **Parent:** Phase 11 renderer stabilization  
-**Status:** Prototype implementation; qualification pending.
+**Status:** 12A/12B prototype implemented; expanded fixture and orbit diagnostics underway; image/temporal/performance qualification pending.
 
 ## Goal
 
@@ -43,15 +43,15 @@ Otherwise descend into children or retain visible source surfels individually. M
 
 ## Live application fixture viewer
 
-The interactive `perfectengine` binary exposes the default Teapot + Cube scene, teapot, cube, the implicit-field demo, field objects, and the Phase 11 geometry/render fixtures through a top-left SDL dropdown. The FPS badge is always visible by default. This viewer is a development/inspection surface; scene selection does not enable the Phase 12 cluster hierarchy.
+The interactive `perfectengine` binary exposes the default Teapot + Cube scene, teapot, cube, the field demo, one canonical entry for each primitive, all Phase 11 geometry/render fixtures, and the Phase 7/9/8 synthetic stress profiles through a top-left SDL dropdown. Redundant `Field Object` aliases were removed. Added stress profiles cover a 350k synthetic sphere, a synthetic hard-edged cube, high overlap, large splats, and an 8x duplicate-overlap workload. The FPS badge is always visible by default. This viewer is a development/inspection surface; scene selection does not enable the Phase 12 cluster hierarchy.
 
 ## Current prototype behavior
 
 geometry::visibility::SurfelClusterTree implements the deterministic hierarchy, conservative support spheres, viewport/near-plane culling, material and normal-coherence checks, a projected-size threshold, a view-space depth-span gate, silhouette protection, and stable source ordering. Its unit tests cover those decisions and fixed-density fallback behavior.
 
-scripts/benchmark-phase12-visibility.ps1 runs the Rust test suite and a CPU selector microbenchmark across eight object orientations for sphere, rounded-box, or capsule input. The microbenchmark reports sampler build time, hierarchy build time, per-view query time, cull/collapse counts, represented sample count, and reduction relative to the visible fixed-density selection.
+scripts/benchmark-phase12-visibility.ps1 runs the Rust test suite and a CPU selector benchmark. The legacy `-Shape sphere|rounded-box|capsule` interface remains available; `-Fixture <name>` selects one geometry-backed fixture; `-AllFixtures` runs the expanded Phase 11 and synthetic stress set. Each fixture reports hierarchy construction, source memory, eight view selections, fixed-density versus adaptive sample counts, cull/collapse statistics, and selector query times. A separate 32-step orbit reports adjacent selection-set Jaccard churn and sample-count changes as diagnostics.
 
-The current prototype is deliberately not connected to either renderer. This avoids hiding the GPU buffer re-upload, per-view CPU selection, and visual-error costs behind a headline reduction number.
+The current prototype is deliberately not connected to either renderer. This avoids hiding the GPU buffer re-upload, per-view CPU selection, and visual-error costs behind a headline reduction number. Orbit Jaccard churn is only a change in selected surfel membership; it is not a perceptual popping score and cannot justify hysteresis by itself. The all-fixture selector benchmark excludes Teapot/Cube asset loading and the translucent renderer-only fixture because alpha is not represented in the current `Surfel` record.
 
 ## Error budget and promotion gates
 
