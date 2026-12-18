@@ -938,17 +938,27 @@ Runtime diagnostics commit: `4d0c4c9152f7cbc1f996cc7aac9759e060960671`. Regressi
 
 This diagnostics change awaits the next Windows `cargo test --all-targets` and adaptive Field Demo launch. It does not change the fixed-density renderer, adaptive selection settings, or promotion status.
 
-## Windows validation feedback — test call and warning cleanup
+## Windows validation feedback — compile fix and shared-library warning cleanup
 
-The Windows run after the one-shot diagnostics update exposed one remaining test compile error: `invalid_projection_fails_open_to_fixed_density_input` still called the selector without its new diagnostics flag. The test now passes `false`, preserving the ordinary non-diagnostic path.
+The local build log supplied after the diagnostics change came from the revision before the final compile and warning-cleanup commits. It still reported:
+- The old three-argument `selector.select` call in `invalid_projection_fails_open_to_fixed_density_input`.
+- The removed `SurfelFrameRenderer::surfel_count` accessor.
+Those two issues are corrected on the current branch: the test passes `false` for the diagnostics flag, and the unused accessor is absent.
 
-The warning list also identified two cleanup items:
-- Removed the unused `SurfelFrameRenderer::surfel_count` accessor, which was reported by the application binary.
-- Scoped `dead_code` allowances to the benchmark binary's imported `types`, `geometry`, and `graphics` module trees. The benchmark shares those broad application modules but only exercises a subset of their APIs; the allowances are not crate-wide and do not affect the application binary.
+The previous benchmark-only `dead_code` allowances were not the preferred final solution. The application and benchmark had been compiling broad source-module trees independently, which produced a large set of dead-code warnings in the benchmark binary. The module boundary is now a proper library target:
+- Added `src/lib.rs` exporting the shared `events`, `geometry`, `graphics`, `helpers`, `renderer_mode`, and `types` modules.
+- The application binary imports those modules from the library instead of redeclaring them.
+- The benchmark imports `graphics` and `types` from the same library instead of path-including duplicate module trees.
+- Removed the benchmark's path-based module declarations and associated broad lint allowances.
 
-Corrections:
-- `42c0f4580db304ab3341e45946971533ed81021f` — missing selector argument.
-- `41eb3369b020178455a17f5f712f44ddfefeb7` — unused accessor removal.
-- `d9075a4998338ed92db80db11de7118d76a09eaf` — benchmark-only warning scope.
+This is intended to eliminate false-positive dead-code warnings caused by compiling partial copies of application modules as a benchmark binary, while leaving genuinely unused private code visible to the compiler. It has been committed but **not yet validated on Windows**. No claim is made that the warning count is now zero.
 
-The user's preceding run successfully built release and launched the adaptive Field Demo. The all-target test build was blocked by the missing argument. These cleanup commits need a fresh `cargo test --all-targets` and `cargo build --release` on Windows; warning suppression has not yet been independently confirmed.
+Current validation required:
+
+```powershell
+git pull --ff-only
+cargo test --all-targets
+cargo build --release
+```
+
+If warnings remain after this library-target change, address the remaining genuinely unused items individually rather than restoring blanket `dead_code` suppression.
