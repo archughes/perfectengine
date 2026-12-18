@@ -881,7 +881,7 @@ mod tests {
 
     #[test]
     fn rejection_diagnostics_count_first_failure_at_each_visited_depth() {
-        let source: Vec<Surfel> = (0..8)
+        let source: Vec<Surfel> = (0..12)
             .map(|index| {
                 surfel(
                     Vec3::new(index as f32 * 0.001, 0.0, 0.0),
@@ -891,7 +891,9 @@ mod tests {
                 )
             })
             .collect();
-        let tree = SurfelClusterTree::build(&source, build_config(8)).unwrap();
+        // Keep this mixed-material fixture above the nine-source collapse
+        // minimum so material mismatch remains the first failing gate.
+        let tree = SurfelClusterTree::build(&source, build_config(12)).unwrap();
         let normal = tree.select(view(), SelectionConfig::default()).unwrap();
         assert!(normal.stats.rejections_by_depth.is_empty());
 
