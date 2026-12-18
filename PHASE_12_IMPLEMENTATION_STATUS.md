@@ -891,3 +891,17 @@ Follow-up to the Windows run where the renderer launched but the scene-cache tes
 Correction commit: `cc5773e8baedc0c649aa236be32639915a30a8f3`.
 
 This revision has not yet been run on Windows. The renderer has launched successfully at full source density (163,988 in / 163,988 out); the remaining task is to confirm this scene-cache test and the full suite are green.
+
+
+## Adaptive runtime test — transformed hierarchy topology
+
+The next Windows test run isolated one remaining assertion in `procedural_runtime_consumes_the_scene_owned_visibility_cache`:
+
+- Before and after the test translation, the hierarchy node count differed (728 versus 721).
+- This is consistent with the sampler's grid-aligned adaptive subdivision producing a different source-sample count after translation. The runtime test incorrectly required identical hierarchy node counts unconditionally.
+- The assertion now checks the moved scene's actual cached surfel count, requires a valid rebuilt/reused hierarchy, and requires the selected geometry to reflect the transformed positions rather than the original fallback snapshot.
+- It requires node count stability only when the transformed source count is itself unchanged.
+
+Correction commit: `41e9f2e438227474e7ce570a0b36628c5ee1c518`.
+
+This correction needs a Windows rerun. The reported release launch remains successful, and the separate scene-cache test correction is retained.
