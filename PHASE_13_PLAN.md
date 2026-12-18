@@ -2,7 +2,7 @@
 
 **Branch:** `phase/13-materials-advanced-lighting`  
 **Base:** `main` at `73ac5723d344023ed1f4f92156b5cfa36d65a5d8`  
-**Status:** Planning / implementation kickoff  
+**Status:** Phase 13A contract implementation  
 **Production renderer:** native WGPU oriented surfels remain the no-argument default. Phase 13 must not regress or silently replace this path.
 
 ## Goal
@@ -77,3 +77,13 @@ Each effect must have its own opt-in switch, reference fixture, quality metric, 
 ## First implementation task
 
 Start with 13A: inspect the current material palette, all `RenderSurfel` construction sites, shader uniform layouts, and existing renderer parity tests. Propose the smallest non-breaking material table/ID path and commit the validated contract before implementing a new BRDF. Keep the legacy diffuse output reproducible until the new path is explicitly selected.
+
+## Phase 13A implementation contract
+
+- `MaterialId(u32)` is an append-only index into `MaterialTable`; ID zero is reserved for the default white material. Unknown IDs resolve to that default through an explicit fallback method.
+- `Material` is a validated 32-byte, 16-byte-aligned record (two WGSL `vec4<f32>` lanes): base-color RGB plus opacity, then roughness, metallic, specular, and zero padding.
+- Base color is linear RGB using sRGB primaries. No implicit sRGB decoding occurs. Opacity, roughness, metallic, and specular are finite normalized values in [0, 1]. The BRDF will apply a numerical roughness floor separately.
+- Invalid explicit material values are rejected. Legacy RGBA conversion rejects non-finite values, clamps finite channels to [0, 1], and maps to roughness 1, metallic 0, specular 0. Legacy channels retain their existing numeric interpretation; no gamma conversion is introduced.
+- `Light` remains four contiguous `f32` values in position/intensity order. Its validation contract rejects non-finite positions and non-finite or negative intensity. Existing renderer callers remain source-compatible.
+- Existing `RenderSurfel.color` and GPU surfel packing remain unchanged in this contract-only step. The renderer material-ID transport and material-table binding are the next 13A integration task; no BRDF or visual behavior changes are included here.
+- Current legacy direct-light semantics remain: point-light position in world units, inverse-distance attenuation, ambient floor 0.18, diffuse scale 0.82, and current view-independent output. A view vector and radiometric light convention will be introduced with the explicitly selected 13B BRDF.
