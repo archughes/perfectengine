@@ -1,6 +1,6 @@
 # Phase 10 — Application Adoption and Renderer Decision
 
-**Status:** Application selector, deterministic CPU fallbacks, target smoke harness, and evidence-based no-go decision implemented; target build and integrated smoke run pending  
+**Status:** Application integration and automated GTX 650 target qualification passed; manual interactive controls and Phase 8/9 image review remain pending  
 **Dependency:** Phase 7 qualification, Phase 8 native WGPU path, and Phase 9 performance report  
 **Branch:** `phase/10-renderer-adoption`  
 **Base:** `phase/09-surfel-optimization`
@@ -88,7 +88,7 @@ This is a valid no-go outcome under the Phase 10 decision criteria. Do not weake
 
 ## 5. Supported hardware, comparison, and limits
 
-The completed numerical evidence identifies one target adapter: NVIDIA GeForce GTX 650, Vulkan, NVIDIA driver 475.14, with timestamp-query support. It does not establish universal Vulkan-adapter compatibility or cross-vendor performance.
+The completed numerical and Phase 10 application evidence identifies one target adapter: NVIDIA GeForce GTX 650 (vendor/device 0x10de/0x0fc6), Vulkan, NVIDIA driver 475.14, with timestamp-query support. Phase 10's all-target tests, release build, all four renderer smoke runs, resize checks, clean shutdown checks, and both forced CPU-fallback runs passed on this Windows target. Native GPU modes ran without fallback. This does not establish universal Vulkan-adapter compatibility or cross-vendor performance.
 
 See `RENDERER_DECISION.md` for the mode comparison, teapot metrics, startup and memory estimates, fallback behavior, and decision rationale. See README Phase 10 instructions for commands and the smoke script.
 
@@ -102,8 +102,8 @@ See `RENDERER_DECISION.md` for the mode comparison, teapot metrics, startup and 
 - [x] Make all four renderer resize paths retain the last valid target if SDL texture creation or adapter validation rejects a resize.
 - [x] Document the mode comparison, hardware evidence, limitations, fallback behavior, and explicit no-go default decision.
 - [x] Retain legacy renderers as selectable modes and CPU fallbacks.
-- [ ] Run `scripts/qualify-phase10.ps1` successfully on the GTX 650 target.
-- [ ] Verify native and legacy interactive rendering, resize, camera controls, light controls, and shutdown.
+- [x] Run `scripts/qualify-phase10.ps1` successfully on the Windows GTX 650/Vulkan target (all-target tests, release build, four renderer modes, resize, shutdown, and both forced fallback mappings).
+- [ ] Manually verify ordinary interactive rendering, camera controls, light controls, and window resizing in the legacy and native GPU modes.
 - [ ] Manually review the retained Phase 8/9 PNG captures.
 
 ## Out of scope
@@ -115,4 +115,4 @@ See `RENDERER_DECISION.md` for the mode comparison, teapot metrics, startup and 
 
 ## Exit deliverable
 
-A production-integrated, selectable renderer set and a documented go/no-go decision. Current decision: keep legacy WGPU Pixel/WESL as default; keep native WGPU surfels opt-in until manual image review and the integrated target smoke suite are complete.
+A production-integrated, selectable renderer set and a documented go/no-go decision. Current decision: keep legacy WGPU Pixel/WESL as default; keep native WGPU surfels opt-in until manual image review and interactive camera/light verification are complete.
