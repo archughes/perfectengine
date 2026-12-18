@@ -731,3 +731,25 @@ Interpretation: sixteen source-preserving proxies achieve near-reference image c
 
 The eight- and sixteen-proxy results bracket a useful quality/reduction tradeoff. Next test **twelve source-preserving proxies** using a 4-by-3 quantile partition, retaining the same 24 px selection gates. The expected sample reduction should lie between the eight- and sixteen-proxy results. This experiment will determine whether a useful middle point exists without changing acceptance gates or source-preserving selection.
 
+
+
+### Prototype — twelve source-preserving representatives per accepted cluster
+
+Code update committed for Windows validation:
+
+- Changed the projected quantile layout to **4-by-3**, producing up to twelve distinct source-surfel representatives per accepted cluster.
+- Raised the minimum source count for collapse to thirteen, so an accepted cluster always emits fewer surfels than it contains.
+- Updated the planar representative test to assert twelve distinct source surfels from a 20-sample input.
+- Updated the no-collapse boundary test to retain all twelve sources and the mixed-material diagnostics fixture to use sixteen sources, remaining above the new minimum.
+- Selection gates, support envelope, source-sample selection rule, and production renderer are unchanged.
+- Code commit: `fb353b1f9f490a7f666c5104d418b0e94ff60345`.
+- No Windows test or render comparison has yet validated the twelve-proxy prototype.
+
+Next run the complete test suite and the same eight-view Sphere comparison used for the eight- and sixteen-proxy results:
+
+```powershell
+git pull --ff-only
+.\scripts\benchmark-phase12-visibility.ps1 -Fixture "Sphere" -TargetPixels 24 -MaximumDepthSpan 301 -MinimumNormalCosine 0.975 -RenderComparison
+```
+
+Compare all eight images, selected-count reduction, query/build times, and orbit churn. The target is a middle ground between the eight-proxy result (29.72% reduction but 23–43 px contour p95) and the sixteen-proxy result (9.51% reduction and 6–13 px contour p95). Do not promote without a measured quality and end-to-end performance benefit.
