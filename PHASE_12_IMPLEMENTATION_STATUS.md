@@ -706,3 +706,28 @@ git pull --ff-only
 ```
 
 Compare recall, contour p95, selected output count, selector query time, and hierarchy build time against the eight-proxy baseline: 29.72% selected-count reduction, 97.0–98.1% recall, 23.0–42.5 px contour p95, 7.486 ms adaptive query total, and 5.321 ms hierarchy build. Do not promote based on coverage alone; 16 proxies are expected to reduce the savings further.
+
+
+### Sphere — sixteen source-preserving proxies nearly restore reference coverage
+
+User-reported Windows CPU render-comparison run:
+
+- Phase 12 visibility benchmark test binary: 81 passed, 0 failed. Release benchmark compiled and completed.
+- Parameters: Sphere; target diameter 24 px; maximum depth span 301; minimum normal cosine 0.975; default silhouette guard.
+- Source: 5,067 surfels; 511 hierarchy nodes; hierarchy build 5.995 ms.
+- Per-view output: 4,598 / 4,588 / 4,595 / 4,560; aggregate output 18,341 versus 20,268 visible fixed-density samples, a **9.51% reduction**.
+- All eight image comparisons are close to the fixed-density reference:
+  - Front: recall/IoU 0.998200; precision 1.0; contour p95 6.325 px.
+  - Three-quarter: recall/IoU 0.999103; precision 1.0; contour p95 12.806 px.
+  - Grazing: recall/IoU 0.999105; precision 1.0; contour p95 7.000 px.
+  - Rotated: recall/IoU 0.999283; precision 1.0; contour p95 7.071 px.
+  - Candidate coverage: 11,092–11,163 pixels versus 11,112–11,173 reference pixels.
+  - Maximum shared-pixel shading error: 1–2 bytes; mean byte error: 0.00149–0.00350.
+  - Maximum alpha error remains 255 because a small number of reference pixels are still absent; the aggregate coverage metrics show the misses are rare.
+- Aggregate fixed/adaptive selector query time: 11.172 / 11.497 ms. Adaptive query was about 2.9% slower, before the 5.995 ms hierarchy build and renderer costs.
+- Orbit: maximum adjacent count delta 48; maximum membership Jaccard churn **11.31%**.
+
+Interpretation: sixteen source-preserving proxies achieve near-reference image coverage and reduce orbit membership churn, but retain only 9.51% fewer samples. Query time is slightly slower than fixed selection and hierarchy construction is additional. This is a quality-oriented fallback, not a demonstrated optimization.
+
+The eight- and sixteen-proxy results bracket a useful quality/reduction tradeoff. Next test **twelve source-preserving proxies** using a 4-by-3 quantile partition, retaining the same 24 px selection gates. The expected sample reduction should lie between the eight- and sixteen-proxy results. This experiment will determine whether a useful middle point exists without changing acceptance gates or source-preserving selection.
+
