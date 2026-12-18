@@ -381,3 +381,19 @@ The measurements are extrema across all visible nodes at a given depth, not pair
 Interpretation: the 4.0 depth limit is substantially below the measured AABB depth spans. A single threshold of **301** should clear the observed depth-span maxima across all depths and views, allowing the diagnostic to expose the next gates. This is an intentionally permissive diagnostic value, not a production recommendation. The next probe should keep target pixels at 8 and normal cosine at 0.985, and should omit image comparisons until accepted collapses are reported.
 
 The new numeric-diagnostic unit test initially failed because its synthetic mixed-material test fixture is planar, so its correct depth span is exactly zero. The assertion has been corrected to expect zero and to verify a perfectly coherent normal cone. The corrected test is pending Windows execution.
+
+## Sphere — depth span 301 exposes normal cone and projected diameter
+
+User-reported Windows result after correcting the planar diagnostic test:
+
+- Focused diagnostic test: **1 passed**.
+- Parameters: Sphere, target projected support 8 px, maximum depth span 301, minimum normal cosine 0.985.
+- Source: 5,067 surfels; 511 hierarchy nodes; hierarchy build 5.965 ms.
+- No nodes collapsed or culled; each view retained all 5,067 surfels.
+- In every view, depths 0–7 failed first at normal-cone coherence (1, 2, 4, 8, 16, 32, 64, and 128 nodes).
+- At depth 8, all 256 leaf nodes were rejected: 26 by normal cone and 230 by projected support diameter.
+- No node reached the silhouette guard as its first rejection.
+
+Interpretation: the 301 depth-span limit successfully exposed the normal-cone and projected-diameter gates. The selector is still retaining full density. The reported minimum normal-cone cosine alone is not enough to select a useful diagnostic threshold; the maximum normal-cone cosine per depth has now been added to establish the threshold needed to admit at least some nodes. This field is pending Windows compilation and execution.
+
+Next keep the diagnostic isolated: run the focused test, then one Sphere selector-only benchmark with depth span 301 and defaults unchanged otherwise. Use the new maximum normal-cone column to choose a single lower diagnostic threshold. Do not run a large sweep or enable image comparison until a collapse is reported.
