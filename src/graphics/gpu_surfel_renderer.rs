@@ -521,6 +521,18 @@ impl GpuSurfelFrameRenderer {
         self.rebuild_batches();
     }
 
+    /// Constructs a native frame renderer directly from resolved material records.
+    pub async fn try_new_materials(
+        surfels: &[ResolvedMaterialSurfel],
+        materials: &MaterialTable,
+        canvas_width: u32,
+        canvas_height: u32,
+    ) -> Result<Self, String> {
+        let mut renderer = Self::try_new(&[], canvas_width, canvas_height).await?;
+        renderer.replace_material_surfels(surfels, materials);
+        Ok(renderer)
+    }
+
     pub fn surfel_count(&self) -> usize {
         self.surfels.len()
     }
@@ -1031,6 +1043,15 @@ pub struct GpuSurfelRenderer<'a> {
 }
 
 impl GpuSurfelRenderer<'_> {
+    /// Replaces the scene using the shared material table on the native GPU path.
+    pub fn replace_material_surfels(
+        &mut self,
+        surfels: &[ResolvedMaterialSurfel],
+        materials: &MaterialTable,
+    ) {
+        self.frame.replace_material_surfels(surfels, materials);
+    }
+
     pub async fn new<'a>(
         canvas: Canvas<Window>,
         texture_creator: &'a TextureCreator<WindowContext>,
