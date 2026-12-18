@@ -1483,6 +1483,9 @@ mod tests {
         assert!(framebuffer_fits_limits(800, 600, 4096, 8_000_000, 16_000_000));
         assert!(!framebuffer_fits_limits(5000, 600, 4096, 8_000_000, 16_000_000));
         assert!(!framebuffer_fits_limits(800, 600, 4096, 1_000_000, 16_000_000));
+        // The two-u32-per-pixel transparency surface can exceed the limit
+        // even when the one-u32 opaque buffers still fit.
+        assert!(!framebuffer_fits_limits(800, 600, 4096, 3_000_000, 16_000_000));
         assert!(!framebuffer_fits_limits(u32::MAX, u32::MAX, 4096, u32::MAX, u64::MAX));
         assert!(clear_dispatch_fits_limits(512, 512, 65535));
         assert!(!clear_dispatch_fits_limits(512, 512, 32));
@@ -1494,6 +1497,7 @@ mod tests {
         let values = [-100.0_f32, -1.0, -0.0, 0.0, 1.0, 100.0];
         let keys: Vec<u32> = values.iter().copied().map(ordered_depth_key).collect();
         assert!(keys.windows(2).all(|pair| pair[0] <= pair[1]));
+        assert_eq!(ordered_depth_key(-0.0), ordered_depth_key(0.0));
     }
 
     #[test]
@@ -1510,6 +1514,7 @@ mod tests {
         let transform = include_str!("surfel_transform_shader.wesl");
         let raster = include_str!("surfel_raster_shader.wesl");
         let resolve = include_str!("surfel_resolve_shader.wesl");
+        let transparent_resolve = include_str!("surfel_transparency_resolve_shader.wesl");
         let clear = include_str!("surfel_clear_shader.wesl");
         assert!(transform.contains("struct GpuSurfel"));
         assert!(transform.contains("struct TransformedSurfel"));
@@ -1519,5 +1524,11 @@ mod tests {
         assert!(resolve.contains("dot(normal, to_light)"));
         assert!(clear.contains("0xffffffffu"));
         assert!(resolve.contains("var<storage, read_write> owner_buffer"));
+        assert!(raster.contains("fn transparent_depth_main"));
+        assert!(raster.contains("fn transparent_owner_main"));
+        assert!(raster.contains("atomicMin(&transparency_buffer[pixel_count + index]"));
+        assert!(transparent_resolve.contains("fn blend_owned_pixel"));
+        assert!(transparent_resolve.contains("let alpha = clamp(surfel.color.a"));
+        assert!(transparent_resolve.contains("output_image[index] ="));
     }
 }
