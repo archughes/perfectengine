@@ -1053,3 +1053,13 @@ Regression coverage now includes:
 Implementation commits: `9b50f48` (variable farthest-point proxy selection), `bd247a8` (raster-equivalent subpixel assertion), and `11e1129` (one-row planar fixtures).
 
 **Windows validation is required for these latest selector and test changes.** Re-run `cargo test --all-targets`, `cargo build --release`, and the adaptive Field Demo. Keep the runtime at 1 px for the first comparison; assess both output reduction and image continuity before considering any threshold change.
+
+
+### Variable-proxy test follow-up
+
+Additional assertions that encoded the retired twelve-proxy output count were updated:
+- The refit/rebuild parity test now requires a nonempty reduced set of valid updated source surfels rather than exactly twelve.
+- The runtime selector test likewise validates source membership and actual count reduction without prescribing a fixed count.
+- The one-pixel planar fixtures were aligned to the same raster row so the one-proxy expectation tests a genuinely one-pixel source footprint.
+
+Follow-up commits: `4dde251` and `eb2031c`. These are part of the same unvalidated variable-proxy change; rerun all targets on Windows after pulling the latest branch.
