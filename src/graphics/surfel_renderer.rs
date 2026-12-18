@@ -61,7 +61,7 @@ use crate::{
     graphics::hud::draw_hud,
     types::{
         hud::HudState,
-        light::Light,
+        light::{Light, LightingModel},
         pixel::Pixel,
         renderer::Renderer,
         view_state::ViewState,
@@ -283,6 +283,7 @@ pub struct SurfelRenderer<'a> {
     surfels: Vec<PreparedSurfel>,
     has_translucent_surfels: bool,
     normal_lighting: bool,
+    lighting_model: LightingModel,
     canvas_width: u32,
     canvas_height: u32,
     depth_buffer: Vec<f32>,
@@ -336,6 +337,7 @@ impl SurfelRenderer<'_> {
             surfels,
             has_translucent_surfels,
             normal_lighting,
+            lighting_model: LightingModel::Legacy,
             canvas_width,
             canvas_height,
             depth_buffer: vec![f32::NEG_INFINITY; pixel_count],
@@ -346,6 +348,10 @@ impl SurfelRenderer<'_> {
             hud: HudState::default(),
         }
     }
+
+    pub fn set_lighting_model(&mut self, model: LightingModel) {
+        self.lighting_model = model;
+    }
 }
 
 /// Off-screen oriented-surfel reference renderer used by benchmarks and image-quality fixtures.
@@ -355,6 +361,7 @@ pub struct SurfelFrameRenderer {
     surfels: Vec<PreparedSurfel>,
     has_translucent_surfels: bool,
     normal_lighting: bool,
+    lighting_model: LightingModel,
     canvas_width: u32,
     canvas_height: u32,
     depth_buffer: Vec<f32>,
@@ -385,6 +392,7 @@ impl SurfelFrameRenderer {
             surfels,
             has_translucent_surfels,
             normal_lighting,
+            lighting_model: LightingModel::Legacy,
             canvas_width,
             canvas_height,
             depth_buffer: vec![f32::NEG_INFINITY; pixel_count],
@@ -422,6 +430,11 @@ impl SurfelFrameRenderer {
         }
     }
 
+    /// Selects the shading model for deterministic CPU reference rendering.
+    pub fn set_lighting_model(&mut self, model: LightingModel) {
+        self.lighting_model = model;
+    }
+
     /// Number of source surfels accepted during preparation.
     pub fn surfel_count(&self) -> usize {
         self.surfels.len()
@@ -451,6 +464,7 @@ impl SurfelFrameRenderer {
             light,
             self.has_translucent_surfels,
             self.normal_lighting,
+            self.lighting_model,
             self.canvas_width,
             self.canvas_height,
             &mut self.depth_buffer,
@@ -471,6 +485,7 @@ impl Renderer<'_> for SurfelRenderer<'_> {
             light,
             self.has_translucent_surfels,
             self.normal_lighting,
+            self.lighting_model,
             self.canvas_width,
             self.canvas_height,
             &mut self.depth_buffer,
@@ -596,6 +611,7 @@ fn render_prepared_surfel_frame_into(
     light: &Light,
     has_translucent_surfels: bool,
     normal_lighting: bool,
+    lighting_model: LightingModel,
     canvas_width: u32,
     canvas_height: u32,
     depth_buffer: &mut [f32],
@@ -629,6 +645,11 @@ fn render_prepared_surfel_frame_into(
     );
     let object_rotation = Rotation3::from_euler(object_angles);
     let camera_rotation = Rotation3::from_euler(camera_angles);
+    let view_position = SurfelVec3::new(
+        view_state.camera_x,
+        view_state.camera_y,
+        view_state.camera_z,
+    );
     let scale_factor = view_state.scale / (view_state.camera_z - view_state.ref_z);
     if !scale_factor.is_finite() || scale_factor == 0.0 {
         rgba.clear();
@@ -674,12 +695,14 @@ fn render_prepared_surfel_frame_into(
             );
             let center_x = center.0 as f32 + 0.5;
             let center_y = center.1 as f32 + 0.5;
-            let lit_color = shade_surfel(
+            let lit_color = shade_prepared_surfel(
                 world_position,
                 world_normal,
-                surfel.color,
+                surfel,
+                view_position,
                 light,
                 normal_lighting,
+                lighting_model,
             );
 
             // Subpixel surfels use one crisp pixel, in both alpha passes.
@@ -795,12 +818,14 @@ fn render_prepared_surfel_frame_into(
             let world_position = object_rotation.apply(surfel.position)
                 + SurfelVec3::new(view_state.ref_x, view_state.ref_y, view_state.ref_z);
             let world_normal = object_rotation.apply(surfel.normal);
-            let foreground = shade_surfel(
+            let foreground = shade_prepared_surfel(
                 world_position,
                 world_normal,
-                surfel.color,
+                surfel,
+                view_position,
                 light,
                 normal_lighting,
+                lighting_model,
             );
             let alpha = surfel.color[3].clamp(0.0, 1.0);
             let inverse_alpha = 1.0 - alpha;
@@ -948,6 +973,38 @@ fn shade_surfel(
         (green * 255.0) as u8,
         (red * 255.0) as u8,
     ]
+}
+
+fn shade_prepared_surfel(
+    position: SurfelVec3,
+    normal: SurfelVec3,
+    surfel: &PreparedSurfel,
+    view_position: SurfelVec3,
+    light: &Light,
+    normal_lighting: bool,
+    lighting_model: LightingModel,
+) -> [u8; 4] {
+    if lighting_model == LightingModel::Ggx && normal_lighting {
+        let rgb = crate::graphics::brdf::evaluate_ggx_direct(
+            position,
+            normal,
+            view_position,
+            SurfelVec3::new(light.x, light.y, light.z),
+            light.intensity,
+            [surfel.color[0], surfel.color[1], surfel.color[2]],
+            surfel.roughness,
+            surfel.metallic,
+            surfel.specular,
+        );
+        return [
+            (surfel.color[3].clamp(0.0, 1.0) * 255.0) as u8,
+            (rgb[2].clamp(0.0, 1.0) * 255.0) as u8,
+            (rgb[1].clamp(0.0, 1.0) * 255.0) as u8,
+            (rgb[0].clamp(0.0, 1.0) * 255.0) as u8,
+        ];
+    }
+
+    shade_surfel(position, normal, surfel.color, light, normal_lighting)
 }
 
 #[cfg(test)]
