@@ -155,7 +155,7 @@ pub fn build_interactive_fixture(name: &str) -> Result<Vec<Surfel>, String> {
         "Benchmark: Large Splats" => {
             Ok(benchmark_stress_surfels(name, 100_000))
         }
-        "Benchmark: 8x Duplicate Overlap" => duplicate_overlap_surfel_samples(3.0)
+        "Benchmark: 8x Duplicate Overlap" => duplicate_overlap_surfel_samples(3.0),
         "Sphere" | "Rounded Box" | "Capsule" | "CSG Composite"
         | "Hard Edge Box" | "Narrow Bevel Box" | "Thin Cross"
         | "Thin Strip" | "Thin Limit Slab" | "Thin Rod" | "Concave Notch"
@@ -596,7 +596,7 @@ fn interactive_bounds(extent: f32) -> Result<Aabb, String> {
 
 #[cfg(test)]
 mod tests {
-    use super::{build_surfel_demo_scene_with_config, material_color};
+    use super::{benchmark_stress_surfels, build_surfel_demo_scene_with_config, material_color};
 
     #[test]
     fn interactive_scene_catalogue_is_unique_and_includes_phase11_render_fixtures() {
