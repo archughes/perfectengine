@@ -156,7 +156,7 @@ pub fn build_interactive_fixture(name: &str) -> Result<Vec<Surfel>, String> {
             Ok(benchmark_stress_surfels(name, 100_000))
         }
         "Benchmark: 8x Duplicate Overlap" => {
-            let base = independent_overlap_surfel_samples()?;
+            let base = independent_overlap_surfel_samples(3.0)?;
             let mut repeated = Vec::with_capacity(base.len() * 8);
             for _ in 0..8 {
                 repeated.extend_from_slice(&base);
@@ -176,9 +176,9 @@ pub fn build_interactive_fixture(name: &str) -> Result<Vec<Surfel>, String> {
             };
             sample_scaled_interactive_field(field, 100.0, target_error)
         }
-        "Independent Overlap Layers" => independent_overlap_surfel_samples(),
-        "Procedural Object Scene" => procedural_scene_surfel_samples(),
-        "Scale Sweep" => scale_sweep_surfel_samples(),
+        "Independent Overlap Layers" => independent_overlap_surfel_samples(3.0),
+        "Procedural Object Scene" => procedural_scene_surfel_samples(2.4),
+        "Scale Sweep" => scale_sweep_surfel_samples(2.2),
         "Closed Cavity Shell" => {
             let outer = FieldProgram::sphere(Vec3::ZERO, 0.64, 1)
                 .map_err(|error| format!("cavity outer field failed: {error:?}"))?;
@@ -209,6 +209,88 @@ pub fn build_interactive_fixture(name: &str) -> Result<Vec<Surfel>, String> {
             Err(format!("{name} is a renderer-authored fixture"))
         }
         _ => Err(format!("Unknown interactive fixture: {name}")),
+    }
+}
+
+/// Builds geometry-backed Phase 12 inputs at a caller-selected normalized sampling error.
+///
+/// Most interactive fixtures are scaled by 100 for convenient viewing. The error is
+/// scaled by the same factor here so the qualification density matches the equivalent
+/// unit-scale Phase 11 geometry rather than the intentionally denser/coarser HUD preview.
+pub fn build_interactive_fixture_for_qualification(
+    name: &str,
+    target_error: f32,
+) -> Result<Vec<Surfel>, String> {
+    if !target_error.is_finite() || target_error <= 0.0 {
+        return Err("qualification target error must be finite and positive".to_owned());
+    }
+
+    let world_error = target_error * 100.0;
+    match name {
+        "Field Demo" => {
+            let scene = build_surfel_demo_scene_with_config(
+                world_error,
+                350_000,
+                2_000_000,
+            )?;
+            Ok(scene.samples.surfels)
+        }
+        "Sphere" | "Rounded Box" | "Capsule" | "CSG Composite"
+        | "Hard Edge Box" | "Narrow Bevel Box" | "Thin Cross"
+        | "Thin Strip" | "Thin Limit Slab" | "Thin Rod" | "Concave Notch"
+        | "Overlap Lobes" | "Depth Scale" | "Small Detail" | "Lighting Material" => {
+            sample_scaled_interactive_field(
+                interactive_fixture_field(name)?,
+                100.0,
+                world_error,
+            )
+        }
+        "Independent Overlap Layers" => independent_overlap_surfel_samples(world_error),
+        "Procedural Object Scene" => procedural_scene_surfel_samples(world_error),
+        "Scale Sweep" => scale_sweep_surfel_samples(world_error),
+        "Closed Cavity Shell" => {
+            let outer = FieldProgram::sphere(Vec3::ZERO, 0.64, 1)
+                .map_err(|error| format!("cavity outer field failed: {error:?}"))?;
+            let inner = FieldProgram::sphere(Vec3::ZERO, 0.24, 2)
+                .map_err(|error| format!("cavity inner field failed: {error:?}"))?;
+            sample_scaled_interactive_field(
+                FieldProgram::difference(outer, inner, 2),
+                100.0,
+                world_error,
+            )
+        }
+        "Enclosed Channel" => {
+            let outer = FieldProgram::sphere(Vec3::ZERO, 0.72, 1)
+                .map_err(|error| format!("channel outer field failed: {error:?}"))?;
+            let channel = FieldProgram::capsule(
+                Vec3::new(-0.28, 0.33, 0.0),
+                Vec3::new(0.28, 0.33, 0.0),
+                0.09,
+                2,
+            ).map_err(|error| format!("channel capsule field failed: {error:?}"))?;
+            sample_scaled_interactive_field(
+                FieldProgram::difference(outer, channel, 2),
+                100.0,
+                world_error,
+            )
+        }
+        "Benchmark: Synthetic Sphere (350k)"
+        | "Benchmark: Synthetic Cube"
+        | "Benchmark: High Overlap"
+        | "Benchmark: Large Splats" => {
+            build_interactive_fixture(name)
+        }
+        "Benchmark: 8x Duplicate Overlap" => {
+            let base = independent_overlap_surfel_samples(world_error)?;
+            let mut repeated = Vec::with_capacity(base.len() * 8);
+            for _ in 0..8 {
+                repeated.extend_from_slice(&base);
+            }
+            Ok(repeated)
+        }
+        _ => Err(format!(
+            "{name} is not a geometry-backed Phase 12 qualification fixture"
+        )),
     }
 }
 
@@ -423,8 +505,8 @@ fn benchmark_stress_surfels(name: &str, count: usize) -> Vec<Surfel> {
     surfels
 }
 
-fn independent_overlap_surfel_samples() -> Result<Vec<Surfel>, String> {
-    let sampler = AdaptiveSurfelSampler::new(SamplerConfig::for_error(3.0))
+fn independent_overlap_surfel_samples(target_error: f32) -> Result<Vec<Surfel>, String> {
+    let sampler = AdaptiveSurfelSampler::new(SamplerConfig::for_error(target_error))
         .map_err(|error| format!("overlap fixture sampler failed: {error:?}"))?;
     let layers = [
         (Vec3::ZERO, 0.56, 1),
@@ -443,7 +525,7 @@ fn independent_overlap_surfel_samples() -> Result<Vec<Surfel>, String> {
     Ok(surfels)
 }
 
-fn procedural_scene_surfel_samples() -> Result<Vec<Surfel>, String> {
+fn procedural_scene_surfel_samples(target_error: f32) -> Result<Vec<Surfel>, String> {
     let sphere = FieldProgram::sphere(Vec3::ZERO, 0.52, 1)
         .map_err(|error| format!("procedural scene sphere failed: {error:?}"))?;
     let rounded_box = FieldProgram::rounded_box(
@@ -491,7 +573,7 @@ fn procedural_scene_surfel_samples() -> Result<Vec<Surfel>, String> {
         ).map_err(|error| format!("procedural capsule transform failed: {error:?}"))?
     ));
 
-    let sampler = AdaptiveSurfelSampler::new(SamplerConfig::for_error(2.4))
+    let sampler = AdaptiveSurfelSampler::new(SamplerConfig::for_error(target_error))
         .map_err(|error| format!("procedural scene sampler failed: {error:?}"))?;
     let bounds = interactive_bounds(150.0)?;
     scene.rebuild_surfels(&sampler, bounds)
@@ -500,7 +582,7 @@ fn procedural_scene_surfel_samples() -> Result<Vec<Surfel>, String> {
         .ok_or_else(|| "procedural scene returned incomplete caches".to_owned())
 }
 
-fn scale_sweep_surfel_samples() -> Result<Vec<Surfel>, String> {
+fn scale_sweep_surfel_samples(target_error: f32) -> Result<Vec<Surfel>, String> {
     let levels = [
         (-90.0, 84.0, 1),
         (-30.0, 56.0, 2),
@@ -518,7 +600,7 @@ fn scale_sweep_surfel_samples() -> Result<Vec<Surfel>, String> {
     }
     let mut scene = ProceduralScene::new();
     scene.add_root(group);
-    let sampler = AdaptiveSurfelSampler::new(SamplerConfig::for_error(2.2))
+    let sampler = AdaptiveSurfelSampler::new(SamplerConfig::for_error(target_error))
         .map_err(|error| format!("scale sweep sampler failed: {error:?}"))?;
     let bounds = interactive_bounds(150.0)?;
     scene.rebuild_surfels(&sampler, bounds)
