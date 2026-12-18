@@ -486,6 +486,7 @@ fn benchmark_fixture(
     render_comparison: bool,
     temporal_comparison: bool,
     maximum_depth_span: f32,
+    minimum_normal_cosine: f32,
 ) {
     assert!(!surfels.is_empty(), "{name} produced no source surfels");
 
@@ -504,13 +505,14 @@ fn benchmark_fixture(
     let adaptive_config = SelectionConfig {
         target_projected_diameter_pixels: target_pixels,
         maximum_depth_span_world_units: maximum_depth_span,
+        minimum_normal_cosine,
         ..SelectionConfig::default()
     };
 
     println!();
     println!("fixture={name}");
     println!(
-        "source_surfels={} source_bytes={} hierarchy_nodes={} projection_scale={projection_scale:.5} target_pixels={target_pixels:.3} maximum_depth_span={maximum_depth_span:.5} hierarchy_build_ms={tree_build_ms:.3}",
+        "source_surfels={} source_bytes={} hierarchy_nodes={} projection_scale={projection_scale:.5} target_pixels={target_pixels:.3} maximum_depth_span={maximum_depth_span:.5} minimum_normal_cosine={minimum_normal_cosine:.5} hierarchy_build_ms={tree_build_ms:.3}",
         surfels.len(),
         surfels.len() * size_of::<Surfel>(),
         tree.cluster_count(),
@@ -767,6 +769,16 @@ fn main() {
     let projection_scale = positive_f32(&args, "--projection-scale", default_projection_scale);
     let target_pixels = positive_f32(&args, "--target-pixels", 2.0);
 
+    let minimum_normal_cosine = positive_f32(
+        &args,
+        "--minimum-normal-cosine",
+        SelectionConfig::default().minimum_normal_cosine,
+    );
+    assert!(
+        minimum_normal_cosine <= 1.0,
+        "--minimum-normal-cosine must not exceed 1.0"
+    );
+
     let temporal_comparison = has_flag(&args, "--temporal-comparison");
 
     if has_flag(&args, "--all-fixtures") {
@@ -789,6 +801,7 @@ fn main() {
                 has_flag(&args, "--render-comparison"),
                 temporal_comparison,
                 positive_f32(&args, "--maximum-depth-span", SelectionConfig::default().maximum_depth_span_world_units),
+                positive_f32(&args, "--minimum-normal-cosine", SelectionConfig::default().minimum_normal_cosine),
             );
         }
     } else if !explicit_fixtures.is_empty() {
@@ -806,6 +819,7 @@ fn main() {
                 has_flag(&args, "--render-comparison"),
                 temporal_comparison,
                 positive_f32(&args, "--maximum-depth-span", SelectionConfig::default().maximum_depth_span_world_units),
+                positive_f32(&args, "--minimum-normal-cosine", SelectionConfig::default().minimum_normal_cosine),
             );
         }
     } else {
@@ -852,6 +866,7 @@ fn main() {
             has_flag(&args, "--render-comparison"),
             temporal_comparison,
             positive_f32(&args, "--maximum-depth-span", SelectionConfig::default().maximum_depth_span_world_units),
+            positive_f32(&args, "--minimum-normal-cosine", SelectionConfig::default().minimum_normal_cosine),
         );
     }
 
