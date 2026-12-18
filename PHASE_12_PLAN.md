@@ -2,7 +2,7 @@
 
 **Branch:** phase/12-adaptive-surfel-density-visibility  
 **Parent:** Phase 11 renderer stabilization  
-**Status:** 12A/12B prototype and CPU qualification tools implemented. Thin Limit Slab passed conservative-retention checks with no reduction. Synthetic Cube at 16 px and 8 px both exposed unacceptable candidate over-coverage. At 8 px, front-view IoU/precision are 0.553 and candidate coverage is 1.81× fixed density; the other three views still show no reduction. The selector is not quality-qualified; a 4 px test is next, followed by a footprint-aware representative redesign if the quality failure persists. Native WGPU and end-to-end costs remain pending.
+**Status:** 12A/12B prototype and CPU qualification tools implemented. Thin Limit Slab passed conservative-retention checks with no reduction. Synthetic Cube at 16 px and 8 px failed image quality while 4 px retained all samples and produced no reduction. Threshold-only tuning is exhausted. A new unverified prototype partitions accepted clusters into up to four screen-space quadrant representatives, each with a subgroup-specific support radius; the cluster-wide support sphere remains only the culling envelope. Windows compilation and image qualification of this prototype are pending. Native WGPU and end-to-end costs remain pending.
 
 ## Goal
 
