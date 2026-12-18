@@ -918,3 +918,18 @@ The live adaptive CPU renderer replaces its selected surfel set on every frame. 
 Implementation commits: `ded60fb5218bbc780fe798030008f2a8cea70044`, `1675bbc0ca60c54e91175f5f712f44bde429348c`.
 
 The reported 84-test run preceded this storage-reuse change; rerun the relevant Windows test target to validate the new regression test.
+
+## One-shot adaptive selector rejection diagnostics
+
+The experimental adaptive CPU renderer now collects detailed selector diagnostics only on the first rendered frame after a scene load or source replacement. It uses the same selection result that is rendered; it does not perform a second diagnostic-only traversal.
+
+The startup report includes:
+- The active projected-diameter, normal-cone, depth-span, and silhouette gates.
+- Per-hierarchy-depth visited, accepted, culled, and first-rejection counts.
+- Maximum observed projected support diameter and depth span, plus the observed normal-cone cosine range.
+
+Subsequent frames use the standard non-diagnostic selection path, so per-depth diagnostic counters and storage are not added to steady-state frame selection. This should identify which gate prevents useful collapse in the live Field Demo without changing any selection thresholds or image output.
+
+Implementation commit: `4d0c4c9152f7cbc1f996cc7aac9759e060960671`.
+
+This diagnostics change awaits the next Windows `cargo test --all-targets` and adaptive Field Demo launch. It does not change the fixed-density renderer, adaptive selection settings, or promotion status.
