@@ -410,3 +410,25 @@ User-reported Windows qualification after adding maximum normal-cone measurement
 - Selected count remained 5,067 in every view. No image comparison was run.
 
 Interpretation: a normal threshold of **0.975** is a useful next isolated diagnostic: it is just below the smallest measured depth-8 normal-cone cosine, while leaving projected diameter (8 px), depth span (301), and silhouette guard unchanged. This should move the depth-8 nodes to the projected-diameter check and show whether any are small enough to collapse. It is not a proposed production threshold. The existing minimum/maximum cosine values are extrema across nodes per depth, not a per-node histogram.
+
+## Sphere — depth span 301, normal cosine 0.975, projected target 8 px
+
+User-reported Windows release run:
+
+- Parameters: maximum depth span 301; minimum normal cosine 0.975; projected support target 8 px.
+- No nodes were culled or collapsed; all views retained 5,067 source surfels.
+- In each view, depths 0–6 failed normal-cone coherence at every node.
+- At depth 7, 47 of 128 nodes failed normal-cone coherence; the other 81 proceeded and failed projected diameter.
+- At depth 8, all 256 nodes passed normal-cone coherence and failed projected diameter.
+- No nodes reached the silhouette guard as their first failure.
+- The 32-step orbit remained full density with zero membership churn.
+
+Interpretation: the normal threshold now admits the entire depth-8 level and 81 nodes at depth 7. The next gate for every admitted node is projected diameter. Measured maxima from the previous run were 40.013 px at depth 7 and 31.098 px at depth 8. A projected target of **41 px** should clear projected diameter for these nodes, exposing the silhouette guard (or collapse) without changing depth or normal thresholds. This remains a diagnostic setting, not a production recommendation.
+
+Next focused run (no full test suite, one fixture, selector-only):
+
+```powershell
+.\scripts\benchmark-phase12-visibility.ps1 -SkipTests -Fixture "Sphere" -TargetPixels 41 -MaximumDepthSpan 301 -MinimumNormalCosine 0.975
+```
+
+Only proceed to image comparison if this run reports accepted collapses.
