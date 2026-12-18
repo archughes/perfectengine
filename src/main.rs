@@ -291,9 +291,16 @@ async fn load_interactive_scene<'a>(
                 scene.samples.maximum_cell_diagonal,
                 scene.samples.maximum_surface_residual,
             );
-            let surfels = field_scene_surfels(&scene);
-            let count = surfels.len();
-            renderer.load_surfels(surfels);
+            let count = scene.samples.surfels.len();
+            if renderer_mode == RendererMode::AdaptiveSurfelCpu {
+                renderer.load_procedural_scene(
+                    scene.procedural_scene,
+                    scene.sampler_config,
+                    scene.bounds,
+                );
+            } else {
+                renderer.load_surfels(field_scene_surfels(&scene));
+            }
             count
         }
         _ => {
