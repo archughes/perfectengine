@@ -1,6 +1,6 @@
 # Phase 12 — Adaptive Surfel Density and Visibility
 
-**Status:** 12A/12B CPU selector prototype and Phase 12C comparison tooling are implemented. Windows validation reports 78 tests passed. The Thin Limit Slab run verified exact retention but showed no reduction. The Synthetic Cube run at 16 px showed 31.01% reduction only in the front view, with unacceptable image expansion (IoU 0.420, precision 0.420, contour p95 17.49 px); other views had no reduction. The current representative-splat strategy is not qualified for promotion. Smaller thresholds and a footprint-aware collapse rule need investigation. Native WGPU costs and end-to-end performance remain unqualified.  
+**Status:** 12A/12B CPU selector prototype and Phase 12C comparison tooling are implemented. Windows validation reports 78 tests passed on the prior implementation. Thin Limit Slab and Synthetic Cube at 4 px both preserve exact fixed-density CPU images by retaining all samples, but demonstrate no meaningful reduction. Synthetic Cube at 8 px and 16 px still fails image quality because a single cluster-wide disk over-expands coverage. A new unverified prototype now replaces a collapsed cluster with up to four screen-space quadrant representatives, each with its own subgroup support radius; clusters with fewer than five sources remain full density. This is not yet Windows-compiled or benchmark-qualified. Native WGPU and end-to-end costs remain unqualified.  
 **Branch:** phase/12-adaptive-surfel-density-visibility  
 **Parent commit:** fc9ea6b9c92cb28cd178ce64bab7f5257b15a266  
 **Current branch head at this update:** e41807b27b74839570eddd1ce4c1e7209e01956d
@@ -71,9 +71,19 @@ Interpretation: the support sphere is a conservative geometric envelope, but usi
 
 Interpretation: 8 px is less damaging than 16 px but still expands front-view raster coverage by about 81%, and produces only a 3.5% aggregate query-time improvement. The 8-pixel threshold is also rejected. No temporal comparison, hysteresis, or production integration is justified by these results.
 
+### Synthetic Cube — exploratory 4-pixel threshold, `-RenderComparison`
+
+- Source: 100,000 surfels; 8,191 hierarchy nodes; hierarchy build 214.948 ms.
+- All four camera views retained all 100,000 surfels; no clusters collapsed or were culled.
+- All eight CPU image comparisons were exact: IoU, recall, and precision 1.0; contour p95 0 px; byte and shading errors 0.
+- Aggregate fixed/adaptive query time was 186.780/173.198 ms. With zero selected-count reduction, this is not a meaningful adaptive performance result; hierarchy construction is additional.
+- The 32-step membership orbit had zero churn because selection remained fixed density.
+
+Interpretation: 4 px is image-safe only because it causes no reduction. Threshold-only tuning is exhausted for this fixture: 8/16 px reduce counts but fail image quality, while 4 px preserves quality without reducing density.
+
 ## Not yet qualified
 
-- Synthetic Cube at both 16 px and 8 px shows unacceptable candidate over-coverage. At 8 px, front-view candidate coverage remains 1.81× the reference and IoU/precision remain 0.553; lower thresholds or a footprint-aware representative policy must be validated before useful reduction can be claimed.
+- Single-disk Synthetic Cube collapse at 16 px and 8 px over-expands coverage; 4 px retains all samples and produces no reduction. Threshold-only tuning is therefore not a solution. A four-way screen-space proxy prototype has been pushed but is not yet compiled or qualified.
 - The full geometry-backed and synthetic fixture matrix has not yet been reviewed.
 - The selector is not connected to the CPU or native WGPU production renderer.
 - No analytic-reference or native WGPU fixed-density/adaptive comparison exists.
@@ -82,16 +92,16 @@ Interpretation: 8 px is less damaging than 16 px but still expands front-view ra
 
 ## Next targeted qualification
 
-Run the Synthetic Cube at 4 pixels:
+The new four-representative-per-cluster prototype is now on the branch. It partitions accepted source clusters into screen-space quadrants and builds one smaller, subgroup-specific support disk per nonempty quadrant. The full cluster support sphere remains the culling bound. Clusters with fewer than five source surfels remain unchanged.
+
+First validate compilation and the focused 8-pixel workload:
 
 ```powershell
-.\scripts\benchmark-phase12-visibility.ps1 -Fixture "Benchmark: Synthetic Cube" -TargetPixels 4 -RenderComparison
+git pull --ff-only
+cargo test --all-targets
+.\scripts\benchmark-phase12-visibility.ps1 -Fixture "Benchmark: Synthetic Cube" -TargetPixels 8 -RenderComparison
 ```
 
-This remains an exploratory threshold, not a proposed default. The 16 px and 8 px experiments both failed image quality. At 4 px, inspect all eight image comparisons and per-view selected counts before considering any temporal run. If 4 px still over-expands coverage, stop threshold-only tuning and redesign the collapse representation.
+If this improves image coverage, repeat at 16 px to examine the quality/reduction curve. If the image still fails, do not add hysteresis or tune the threshold further; the next redesign should use projected footprint coverage (or retain source samples) rather than support-sphere proxies. Run temporal comparison only after an image-quality result is acceptable.
 
-The source code currently uses the cluster's conservative `support_radius` both for visibility bounds and as the representative surfel's render radius. Those are different concepts: an enclosing bound is suitable for safe culling, but it is not automatically a raster-faithful replacement. Investigate separating the culling envelope from a footprint-aware render representative, or retaining multiple smaller representatives per cluster. Any new policy must preserve material/normal/depth/silhouette guards and pass the same CPU image comparison.
-
-The complete `-AllFixtures -RenderComparison` sweep remains pending and is intentionally heavier, especially for the 350k-sphere and 8x-overlap profiles.
-
-Phase 12 still requires image-space temporal review on representative reduced fixtures, native WGPU selection/upload/render comparison, memory/upload accounting, and end-to-end savings before promotion. Fixed-density behavior remains the production reference and fallback.
+The full `-AllFixtures -RenderComparison` sweep, native WGPU selection/upload/render costs, memory accounting, and end-to-end performance remain pending.
