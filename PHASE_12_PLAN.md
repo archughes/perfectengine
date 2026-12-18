@@ -136,3 +136,6 @@ This is intended to spend additional representatives only where needed, retainin
 
 
 The tests no longer assume a fixed twelve-proxy result. Refit and runtime checks assert source preservation and nonempty reduction instead, while the one-pixel planar fixtures explicitly share a raster row. These test follow-ups are not yet Windows-validated.
+
+
+A final cap-exhaustion regression was added in commit `5c47b2a`: a dense grid requiring more than 48 proxies must not collapse; the selector must retain the full source set and report the remaining coverage error. This completes the intended fail-open behavior at the representative cap. It is included in the pending Windows validation.
