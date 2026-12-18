@@ -20,7 +20,9 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
     atomicStore(&depth_buffer[index], 0u);
     atomicStore(&owner_buffer[index], 0xffffffffu);
     output_image[index] = 0u;
-    let pixel_count = params.width * params.height;
-    atomicStore(&transparency_buffer[index], 0u);
-    atomicStore(&transparency_buffer[pixel_count + index], 0xffffffffu);
+    if (params.padding.x != 0u) {
+        let pixel_count = params.width * params.height;
+        atomicStore(&transparency_buffer[index], 0u);
+        atomicStore(&transparency_buffer[pixel_count + index], 0xffffffffu);
+    }
 }
