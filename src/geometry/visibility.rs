@@ -638,20 +638,6 @@ impl SurfelClusterTree {
                 // Each source sample is assigned to exactly one selected bin
                 // representative. Measuring this assigned gap is conservative:
                 // the nearest of all representatives can only be closer.
-                let representative_radius_pixels =
-                    self.source_surfels[best.0].radius * projection_scale;
-                if !representative_radius_pixels.is_finite() {
-                    return (Vec::new(), f32::INFINITY);
-                }
-                // The renderer emits a crisp one-pixel sample below 0.75 px.
-                // Its pixel-cell extent is shared by source and proxy footprints,
-                // so it cancels in the gap; the continuous disk radius is zero.
-                let representative_footprint_radius =
-                    if representative_radius_pixels < 0.75 {
-                        0.0
-                    } else {
-                        representative_radius_pixels
-                    };
                 for source in group {
                     let source_radius_pixels =
                         self.source_surfels[source.0].radius * projection_scale;
@@ -659,13 +645,21 @@ impl SurfelClusterTree {
                     if !source_radius_pixels.is_finite() || !distance.is_finite() {
                         return (Vec::new(), f32::INFINITY);
                     }
+
+                    // Subpixel source surfels render as one pixel center. Larger
+                    // surfels may cover a disk of pixel centers; use its full radius.
+                    // The chosen representative's center pixel is always rendered,
+                    // so distance + source radius is a conservative coverage bound.
                     let source_footprint_radius = if source_radius_pixels < 0.75 {
                         0.0
                     } else {
                         source_radius_pixels
                     };
-                    let uncovered_gap = (distance + source_footprint_radius
-                        - representative_footprint_radius).max(0.0);
+                    let uncovered_gap = if source.0 == best.0 {
+                        0.0
+                    } else {
+                        distance + source_footprint_radius
+                    };
                     if !uncovered_gap.is_finite() {
                         return (Vec::new(), f32::INFINITY);
                     }
