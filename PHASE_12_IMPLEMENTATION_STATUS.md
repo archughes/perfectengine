@@ -818,3 +818,8 @@ Scene-cache follow-up hardening:
 - The scene visibility-cache key now includes the ordered structure signature, so replacing a child with another child while keeping object/node counts unchanged still forces a rebuild instead of reusing the old partition.
 - Commit: d9857ebc83e61f62a81d5a69d20b4ebfda3d5b95.
 - This follow-up is also pending Windows compilation and test validation.
+
+
+## Scene visibility cache steady-state update
+
+The scene-level visibility cache now checks its field, sampler, bounds, topology, and transform signatures before flattening geometry. An unchanged scene returns the existing hierarchy directly instead of allocating and copying a combined surfel vector on every visibility query. Transform-only changes still flatten the refreshed geometry once and refit the existing fixed partition when the source count is unchanged; field/topology/configuration changes rebuild it. Regression assertions verify stable hierarchy allocation across transform refits and a new hierarchy after field revision. This change is committed but awaits Windows test validation. It does not connect adaptive selection to a renderer or alter production behavior.
