@@ -35,15 +35,16 @@ The new collider research below is a separately scoped effort. It does not retro
 
 ### Phase 11 — Renderer Stabilization and Visual Coverage
 
-**Status:** In progress on `phase/11-renderer-stabilization`. Deterministic fixtures now cover hard edges, thin geometry, an open concavity, intersecting SDF lobes, depth/scale, and multi-material lighting; target-machine visual/interactive qualification while production scene-graph occlusion and coplanar tie-breaking remain outstanding.
+**Status:** In progress on `phase/11-renderer-stabilization`. The original 11-fixture suite and target-machine visual/interactive checks were reported complete by the user. The current branch extends coverage with independently cached production-style objects, explicit coplanar ownership, and a documented single-front-layer transparency rule; the expanded 14-fixture suite still needs a fresh run.
 
 **Goal:** establish where the adopted renderer is reliable, where it has visual limitations, and which defects should drive subsequent work.
 
 **Work:**
-- Complete the outstanding manual review of retained Phase 8/9 captures and the integrated application's camera, light, resize, minimize/restore, and shutdown behavior.
-- Expand deterministic scenes beyond the teapot and implicit-field demo: hard edges, thin features, concavities, overlapping surfaces, depth ranges, small details, and varied scales.
-- Capture repeatable reference images and record known artifacts, regressions, and hardware-specific behavior.
-- Fix correctness defects before adding major visual features.
+- Preserve the user-reported completed historical Phase 8/9 visual review and native/legacy GPU camera, light, resize, minimize/restore, and shutdown checks.
+- Extend deterministic qualification with independently cached transformed objects, equal-depth ownership, and an explicit alpha contract.
+- Capture repeatable CPU/GPU/difference images for the expanded fixture set and inspect the new scene/tie/transparency cases.
+- Keep explicit limitations: no hierarchical scene graph, only one transparent layer per pixel, and no closed-cavity/narrow-channel qualification.
+- Fix demonstrated correctness defects before adding major visual features.
 
 **Deliverables:** a visual qualification scene set, reference captures, a defect/limitation log, and a repeatable manual/automated regression procedure.
 
