@@ -241,6 +241,7 @@ fn build_field(shape: &str) -> FieldProgram {
                 .expect("upper lighting material construction failed");
             Ok(FieldProgram::union(FieldProgram::union(left, right), upper))
         }
+        "independent-overlap-layers" => FieldProgram::sphere(Vec3::ZERO, 0.56, 1),
         _ => panic!("unknown analytic fixture: {shape}"),
     }
     .expect("benchmark field construction failed")
@@ -1423,6 +1424,25 @@ fn sampled_render_surfels(result: &SamplingResult) -> Vec<RenderSurfel> {
         .collect()
 }
 
+fn independent_overlap_layer_surfels() -> Vec<RenderSurfel> {
+    let sampler = AdaptiveSurfelSampler::new(SamplerConfig::for_error(0.15))
+        .expect("independent-layer sampler configuration failed");
+    let layers = [
+        (Vec3::ZERO, 0.56, 1),
+        (Vec3::new(0.28, 0.0, 0.42), 0.56, 2),
+        (Vec3::new(-0.28, 0.0, 0.32), 0.48, 3),
+    ];
+    let mut surfels = Vec::new();
+    for (center, radius, material_id) in layers {
+        let field = FieldProgram::sphere(center, radius, material_id)
+            .expect("independent overlap layer construction failed");
+        let sampled = sampler.sample(&field, bounds(1.5))
+            .expect("independent overlap layer sampling failed");
+        surfels.extend(sampled_render_surfels(&sampled));
+    }
+    surfels
+}
+
 fn cpu_bytes_to_rgba(bytes: &[u8]) -> Vec<u8> {
     assert_eq!(bytes.len() % 4, 0);
     let mut rgba = Vec::with_capacity(bytes.len());
@@ -2219,7 +2239,11 @@ fn run_gpu_surfel_comparison(
     output_directory: &str,
 ) -> String {
     assert!(width > 0 && height > 0 && measured > 0 && repeat_factor > 0);
-    let source_surfels = sampled_render_surfels(result);
+    let source_surfels = if shape == "independent-overlap-layers" {
+        independent_overlap_layer_surfels()
+    } else {
+        sampled_render_surfels(result)
+    };
     let mut surfels = Vec::with_capacity(source_surfels.len().saturating_mul(repeat_factor));
     for _ in 0..repeat_factor {
         surfels.extend(source_surfels.iter().copied());
@@ -3210,6 +3234,7 @@ mod tests {
             "small-detail",
             "depth-scale",
             "lighting-material",
+            "independent-overlap-layers",
         ];
         for shape in shapes {
             let field = build_field(shape);
@@ -3221,6 +3246,28 @@ mod tests {
                 assert!(residual <= 2.0e-5, "{shape} radial reference residual {residual}");
             }
         }
+    }
+
+    #[test]
+    fn phase11_independent_overlap_layers_preserve_distinct_depths_and_materials() {
+        let first = independent_overlap_layer_surfels();
+        let second = independent_overlap_layer_surfels();
+        assert!(!first.is_empty());
+        assert_eq!(first.len(), second.len());
+        let min_z = first.iter().map(|surfel| surfel.position.z)
+            .fold(f32::INFINITY, f32::min);
+        let max_z = first.iter().map(|surfel| surfel.position.z)
+            .fold(f32::NEG_INFINITY, f32::max);
+        assert!(max_z - min_z > 0.5, "independent layers lost depth separation");
+        for (a, b) in first.iter().zip(second.iter()) {
+            assert_eq!(a.position, b.position);
+            assert_eq!(a.normal, b.normal);
+            assert_eq!(a.radius, b.radius);
+            assert_eq!(a.color, b.color);
+        }
+        let distinct_colors: std::collections::HashSet<_> =
+            first.iter().map(|surfel| surfel.color).collect();
+        assert_eq!(distinct_colors.len(), 3, "expected three material colors");
     }
 
     #[test]
