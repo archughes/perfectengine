@@ -66,7 +66,7 @@ impl HudState {
         }
 
         let inside_x = (10..=310).contains(&x);
-        if inside_x && (36..=60).contains(&y) {
+        if inside_x && (36..=59).contains(&y) {
             self.dropdown_open = !self.dropdown_open;
             if self.dropdown_open {
                 self.keep_selection_visible();
@@ -140,6 +140,17 @@ mod tests {
         assert!(state.dropdown_open);
         assert_eq!(state.handle_click(40, 80), HudClick::Selected(1));
         assert_eq!(state.selected_index, 1);
+        assert!(!state.dropdown_open);
+    }
+
+
+    #[test]
+    fn first_dropdown_row_can_be_selected_after_switching_scenes() {
+        let mut state = hud(4);
+        state.selected_index = 2;
+        assert_eq!(state.handle_click(40, 40), HudClick::Consumed);
+        assert_eq!(state.handle_click(40, 60), HudClick::Selected(0));
+        assert_eq!(state.selected_index, 0);
         assert!(!state.dropdown_open);
     }
 
