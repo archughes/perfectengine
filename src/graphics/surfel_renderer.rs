@@ -90,6 +90,7 @@ impl PreparedSurfel {
             || !surfel.position.z.is_finite()
             || !surfel.radius.is_finite()
             || surfel.radius <= 0.0
+            || !surfel.color.iter().all(|value| value.is_finite())
         {
             return None;
         }
@@ -125,6 +126,8 @@ pub struct SurfelRenderer<'a> {
     canvas_height: u32,
     depth_buffer: Vec<f32>,
     color_buffer: Vec<[u8; 4]>,
+    transparent_depth_buffer: Vec<f32>,
+    transparent_owner_buffer: Vec<u32>,
     frame_rgba: Vec<u8>,
 }
 
@@ -173,6 +176,8 @@ impl SurfelRenderer<'_> {
             canvas_height,
             depth_buffer: vec![f32::NEG_INFINITY; pixel_count],
             color_buffer: vec![[0; 4]; pixel_count],
+            transparent_depth_buffer: vec![f32::NEG_INFINITY; pixel_count],
+            transparent_owner_buffer: vec![u32::MAX; pixel_count],
             frame_rgba: Vec::with_capacity(pixel_count * 4),
         }
     }
@@ -188,6 +193,8 @@ pub(crate) struct SurfelFrameRenderer {
     canvas_height: u32,
     depth_buffer: Vec<f32>,
     color_buffer: Vec<[u8; 4]>,
+    transparent_depth_buffer: Vec<f32>,
+    transparent_owner_buffer: Vec<u32>,
     frame_rgba: Vec<u8>,
 }
 
@@ -210,6 +217,8 @@ impl SurfelFrameRenderer {
             canvas_height,
             depth_buffer: vec![f32::NEG_INFINITY; pixel_count],
             color_buffer: vec![[0; 4]; pixel_count],
+            transparent_depth_buffer: vec![f32::NEG_INFINITY; pixel_count],
+            transparent_owner_buffer: vec![u32::MAX; pixel_count],
             frame_rgba: Vec::with_capacity(pixel_count.saturating_mul(4)),
         }
     }
@@ -232,6 +241,8 @@ impl SurfelFrameRenderer {
             self.canvas_height,
             &mut self.depth_buffer,
             &mut self.color_buffer,
+            &mut self.transparent_depth_buffer,
+            &mut self.transparent_owner_buffer,
             &mut self.frame_rgba,
         );
         &self.frame_rgba
@@ -290,6 +301,8 @@ impl Renderer<'_> for SurfelRenderer<'_> {
         let pixel_count = width as usize * height as usize;
         self.depth_buffer.resize(pixel_count, f32::NEG_INFINITY);
         self.color_buffer.resize(pixel_count, [0; 4]);
+        self.transparent_depth_buffer.resize(pixel_count, f32::NEG_INFINITY);
+        self.transparent_owner_buffer.resize(pixel_count, u32::MAX);
         self.frame_rgba.clear();
         self.frame_rgba.reserve(pixel_count.saturating_mul(4));
         self.texture = texture;
@@ -319,6 +332,8 @@ fn render_prepared_surfel_frame_into(
     canvas_height: u32,
     depth_buffer: &mut [f32],
     color_buffer: &mut [[u8; 4]],
+    transparent_depth_buffer: &mut [f32],
+    transparent_owner_buffer: &mut [u32],
     rgba: &mut Vec<u8>,
 ) {
     let pixel_count = canvas_width as usize * canvas_height as usize;
@@ -328,16 +343,20 @@ fn render_prepared_surfel_frame_into(
     }
     assert_eq!(depth_buffer.len(), pixel_count);
     assert_eq!(color_buffer.len(), pixel_count);
+    assert_eq!(transparent_depth_buffer.len(), pixel_count);
+    assert_eq!(transparent_owner_buffer.len(), pixel_count);
+
     depth_buffer.fill(f32::NEG_INFINITY);
     color_buffer.fill([0; 4]);
+    transparent_depth_buffer.fill(f32::NEG_INFINITY);
+    transparent_owner_buffer.fill(u32::MAX);
+
     let object_angles = SurfelVec3::new(view_state.angle_x, view_state.angle_y, view_state.angle_z);
     let camera_angles = SurfelVec3::new(
         -view_state.c_angle_x,
         -view_state.c_angle_y,
         -view_state.c_angle_z,
     );
-    // Build the two rotation matrices once per frame; do not evaluate six
-    // trigonometric functions for every surfel and tangent vector.
     let object_rotation = Rotation3::from_euler(object_angles);
     let camera_rotation = Rotation3::from_euler(camera_angles);
     let scale_factor = view_state.scale / (view_state.camera_z - view_state.ref_z);
@@ -347,141 +366,206 @@ fn render_prepared_surfel_frame_into(
         return;
     }
 
-    for surfel in surfels {
-        // Prepared normals are unit length and rigid rotations preserve length.
-        // Avoid three normalizations and tangent-frame construction per frame.
-        let world_normal = object_rotation.apply(surfel.normal);
-        let rotated_position = object_rotation.apply(surfel.position);
-        let world_position = rotated_position
-            + SurfelVec3::new(view_state.ref_x, view_state.ref_y, view_state.ref_z);
-        // Match the established CPU renderer: camera translation is applied
-        // after camera rotation, while the depth offset is applied before it.
-        let camera_position = camera_rotation.apply(SurfelVec3::new(
-            world_position.x,
-            world_position.y,
-            world_position.z - view_state.camera_z,
-        )) + SurfelVec3::new(
-            view_state.camera_x,
-            view_state.camera_y,
-            view_state.camera_z,
-        );
+    // Opaque surfaces establish the depth buffer first. Fractional-alpha
+    // surfaces are evaluated in a second pass so input order cannot let a
+    // transparent sample bypass an opaque surface that appears later.
+    for transparent_pass in [false, true] {
+        for (surfel_index, surfel) in surfels.iter().enumerate() {
+            let alpha = surfel.color[3].clamp(0.0, 1.0);
+            if alpha <= 0.0 || (alpha < 1.0) != transparent_pass {
+                continue;
+            }
 
-        if view_state.camera_z - camera_position.z < view_state.z_offset {
+            let world_normal = object_rotation.apply(surfel.normal);
+            let rotated_position = object_rotation.apply(surfel.position);
+            let world_position = rotated_position
+                + SurfelVec3::new(view_state.ref_x, view_state.ref_y, view_state.ref_z);
+            let camera_position = camera_rotation.apply(SurfelVec3::new(
+                world_position.x,
+                world_position.y,
+                world_position.z - view_state.camera_z,
+            )) + SurfelVec3::new(
+                view_state.camera_x,
+                view_state.camera_y,
+                view_state.camera_z,
+            );
+
+            if view_state.camera_z - camera_position.z < view_state.z_offset {
+                continue;
+            }
+
+            let center = Operations::project(
+                (camera_position.x, camera_position.y, camera_position.z),
+                scale_factor,
+                canvas_width as f32,
+                canvas_height as f32,
+            );
+            let center_x = center.0 as f32 + 0.5;
+            let center_y = center.1 as f32 + 0.5;
+            let lit_color = shade_surfel(
+                world_position,
+                world_normal,
+                surfel.color,
+                light,
+                normal_lighting,
+            );
+
+            // Subpixel surfels use one crisp pixel, in both alpha passes.
+            if surfel.radius * scale_factor.abs() < 0.75 {
+                if center.0 >= 0
+                    && center.0 < canvas_width as i32
+                    && center.1 >= 0
+                    && center.1 < canvas_height as i32
+                {
+                    let index = center.1 as usize * canvas_width as usize + center.0 as usize;
+                    write_surfel_fragment(
+                        index,
+                        camera_position.z,
+                        surfel_index as u32,
+                        lit_color,
+                        transparent_pass,
+                        depth_buffer,
+                        color_buffer,
+                        transparent_depth_buffer,
+                        transparent_owner_buffer,
+                    );
+                }
+                continue;
+            }
+
+            let tangent_camera = camera_rotation.apply(object_rotation.apply(surfel.tangent));
+            let bitangent_camera = camera_rotation.apply(object_rotation.apply(surfel.bitangent));
+            let axis_u = (
+                tangent_camera.x * scale_factor,
+                -tangent_camera.y * scale_factor,
+            );
+            let axis_v = (
+                bitangent_camera.x * scale_factor,
+                -bitangent_camera.y * scale_factor,
+            );
+            let determinant = axis_u.0 * axis_v.1 - axis_u.1 * axis_v.0;
+
+            let axis_u_length_sq = axis_u.0 * axis_u.0 + axis_u.1 * axis_u.1;
+            let axis_v_length_sq = axis_v.0 * axis_v.0 + axis_v.1 * axis_v.1;
+            let major_length_sq = axis_u_length_sq.max(axis_v_length_sq);
+            let major_length = major_length_sq.sqrt();
+            let minor_radius = determinant.abs() / major_length.max(1.0e-8);
+            let use_line_support = determinant.abs() <= 1.0e-5 || minor_radius < 0.5;
+            let line_axis = if axis_u_length_sq >= axis_v_length_sq {
+                axis_u
+            } else {
+                axis_v
+            };
+
+            let extent_x = (axis_u.0.abs() + axis_v.0.abs())
+                .max(0.5)
+                .min(canvas_width as f32);
+            let extent_y = (axis_u.1.abs() + axis_v.1.abs())
+                .max(0.5)
+                .min(canvas_height as f32);
+            let min_x = ((center_x - extent_x).floor() as i32).max(0);
+            let max_x = ((center_x + extent_x).ceil() as i32).min(canvas_width as i32 - 1);
+            let min_y = ((center_y - extent_y).floor() as i32).max(0);
+            let max_y = ((center_y + extent_y).ceil() as i32).min(canvas_height as i32 - 1);
+            if min_x > max_x || min_y > max_y {
+                continue;
+            }
+
+            let line_length_sq = major_length_sq.max(1.0e-8);
+            for y in min_y..=max_y {
+                for x in min_x..=max_x {
+                    let dx = x as f32 + 0.5 - center_x;
+                    let dy = y as f32 + 0.5 - center_y;
+                    let inside = if !use_line_support {
+                        let u = (dx * axis_v.1 - dy * axis_v.0) / determinant;
+                        let v = (axis_u.0 * dy - axis_u.1 * dx) / determinant;
+                        u * u + v * v <= 1.0
+                    } else {
+                        let t = (dx * line_axis.0 + dy * line_axis.1) / line_length_sq;
+                        let clamped_t = t.clamp(-1.0, 1.0);
+                        let nearest_x = clamped_t * line_axis.0;
+                        let nearest_y = clamped_t * line_axis.1;
+                        let ex = dx - nearest_x;
+                        let ey = dy - nearest_y;
+                        t.abs() <= 1.0 && ex * ex + ey * ey <= 0.25
+                    };
+
+                    if inside {
+                        let index = y as usize * canvas_width as usize + x as usize;
+                        write_surfel_fragment(
+                            index,
+                            camera_position.z,
+                            surfel_index as u32,
+                            lit_color,
+                            transparent_pass,
+                            depth_buffer,
+                            color_buffer,
+                            transparent_depth_buffer,
+                            transparent_owner_buffer,
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    // Blend exactly the nearest translucent layer over the nearest opaque
+    // surface (or the transparent background). Strict depth comparison means
+    // opaque samples win equal-depth ties; transparent ties keep first input.
+    for (pixel_index, owner) in transparent_owner_buffer.iter().copied().enumerate() {
+        if owner == u32::MAX {
             continue;
         }
-
-        let center = Operations::project(
-            (camera_position.x, camera_position.y, camera_position.z),
-            scale_factor,
-            canvas_width as f32,
-            canvas_height as f32,
-        );
-        let center_x = center.0 as f32 + 0.5;
-        let center_y = center.1 as f32 + 0.5;
-
-        let lit_color = shade_surfel(
+        let surfel = &surfels[owner as usize];
+        let world_position = object_rotation.apply(surfel.position)
+            + SurfelVec3::new(view_state.ref_x, view_state.ref_y, view_state.ref_z);
+        let world_normal = object_rotation.apply(surfel.normal);
+        let foreground = shade_surfel(
             world_position,
             world_normal,
             surfel.color,
             light,
             normal_lighting,
         );
-
-        // Subpixel surfels are point samples at this resolution. Drawing a
-        // one-pixel footprint is sharper and cheaper than testing a tiny ellipse
-        // whose coverage changes abruptly as it moves between pixel centers.
-        // Their stored normals still control lighting; zooming in restores the
-        // full oriented-disk footprint.
-        if surfel.radius * scale_factor.abs() < 0.75 {
-            if center.0 >= 0
-                && center.0 < canvas_width as i32
-                && center.1 >= 0
-                && center.1 < canvas_height as i32
-            {
-                let index = center.1 as usize * canvas_width as usize + center.0 as usize;
-                if camera_position.z > depth_buffer[index] {
-                    depth_buffer[index] = camera_position.z;
-                    color_buffer[index] = lit_color;
-                }
-            }
-            continue;
-        }
-
-        let tangent_camera = camera_rotation.apply(object_rotation.apply(surfel.tangent));
-        let bitangent_camera = camera_rotation.apply(object_rotation.apply(surfel.bitangent));
-        let axis_u = (
-            tangent_camera.x * scale_factor,
-            -tangent_camera.y * scale_factor,
-        );
-        let axis_v = (
-            bitangent_camera.x * scale_factor,
-            -bitangent_camera.y * scale_factor,
-        );
-        let determinant = axis_u.0 * axis_v.1 - axis_u.1 * axis_v.0;
-
-        // A grazing ellipse with a subpixel minor radius uses a one-pixel
-        // line support rather than disappearing between pixel centers.
-        let axis_u_length_sq = axis_u.0 * axis_u.0 + axis_u.1 * axis_u.1;
-        let axis_v_length_sq = axis_v.0 * axis_v.0 + axis_v.1 * axis_v.1;
-        let major_length_sq = axis_u_length_sq.max(axis_v_length_sq);
-        let major_length = major_length_sq.sqrt();
-        let minor_radius = determinant.abs() / major_length.max(1.0e-8);
-        let use_line_support = determinant.abs() <= 1.0e-5 || minor_radius < 0.5;
-        let line_axis = if axis_u_length_sq >= axis_v_length_sq {
-            axis_u
-        } else {
-            axis_v
-        };
-
-        let extent_x = (axis_u.0.abs() + axis_v.0.abs())
-            .max(0.5)
-            .min(canvas_width as f32);
-        let extent_y = (axis_u.1.abs() + axis_v.1.abs())
-            .max(0.5)
-            .min(canvas_height as f32);
-        let min_x = ((center_x - extent_x).floor() as i32).max(0);
-        let max_x = ((center_x + extent_x).ceil() as i32).min(canvas_width as i32 - 1);
-        let min_y = ((center_y - extent_y).floor() as i32).max(0);
-        let max_y = ((center_y + extent_y).ceil() as i32).min(canvas_height as i32 - 1);
-        if min_x > max_x || min_y > max_y {
-            continue;
-        }
-
-        let line_length_sq = major_length_sq.max(1.0e-8);
-
-        for y in min_y..=max_y {
-            for x in min_x..=max_x {
-                let dx = x as f32 + 0.5 - center_x;
-                let dy = y as f32 + 0.5 - center_y;
-                let inside = if !use_line_support {
-                    let u = (dx * axis_v.1 - dy * axis_v.0) / determinant;
-                    let v = (axis_u.0 * dy - axis_u.1 * dx) / determinant;
-                    u * u + v * v <= 1.0
-                } else {
-                    let t = (dx * line_axis.0 + dy * line_axis.1) / line_length_sq;
-                    let clamped_t = t.clamp(-1.0, 1.0);
-                    let nearest_x = clamped_t * line_axis.0;
-                    let nearest_y = clamped_t * line_axis.1;
-                    let ex = dx - nearest_x;
-                    let ey = dy - nearest_y;
-                    t.abs() <= 1.0 && ex * ex + ey * ey <= 0.25
-                };
-
-                if !inside {
-                    continue;
-                }
-                let index = y as usize * canvas_width as usize + x as usize;
-                if camera_position.z > depth_buffer[index] {
-                    depth_buffer[index] = camera_position.z;
-                    color_buffer[index] = lit_color;
-                }
-            }
-        }
+        let alpha = surfel.color[3].clamp(0.0, 1.0);
+        let inverse_alpha = 1.0 - alpha;
+        let background = color_buffer[pixel_index];
+        color_buffer[pixel_index] = [
+            ((alpha + (background[0] as f32 / 255.0) * inverse_alpha) * 255.0) as u8,
+            (foreground[1] as f32 * alpha + background[1] as f32 * inverse_alpha) as u8,
+            (foreground[2] as f32 * alpha + background[2] as f32 * inverse_alpha) as u8,
+            (foreground[3] as f32 * alpha + background[3] as f32 * inverse_alpha) as u8,
+        ];
     }
 
     rgba.clear();
     for color in color_buffer.iter() {
         rgba.extend_from_slice(color);
+    }
+}
+
+#[inline]
+fn write_surfel_fragment(
+    index: usize,
+    depth: f32,
+    surfel_index: u32,
+    lit_color: [u8; 4],
+    transparent_pass: bool,
+    depth_buffer: &mut [f32],
+    color_buffer: &mut [[u8; 4]],
+    transparent_depth_buffer: &mut [f32],
+    transparent_owner_buffer: &mut [u32],
+) {
+    if transparent_pass {
+        // A transparent surface behind or exactly coplanar with an opaque
+        // surface contributes nothing. The nearest transparent surface wins.
+        if depth > depth_buffer[index] && depth > transparent_depth_buffer[index] {
+            transparent_depth_buffer[index] = depth;
+            transparent_owner_buffer[index] = surfel_index;
+        }
+    } else if depth > depth_buffer[index] {
+        depth_buffer[index] = depth;
+        color_buffer[index] = lit_color;
     }
 }
 
