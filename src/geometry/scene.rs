@@ -426,6 +426,76 @@ mod tests {
     }
 
     #[test]
+    fn moving_one_parent_reuses_unrelated_root_geometry_cache() {
+        let mut parent = SceneNode::new(SceneTransform::IDENTITY);
+        parent.add_child(SceneNode::with_geometry(
+            ProceduralGeometry::new(FieldProgram::sphere(Vec3::ZERO, 0.4, 1).unwrap()),
+            SceneTransform::new(Vec3::new(0.25, 0.0, 0.0), Vec3::ZERO, 1.0),
+        ));
+
+        let unrelated_root = SceneNode::with_geometry(
+            ProceduralGeometry::new(FieldProgram::sphere(Vec3::ZERO, 0.3, 2).unwrap()),
+            SceneTransform::new(Vec3::new(-0.6, 0.0, 0.0), Vec3::ZERO, 1.0),
+        );
+
+        let mut scene = ProceduralScene::new();
+        scene.add_root(parent);
+        scene.add_root(unrelated_root);
+        let bounds = scene_bounds();
+        let sampler = sampler(0.18);
+        scene.rebuild_surfels(&sampler, bounds).unwrap();
+
+        let unrelated_cache = scene.roots[1]
+            .cache
+            .as_ref()
+            .expect("unrelated root cache should be populated")
+            .result
+            .surfels
+            .as_ptr();
+        let previous_child_cache = scene.roots[0]
+            .children[0]
+            .cache
+            .as_ref()
+            .expect("child cache should be populated")
+            .result
+            .surfels
+            .as_ptr();
+
+        scene.root_mut(0).unwrap().set_transform(SceneTransform::new(
+            Vec3::new(0.0, 0.35, 0.0),
+            Vec3::ZERO,
+            1.0,
+        ));
+        assert!(scene.cached_surfels(&sampler, bounds).is_none());
+        scene.rebuild_surfels(&sampler, bounds).unwrap();
+
+        let unchanged_cache = scene.roots[1]
+            .cache
+            .as_ref()
+            .expect("unrelated root cache should remain populated")
+            .result
+            .surfels
+            .as_ptr();
+        let rebuilt_child_cache = scene.roots[0]
+            .children[0]
+            .cache
+            .as_ref()
+            .expect("descendant cache should be rebuilt")
+            .result
+            .surfels
+            .as_ptr();
+        assert_eq!(unrelated_cache, unchanged_cache);
+        assert_ne!(previous_child_cache, rebuilt_child_cache);
+
+        let combined = scene.cached_surfels(&sampler, bounds).unwrap();
+        let child_center = average_position_for_material(&combined, 1);
+        let unrelated_center = average_position_for_material(&combined, 2);
+        assert!((child_center.y - 0.35).abs() < 0.12);
+        assert!(unrelated_center.x < -0.45);
+        assert!(unrelated_center.y.abs() < 0.08);
+    }
+
+    #[test]
     fn ancestor_transform_field_and_sampler_changes_invalidate_descendant_caches() {
         let mut parent = SceneNode::new(SceneTransform::IDENTITY);
         parent.add_child(SceneNode::with_geometry(
