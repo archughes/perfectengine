@@ -1,4 +1,5 @@
 #[path = "../types/mod.rs"] mod types;
+#[path = "../geometry/mod.rs"] mod geometry;
 #[path = "../graphics/mod.rs"] mod graphics;
 #[path = "../helpers/mod.rs"] mod helpers;
 use std::{env, fs, path::PathBuf, time::Instant};
