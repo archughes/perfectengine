@@ -1,16 +1,122 @@
 use super::{
     cache::ProceduralGeometry,
-    sampling::{Aabb, AdaptiveSurfelSampler, SamplingError, Surfel},
+    implicit::{FieldError, Vec3},
+    sampling::{Aabb, AdaptiveSurfelSampler, SamplingError, SamplingResult, Surfel},
 };
 
-/// A set of independently cached procedural objects rendered as one scene.
+/// Local translation, Euler rotation, and positive uniform scale for a scene node.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct SceneTransform {
+    pub translation: Vec3,
+    pub rotation_euler: Vec3,
+    pub uniform_scale: f32,
+}
+
+impl SceneTransform {
+    pub const IDENTITY: Self = Self {
+        translation: Vec3::ZERO,
+        rotation_euler: Vec3::ZERO,
+        uniform_scale: 1.0,
+    };
+
+    pub const fn new(translation: Vec3, rotation_euler: Vec3, uniform_scale: f32) -> Self {
+        Self { translation, rotation_euler, uniform_scale }
+    }
+
+    fn apply(self, field: FieldProgram) -> Result<FieldProgram, FieldError> {
+        field.transformed(self.translation, self.rotation_euler, self.uniform_scale)
+    }
+}
+
+use super::implicit::FieldProgram;
+
+/// A node may own geometry, act as a transform parent, or do both.
 ///
-/// Each object retains its own field and surfel-cache revision. The renderer
-/// receives a flattened surfel list, while sampling and cache invalidation
-/// remain object-local.
+/// Geometry remains independently revisioned. The world-space sampled cache is
+/// keyed by the complete root-to-node transform path, so moving any ancestor
+/// invalidates descendant captures without invalidating unrelated branches.
+pub struct SceneNode {
+    transform: SceneTransform,
+    geometry: Option<ProceduralGeometry>,
+    children: Vec<SceneNode>,
+    cache: Option<SceneNodeCache>,
+}
+
+struct SceneNodeCache {
+    field_revision: u64,
+    transform_path: Vec<SceneTransform>,
+    bounds: Aabb,
+    sampler_config: super::sampling::SamplerConfig,
+    result: SamplingResult,
+}
+
+impl SceneNode {
+    pub fn new(transform: SceneTransform) -> Self {
+        Self {
+            transform,
+            geometry: None,
+            children: Vec::new(),
+            cache: None,
+        }
+    }
+
+    pub fn with_geometry(geometry: ProceduralGeometry, transform: SceneTransform) -> Self {
+        Self {
+            transform,
+            geometry: Some(geometry),
+            children: Vec::new(),
+            cache: None,
+        }
+    }
+
+    pub fn transform(&self) -> SceneTransform {
+        self.transform
+    }
+
+    pub fn set_transform(&mut self, transform: SceneTransform) {
+        self.transform = transform;
+    }
+
+    pub fn geometry(&self) -> Option<&ProceduralGeometry> {
+        self.geometry.as_ref()
+    }
+
+    pub fn geometry_mut(&mut self) -> Option<&mut ProceduralGeometry> {
+        self.geometry.as_mut()
+    }
+
+    pub fn add_child(&mut self, child: SceneNode) {
+        self.children.push(child);
+    }
+
+    pub fn child_count(&self) -> usize {
+        self.children.len()
+    }
+
+    pub fn child(&self, index: usize) -> Option<&SceneNode> {
+        self.children.get(index)
+    }
+
+    pub fn child_mut(&mut self, index: usize) -> Option<&mut SceneNode> {
+        self.children.get_mut(index)
+    }
+
+    pub fn remove_child(&mut self, index: usize) -> Option<SceneNode> {
+        if index < self.children.len() {
+            Some(self.children.remove(index))
+        } else {
+            None
+        }
+    }
+}
+
+/// A deterministic depth-first scene graph of independently cached procedural objects.
+///
+/// Rendering consumes a flattened surfel vector in node/child insertion order.
+/// Sampling and cache invalidation remain local to each geometry node.
 #[derive(Default)]
 pub struct ProceduralScene {
-    objects: Vec<ProceduralGeometry>,
+    roots: Vec<SceneNode>,
 }
 
 impl ProceduralScene {
@@ -18,70 +124,207 @@ impl ProceduralScene {
         Self::default()
     }
 
+    /// Convenience constructor for a flat scene; each geometry becomes an identity root.
     pub fn with_objects(objects: impl IntoIterator<Item = ProceduralGeometry>) -> Self {
-        Self {
-            objects: objects.into_iter().collect(),
-        }
+        let roots = objects
+            .into_iter()
+            .map(|object| SceneNode::with_geometry(object, SceneTransform::IDENTITY))
+            .collect();
+        Self { roots }
     }
 
     pub fn add_object(&mut self, object: ProceduralGeometry) {
-        self.objects.push(object);
+        self.add_root(SceneNode::with_geometry(object, SceneTransform::IDENTITY));
     }
 
+    pub fn add_root(&mut self, node: SceneNode) {
+        self.roots.push(node);
+    }
+
+    pub fn root_count(&self) -> usize {
+        self.roots.len()
+    }
+
+    pub fn root(&self, index: usize) -> Option<&SceneNode> {
+        self.roots.get(index)
+    }
+
+    pub fn root_mut(&mut self, index: usize) -> Option<&mut SceneNode> {
+        self.roots.get_mut(index)
+    }
+
+    /// Counts geometry-bearing nodes, including nested children.
     pub fn object_count(&self) -> usize {
-        self.objects.len()
+        self.roots.iter().map(count_node_objects).sum()
     }
 
+    /// Returns the geometry at a depth-first object index.
     pub fn object(&self, index: usize) -> Option<&ProceduralGeometry> {
-        self.objects.get(index)
+        let mut remaining = index;
+        self.roots.iter().find_map(|root| geometry_at(root, &mut remaining))
     }
 
-    /// Mutable access preserves the object's own revision/invalidation rules.
+    /// Mutable access preserves each geometry's revision/invalidation rules.
     pub fn object_mut(&mut self, index: usize) -> Option<&mut ProceduralGeometry> {
-        self.objects.get_mut(index)
+        let mut remaining = index;
+        self.roots
+            .iter_mut()
+            .find_map(|root| geometry_at_mut(root, &mut remaining))
     }
 
+    /// Removes the geometry at a depth-first object index, leaving its node/children intact.
     pub fn remove_object(&mut self, index: usize) -> Option<ProceduralGeometry> {
-        if index < self.objects.len() {
-            Some(self.objects.remove(index))
-        } else {
-            None
-        }
+        let mut remaining = index;
+        self.roots
+            .iter_mut()
+            .find_map(|root| remove_geometry_at(root, &mut remaining))
     }
 
-    /// Rebuilds each object's cache using the same sampler and scene-space bounds.
-    /// A failed object rebuild is returned immediately; stale caches are never
-    /// exposed by cached_surfels().
+    /// Rebuilds each geometry's world-space cache from its full ancestor transform path.
+    ///
+    /// The field is cloned and wrapped from leaf transform to root transform, matching
+    /// the implicit-field transform evaluation order. Any invalid transform or failed
+    /// sample returns an error; cached_surfels() will not expose stale path keys.
     pub fn rebuild_surfels(
         &mut self,
         sampler: &AdaptiveSurfelSampler,
         bounds: Aabb,
     ) -> Result<(), SamplingError> {
-        for object in &mut self.objects {
-            object.rebuild_surfels(sampler, bounds)?;
+        let mut transform_path = Vec::new();
+        for root in &mut self.roots {
+            rebuild_node(root, &mut transform_path, sampler, bounds)?;
         }
         Ok(())
     }
 
-    /// Flattens all object caches in stable scene insertion order. Returns None
-    /// unless every object's cache matches the supplied sampler and bounds.
+    /// Flattens caches in stable depth-first insertion order. Returns None unless
+    /// every geometry cache matches its field revision, transform path, sampler, and bounds.
     pub fn cached_surfels(
         &self,
         sampler: &AdaptiveSurfelSampler,
         bounds: Aabb,
     ) -> Option<Vec<Surfel>> {
         let mut combined = Vec::new();
-        for object in &self.objects {
-            let samples = object.cached_surfels(sampler, bounds)?;
-            combined.extend(samples.surfels.iter().copied());
+        let mut transform_path = Vec::new();
+        for root in &self.roots {
+            collect_cached_node(root, &mut transform_path, sampler, bounds, &mut combined)?;
         }
         Some(combined)
     }
 }
 
+fn count_node_objects(node: &SceneNode) -> usize {
+    usize::from(node.geometry.is_some())
+        + node.children.iter().map(count_node_objects).sum::<usize>()
+}
+
+fn geometry_at<'a>(
+    node: &'a SceneNode,
+    remaining: &mut usize,
+) -> Option<&'a ProceduralGeometry> {
+    if let Some(geometry) = node.geometry.as_ref() {
+        if *remaining == 0 {
+            return Some(geometry);
+        }
+        *remaining -= 1;
+    }
+    node.children.iter().find_map(|child| geometry_at(child, remaining))
+}
+
+fn geometry_at_mut<'a>(
+    node: &'a mut SceneNode,
+    remaining: &mut usize,
+) -> Option<&'a mut ProceduralGeometry> {
+    if node.geometry.is_some() {
+        if *remaining == 0 {
+            return node.geometry.as_mut();
+        }
+        *remaining -= 1;
+    }
+    node.children
+        .iter_mut()
+        .find_map(|child| geometry_at_mut(child, remaining))
+}
+
+fn remove_geometry_at(
+    node: &mut SceneNode,
+    remaining: &mut usize,
+) -> Option<ProceduralGeometry> {
+    if node.geometry.is_some() {
+        if *remaining == 0 {
+            node.cache = None;
+            return node.geometry.take();
+        }
+        *remaining -= 1;
+    }
+    node.children
+        .iter_mut()
+        .find_map(|child| remove_geometry_at(child, remaining))
+}
+
+fn rebuild_node(
+    node: &mut SceneNode,
+    transform_path: &mut Vec<SceneTransform>,
+    sampler: &AdaptiveSurfelSampler,
+    bounds: Aabb,
+) -> Result<(), SamplingError> {
+    transform_path.push(node.transform);
+
+    if let Some(geometry) = node.geometry.as_ref() {
+        let mut world_field = geometry.field().clone();
+        for transform in transform_path.iter().rev().copied() {
+            world_field = transform.apply(world_field)?;
+        }
+        let result = sampler.sample(&world_field, bounds)?;
+        node.cache = Some(SceneNodeCache {
+            field_revision: geometry.field_revision(),
+            transform_path: transform_path.clone(),
+            bounds,
+            sampler_config: sampler.config(),
+            result,
+        });
+    }
+
+    for child in &mut node.children {
+        rebuild_node(child, transform_path, sampler, bounds)?;
+    }
+
+    transform_path.pop();
+    Ok(())
+}
+
+fn collect_cached_node(
+    node: &SceneNode,
+    transform_path: &mut Vec<SceneTransform>,
+    sampler: &AdaptiveSurfelSampler,
+    bounds: Aabb,
+    combined: &mut Vec<Surfel>,
+) -> Option<()> {
+    transform_path.push(node.transform);
+
+    if let Some(geometry) = node.geometry.as_ref() {
+        let cache = node.cache.as_ref()?;
+        if cache.field_revision != geometry.field_revision()
+            || cache.transform_path != *transform_path
+            || cache.bounds != bounds
+            || cache.sampler_config != sampler.config()
+        {
+            return None;
+        }
+        combined.extend(cache.result.surfels.iter().copied());
+    }
+
+    for child in &node.children {
+        collect_cached_node(child, transform_path, sampler, bounds, combined)?;
+    }
+
+    transform_path.pop();
+    Some(())
+}
+
 #[cfg(test)]
 mod tests {
-    use super::ProceduralScene;
+    use super::{ProceduralScene, SceneNode, SceneTransform};
     use crate::geometry::{
         cache::ProceduralGeometry,
         implicit::{FieldProgram, Vec3},
@@ -96,48 +339,76 @@ mod tests {
         .unwrap()
     }
 
+    fn sampler(error: f32) -> AdaptiveSurfelSampler {
+        AdaptiveSurfelSampler::new(SamplerConfig::for_error(error)).unwrap()
+    }
+
+    fn average_position_for_material(surfels: &[super::Surfel], material_id: u32) -> Vec3 {
+        let mut sum = Vec3::ZERO;
+        let mut count = 0.0;
+        for surfel in surfels.iter().filter(|surfel| surfel.material_id == material_id) {
+            sum = sum + surfel.position;
+            count += 1.0;
+        }
+        assert!(count > 0.0, "material {material_id} produced no surfels");
+        sum / count
+    }
+
     #[test]
-    fn independently_cached_objects_flatten_in_stable_scene_order() {
-        let first = FieldProgram::sphere(Vec3::ZERO, 0.42, 11)
-            .unwrap()
-            .transformed(Vec3::new(-0.45, 0.0, 0.0), Vec3::ZERO, 1.0)
-            .unwrap();
-        let second = FieldProgram::rounded_box(
-            Vec3::ZERO,
-            Vec3::new(0.36, 0.36, 0.36),
-            0.08,
-            22,
-        )
-        .unwrap()
-        .transformed(Vec3::new(0.42, 0.0, 0.08), Vec3::new(0.0, 0.2, 0.0), 1.0)
-        .unwrap();
-        let third = FieldProgram::capsule(
-            Vec3::new(0.0, -0.32, 0.0),
-            Vec3::new(0.0, 0.32, 0.0),
+    fn nested_scene_nodes_compose_transforms_and_flatten_in_depth_first_order() {
+        let mut parent = SceneNode::new(SceneTransform::new(
+            Vec3::new(0.0, 0.3, 0.0),
+            Vec3::new(0.0, 0.0, std::f32::consts::FRAC_PI_2),
+            1.0,
+        ));
+        parent.add_child(SceneNode::with_geometry(
+            ProceduralGeometry::new(FieldProgram::sphere(Vec3::ZERO, 0.42, 11).unwrap()),
+            SceneTransform::new(Vec3::new(0.5, 0.0, 0.0), Vec3::ZERO, 1.0),
+        ));
+        parent.add_child(SceneNode::with_geometry(
+            ProceduralGeometry::new(
+                FieldProgram::rounded_box(
+                    Vec3::ZERO,
+                    Vec3::new(0.34, 0.34, 0.34),
+                    0.08,
+                    22,
+                )
+                .unwrap(),
+            ),
+            SceneTransform::new(Vec3::new(-0.45, 0.0, 0.0), Vec3::ZERO, 1.0),
+        ));
+
+        let capsule = FieldProgram::capsule(
+            Vec3::new(-0.28, 0.0, 0.0),
+            Vec3::new(0.28, 0.0, 0.0),
             0.18,
             33,
         )
-        .unwrap()
-        .transformed(Vec3::new(0.0, 0.0, 0.22), Vec3::new(0.1, 0.0, 0.0), 1.0)
         .unwrap();
+        let mut scene = ProceduralScene::new();
+        scene.add_root(parent);
+        scene.add_object(ProceduralGeometry::new(capsule
+            .transformed(Vec3::new(0.0, -0.45, 0.2), Vec3::ZERO, 1.0)
+            .unwrap()));
 
-        let mut scene = ProceduralScene::with_objects([
-            ProceduralGeometry::new(first),
-            ProceduralGeometry::new(second),
-            ProceduralGeometry::new(third),
-        ]);
         let bounds = scene_bounds();
-        let sampler = AdaptiveSurfelSampler::new(SamplerConfig::for_error(0.16)).unwrap();
-
+        let sampler = sampler(0.16);
+        assert_eq!(scene.root_count(), 2);
         assert_eq!(scene.object_count(), 3);
         assert!(scene.cached_surfels(&sampler, bounds).is_none());
 
         scene.rebuild_surfels(&sampler, bounds).unwrap();
         let combined = scene.cached_surfels(&sampler, bounds).unwrap();
         assert!(!combined.is_empty());
-        assert!(combined.iter().any(|surfel| surfel.material_id == 11));
-        assert!(combined.iter().any(|surfel| surfel.material_id == 22));
-        assert!(combined.iter().any(|surfel| surfel.material_id == 33));
+        for material_id in [11, 22, 33] {
+            assert!(combined.iter().any(|surfel| surfel.material_id == material_id));
+        }
+
+        // Child translation (0.5,0,0), then parent Z rotation and translation,
+        // places the first sphere at approximately (0,0.8,0).
+        let sphere_center = average_position_for_material(&combined, 11);
+        assert!(sphere_center.x.abs() < 0.08, "unexpected nested X center: {}", sphere_center.x);
+        assert!((sphere_center.y - 0.8).abs() < 0.10, "unexpected nested Y center: {}", sphere_center.y);
 
         let first_order = combined.clone();
         let second_order = scene.cached_surfels(&sampler, bounds).unwrap();
@@ -145,25 +416,39 @@ mod tests {
     }
 
     #[test]
-    fn scene_cache_is_unavailable_when_sampler_settings_change() {
-        let first = FieldProgram::sphere(Vec3::ZERO, 0.4, 1).unwrap();
-        let second = FieldProgram::sphere(Vec3::ZERO, 0.3, 2)
-            .unwrap()
-            .transformed(Vec3::new(0.5, 0.0, 0.0), Vec3::ZERO, 1.0)
-            .unwrap();
-        let mut scene = ProceduralScene::with_objects([
-            ProceduralGeometry::new(first),
-            ProceduralGeometry::new(second),
-        ]);
+    fn ancestor_transform_field_and_sampler_changes_invalidate_descendant_caches() {
+        let mut parent = SceneNode::new(SceneTransform::IDENTITY);
+        parent.add_child(SceneNode::with_geometry(
+            ProceduralGeometry::new(FieldProgram::sphere(Vec3::ZERO, 0.4, 1).unwrap()),
+            SceneTransform::IDENTITY,
+        ));
+        parent.add_child(SceneNode::with_geometry(
+            ProceduralGeometry::new(
+                FieldProgram::sphere(Vec3::ZERO, 0.3, 2)
+                    .unwrap()
+                    .transformed(Vec3::new(0.5, 0.0, 0.0), Vec3::ZERO, 1.0)
+                    .unwrap(),
+            ),
+            SceneTransform::IDENTITY,
+        ));
+
+        let mut scene = ProceduralScene::new();
+        scene.add_root(parent);
         let bounds = scene_bounds();
-        let sampler = AdaptiveSurfelSampler::new(SamplerConfig::for_error(0.2)).unwrap();
+        let sampler = sampler(0.2);
         scene.rebuild_surfels(&sampler, bounds).unwrap();
         assert!(scene.cached_surfels(&sampler, bounds).is_some());
 
-        let changed_sampler = AdaptiveSurfelSampler::new(
-            SamplerConfig::for_error(0.1)
-        ).unwrap();
+        let changed_sampler = sampler(0.1);
         assert!(scene.cached_surfels(&changed_sampler, bounds).is_none());
+
+        scene.root_mut(0).unwrap().set_transform(SceneTransform::new(
+            Vec3::new(0.0, 0.35, 0.0),
+            Vec3::ZERO,
+            1.0,
+        ));
+        assert!(scene.cached_surfels(&sampler, bounds).is_none());
+        scene.rebuild_surfels(&sampler, bounds).unwrap();
 
         let replacement = FieldProgram::sphere(Vec3::ZERO, 0.25, 9)
             .unwrap()
@@ -171,9 +456,10 @@ mod tests {
             .unwrap();
         scene.object_mut(1).unwrap().replace_field(replacement).unwrap();
         assert!(scene.cached_surfels(&sampler, bounds).is_none());
-        assert_eq!(scene.object_count(), 2);
-        assert!(scene.remove_object(1).is_some());
+
+        assert!(scene.remove_object(0).is_some());
         assert_eq!(scene.object_count(), 1);
         assert!(scene.remove_object(usize::MAX).is_none());
+        assert!(scene.root_mut(0).unwrap().remove_child(usize::MAX).is_none());
     }
 }
