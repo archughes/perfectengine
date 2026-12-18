@@ -496,37 +496,35 @@ fn benchmark_fixture(
         );
 
         if render_comparison {
-            if render_comparison {
-                for (light_name, light_position) in light_positions {
-                    let quality_started = Instant::now();
-                    let quality = compare_cpu_renderings(
-                        &fixed.surfels,
-                        &adaptive.surfels,
-                        angles,
-                        light_position,
-                        projection_scale,
+            for (light_name, light_position) in light_positions {
+                let quality_started = Instant::now();
+                let quality = compare_cpu_renderings(
+                    &fixed.surfels,
+                    &adaptive.surfels,
+                    angles,
+                    light_position,
+                    projection_scale,
+                );
+                let quality_ms = quality_started.elapsed().as_secs_f64() * 1000.0;
+                if let Some((image, contour)) = quality {
+                    let contour_p95 = contour
+                        .map(|value| format!("{:.3}", value.p95_pixels))
+                        .unwrap_or_else(|| "n/a".to_string());
+                    println!(
+                        "image,{view_index},{view_name}-{light_name},{:.6},{:.6},{:.6},{contour_p95},{},{:.6},{:.6},{},{:.3},{:.0},{:.0}",
+                        image.mask_iou,
+                        image.reference_recall,
+                        image.candidate_precision,
+                        image.max_byte_error,
+                        image.mean_absolute_byte_error,
+                        image.mean_shading_byte_error,
+                        image.different_bytes,
+                        quality_ms,
+                        image.reference_pixels,
+                        image.candidate_pixels,
                     );
-                    let quality_ms = quality_started.elapsed().as_secs_f64() * 1000.0;
-                    if let Some((image, contour)) = quality {
-                        let contour_p95 = contour
-                            .map(|value| format!("{:.3}", value.p95_pixels))
-                            .unwrap_or_else(|| "n/a".to_string());
-                        println!(
-                            "image,{view_index},{view_name}-{light_name},{:.6},{:.6},{:.6},{contour_p95},{},{:.6},{:.6},{},{:.3},{:.0},{:.0}",
-                            image.mask_iou,
-                            image.reference_recall,
-                            image.candidate_precision,
-                            image.max_byte_error,
-                            image.mean_absolute_byte_error,
-                            image.mean_shading_byte_error,
-                            image.different_bytes,
-                            quality_ms,
-                            image.reference_pixels,
-                            image.candidate_pixels,
-                        );
-                    } else {
-                        println!("image,{view_index},{view_name}-{light_name},unavailable");
-                    }
+                } else {
+                    println!("image,{view_index},{view_name}-{light_name},unavailable");
                 }
             }
         }
