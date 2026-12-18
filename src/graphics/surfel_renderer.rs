@@ -995,7 +995,11 @@ fn shade_prepared_surfel(
             view_position,
             SurfelVec3::new(light.x, light.y, light.z),
             light.intensity,
-            [surfel.color[0], surfel.color[1], surfel.color[2]],
+            [
+                surfel.color[0].clamp(0.0, 1.0),
+                surfel.color[1].clamp(0.0, 1.0),
+                surfel.color[2].clamp(0.0, 1.0),
+            ],
             surfel.roughness,
             surfel.metallic,
             surfel.specular,
