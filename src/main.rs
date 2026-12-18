@@ -1,6 +1,6 @@
 pub mod geometry;
-mod types;
-mod graphics;
+pub mod types;
+pub mod graphics;
 mod events;
 mod helpers;
 mod renderer_mode;
