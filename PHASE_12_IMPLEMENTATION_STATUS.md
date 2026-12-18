@@ -1,6 +1,6 @@
 # Phase 12 — Adaptive Surfel Density and Visibility
 
-**Status:** 12A/12B deterministic CPU prototype implemented; dropdown and benchmark fixture coverage expanded; CPU image-comparison and selector-orbit diagnostics implemented. Current branch changes require compile/test verification and target-machine runs; visual temporal stability, native GPU cost, and end-to-end performance qualification remain pending.  
+**Status:** 12A/12B deterministic CPU prototype implemented; dropdown and benchmark fixture coverage expanded; CPU image-comparison and selector-orbit diagnostics implemented. Windows validation completed: all 76 tests pass, both release binaries build, and the Native WGPU application launches. Target-machine image metrics, temporal stability, native GPU cost, and end-to-end performance qualification remain pending.  
 **Branch:** phase/12-adaptive-surfel-density-visibility  
 **Parent commit:** fc9ea6b9c92cb28cd178ce64bab7f5257b15a266
 
@@ -32,11 +32,11 @@
 - Added a deterministic 32-step orbit that reports adjacent selected-set Jaccard churn and selected-count changes. This is a selector-membership diagnostic only, not an image-space popping metric.
 - Added optional CPU image comparison (`-RenderComparison`) using the production off-screen oriented-surfel rasterizer. It compares the visible fixed-density result with adaptive output across four Phase 11 camera orientations and two light placements, reporting IoU, recall, precision, contour p95, byte/shading errors, and comparison time.
 - Image comparison uses the fixed-density renderer output as its reference; it does not establish agreement with the analytic surface, native WGPU parity, or end-to-end performance.
-- The all-fixture selector sweep intentionally excludes Teapot/Cube asset loading and `Translucent Single Layer`; the latter's alpha values are not represented by the current `Surfel` record.
+- The all-fixture selector sweep intentionally excludes Teapot/Cube asset loading and `Transparency: Single Layer`; the latter's alpha values are not represented by the current `Surfel` record.
 
 ## Not yet qualified
 
-- Rust compilation and cargo test --all-targets have not been run after these changes.
+- Windows `cargo test --all-targets` passes (76 passed, 0 failed); `perfectengine` and `phase12-visibility-benchmark` release builds pass, and the application was launched in Native WGPU mode.
 - The selector is not connected to the CPU or native WGPU production renderer.
 - The CPU fixed-density versus adaptive image-comparison path is implemented, but no target-machine image metrics have been run or reviewed yet.
 - No analytic-reference comparison or native WGPU fixed-density/adaptive image comparison exists yet.
@@ -51,6 +51,7 @@ First compile and test all targets, then run a representative thin-feature compa
 ~~~powershell
 cargo test --all-targets
 cargo build --release --bin perfectengine
+cargo build --release --bin phase12-visibility-benchmark
 .\scripts\benchmark-phase12-visibility.ps1 -Fixture "Thin Limit Slab" -RenderComparison
 ~~~
 
