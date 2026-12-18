@@ -633,6 +633,15 @@ impl GpuSurfelFrameRenderer {
     }
 
     pub fn render(&mut self, view_state: &ViewState, light: &Light) -> &[u8] {
+        let light_valid = light.validate().is_ok();
+        let camera_valid = view_state.camera_x.is_finite()
+            && view_state.camera_y.is_finite()
+            && view_state.camera_z.is_finite();
+        let brdf_light_intensity = if light_valid && camera_valid {
+            light.intensity
+        } else {
+            0.0
+        };
         let uniforms = SurfelUniforms {
             angle_x: view_state.angle_x,
             angle_y: view_state.angle_y,
@@ -646,10 +655,10 @@ impl GpuSurfelFrameRenderer {
             scale: view_state.scale,
             canvas_width: self.canvas_width as f32,
             canvas_height: self.canvas_height as f32,
-            light_x: if light.validate().is_ok() { light.x } else { 0.0 },
-            light_y: if light.validate().is_ok() { light.y } else { 0.0 },
-            light_z: if light.validate().is_ok() { light.z } else { 0.0 },
-            intensity: if light.validate().is_ok() { light.intensity } else { 0.0 },
+            light_x: if light_valid { light.x } else { 0.0 },
+            light_y: if light_valid { light.y } else { 0.0 },
+            light_z: if light_valid { light.z } else { 0.0 },
+            intensity: brdf_light_intensity,
             camera_x: if view_state.camera_x.is_finite() { view_state.camera_x } else { 0.0 },
             camera_y: if view_state.camera_y.is_finite() { view_state.camera_y } else { 0.0 },
             camera_z: if view_state.camera_z.is_finite() { view_state.camera_z } else { 0.0 },
