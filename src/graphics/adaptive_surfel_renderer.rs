@@ -40,6 +40,7 @@ struct ProceduralSceneRuntime {
     scene: ProceduralScene,
     sampler: AdaptiveSurfelSampler,
     bounds: Aabb,
+    build_config: ClusterBuildConfig,
     fallback_surfels: Vec<RenderSurfel>,
 }
 
@@ -173,6 +174,7 @@ impl Renderer<'_> for AdaptiveSurfelRenderer<'_> {
             scene,
             sampler,
             bounds,
+            build_config: self.selector.build_config,
             fallback_surfels,
         };
 
@@ -225,10 +227,11 @@ fn select_procedural_scene(
     viewport_height: u32,
     selection_config: SelectionConfig,
 ) -> (Vec<RenderSurfel>, VisibilityStats, usize) {
+    let fallback_surfels = runtime.fallback_surfels.clone();
     let fallback = || {
-        let count = runtime.fallback_surfels.len();
+        let count = fallback_surfels.len();
         (
-            runtime.fallback_surfels.clone(),
+            fallback_surfels.clone(),
             VisibilityStats {
                 input_surfels: count,
                 output_surfels: count,
@@ -259,7 +262,7 @@ fn select_procedural_scene(
         let tree = match runtime.scene.cached_visibility_tree(
             &runtime.sampler,
             runtime.bounds,
-            ClusterBuildConfig::default(),
+            runtime.build_config,
         ) {
             Ok(Some(tree)) => tree,
             Ok(None) | Err(_) => return fallback(),
