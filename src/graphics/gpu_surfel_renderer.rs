@@ -12,7 +12,10 @@ use wgpu::{util::DeviceExt, Buffer};
 
 use crate::graphics::{
     hud::draw_hud,
-    surfel_renderer::{RenderSurfel, ResolvedMaterialSurfel, SurfelVec3},
+    surfel_renderer::{
+        resolve_material_surfel_records, resolve_material_surfels, MaterialRenderSurfel,
+        RenderSurfel, ResolvedMaterialSurfel, SurfelVec3,
+    },
 };
 use crate::types::{
     hud::HudState,
@@ -1105,6 +1108,18 @@ impl GpuSurfelRenderer<'_> {
 }
 
 impl Renderer<'_> for GpuSurfelRenderer<'_> {
+    fn load_material_surfels(
+        &mut self,
+        surfels: Vec<MaterialRenderSurfel>,
+        materials: MaterialTable,
+    ) {
+        let resolved = resolve_material_surfel_records(surfels.iter().copied(), &materials);
+        if let Err(error) = self.frame.replace_material_surfels(&resolved, &materials) {
+            eprintln!("Native GPU material upload failed; retaining legacy RGBA compatibility: {error}");
+            self.frame.append_surfels(&resolve_material_surfels(surfels, &materials));
+        }
+    }
+
     fn render(&mut self, view_state: &ViewState, light: &Light) {
         // Capture the pitch before borrowing the frame's readback slice.
         let pitch = self.frame.canvas_width as usize * 4;
