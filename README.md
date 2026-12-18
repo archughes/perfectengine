@@ -227,7 +227,7 @@ The script checks the WGPU paths on the current target by default, then delibera
 
 ## Phase 11 renderer stabilization (in progress)
 
-The Phase 11 branch adds deterministic hard-edge, narrow-bevel, thin-wall/rod, concavity, intersecting-lobe, depth/scale, and multi-material lighting fixtures to the existing geometry benchmark and introduces a repeatable qualification orchestrator:
+The Phase 11 branch adds deterministic hard-edge, narrow-bevel, thin-wall/rod, concavity, intersecting-lobe, independently sampled depth-layer, depth/scale, and multi-material lighting fixtures to the existing geometry benchmark and introduces a repeatable qualification orchestrator:
 
 ```powershell
 .\scripts\qualify-phase11.ps1
