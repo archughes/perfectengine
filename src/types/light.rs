@@ -32,6 +32,16 @@ impl Light {
     }
 }
 
+/// Selects the shading equation for oriented surfels. The legacy path remains
+/// the default until the GGX path passes visual qualification.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+#[repr(u32)]
+pub enum LightingModel {
+    #[default]
+    Legacy = 0,
+    Ggx = 1,
+}
+
 #[cfg(test)]
 mod tests {
     use super::{Light, LightError};
