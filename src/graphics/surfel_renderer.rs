@@ -121,6 +121,7 @@ pub struct SurfelRenderer<'a> {
     texture_creator: &'a TextureCreator<WindowContext>,
     texture: sdl2::render::Texture<'a>,
     surfels: Vec<PreparedSurfel>,
+    has_translucent_surfels: bool,
     normal_lighting: bool,
     canvas_width: u32,
     canvas_height: u32,
@@ -162,15 +163,17 @@ impl SurfelRenderer<'_> {
             .unwrap();
 
         let pixel_count = canvas_width as usize * canvas_height as usize;
-        let surfels = surfels
+        let surfels: Vec<PreparedSurfel> = surfels
             .into_iter()
             .filter_map(PreparedSurfel::from_render_surfel)
             .collect();
+        let has_translucent_surfels = surfels.iter().any(prepared_surfel_is_translucent);
         SurfelRenderer {
             canvas,
             texture_creator,
             texture,
             surfels,
+            has_translucent_surfels,
             normal_lighting,
             canvas_width,
             canvas_height,
@@ -188,6 +191,7 @@ impl SurfelRenderer<'_> {
 /// render() exercise only the per-frame transform/raster/resolve path.
 pub(crate) struct SurfelFrameRenderer {
     surfels: Vec<PreparedSurfel>,
+    has_translucent_surfels: bool,
     normal_lighting: bool,
     canvas_width: u32,
     canvas_height: u32,
@@ -206,12 +210,15 @@ impl SurfelFrameRenderer {
         normal_lighting: bool,
     ) -> Self {
         let pixel_count = canvas_width as usize * canvas_height as usize;
+        let surfels: Vec<PreparedSurfel> = surfels
+            .iter()
+            .copied()
+            .filter_map(PreparedSurfel::from_render_surfel)
+            .collect();
+        let has_translucent_surfels = surfels.iter().any(prepared_surfel_is_translucent);
         Self {
-            surfels: surfels
-                .iter()
-                .copied()
-                .filter_map(PreparedSurfel::from_render_surfel)
-                .collect(),
+            surfels,
+            has_translucent_surfels,
             normal_lighting,
             canvas_width,
             canvas_height,
@@ -236,6 +243,8 @@ impl SurfelFrameRenderer {
             &self.surfels,
             view_state,
             light,
+            self.has_translucent_surfels,
+            self.has_translucent_surfels,
             self.normal_lighting,
             self.canvas_width,
             self.canvas_height,
@@ -274,14 +283,20 @@ impl Renderer<'_> for SurfelRenderer<'_> {
     }
 
     fn load_pixels(&mut self, new_pixels: Vec<Pixel>) {
-        self.surfels.extend(new_pixels.into_iter().filter_map(|pixel| {
-            PreparedSurfel::from_render_surfel(RenderSurfel {
-                position: SurfelVec3::new(pixel.x, pixel.y, pixel.z),
-                normal: SurfelVec3::new(0.0, 0.0, 1.0),
-                radius: pixel.size_factor.abs().max(1.0e-4) * 0.5,
-                color: [pixel.r, pixel.g, pixel.b, pixel.a],
+        let prepared: Vec<PreparedSurfel> = new_pixels
+            .into_iter()
+            .filter_map(|pixel| {
+                PreparedSurfel::from_render_surfel(RenderSurfel {
+                    position: SurfelVec3::new(pixel.x, pixel.y, pixel.z),
+                    normal: SurfelVec3::new(0.0, 0.0, 1.0),
+                    radius: pixel.size_factor.abs().max(1.0e-4) * 0.5,
+                    color: [pixel.r, pixel.g, pixel.b, pixel.a],
+                })
             })
-        }));
+            .collect();
+        self.has_translucent_surfels |=
+            prepared.iter().any(prepared_surfel_is_translucent);
+        self.surfels.extend(prepared);
     }
 
     fn resize(&mut self, width: u32, height: u32) {
@@ -329,6 +344,7 @@ fn render_prepared_surfel_frame_into(
     surfels: &[PreparedSurfel],
     view_state: &ViewState,
     light: &Light,
+    has_translucent_surfels: bool,
     normal_lighting: bool,
     canvas_width: u32,
     canvas_height: u32,
@@ -347,11 +363,6 @@ fn render_prepared_surfel_frame_into(
     assert_eq!(color_buffer.len(), pixel_count);
     assert_eq!(transparent_depth_buffer.len(), pixel_count);
     assert_eq!(transparent_owner_buffer.len(), pixel_count);
-
-    let has_translucent_surfels = surfels.iter().any(|surfel| {
-        let alpha = surfel.color[3].clamp(0.0, 1.0);
-        alpha > 0.0 && alpha < 1.0
-    });
 
     depth_buffer.fill(f32::NEG_INFINITY);
     color_buffer.fill([0; 4]);
@@ -568,6 +579,12 @@ fn render_prepared_surfel_frame_into(
     for color in color_buffer.iter() {
         rgba.extend_from_slice(color);
     }
+}
+
+#[inline]
+fn prepared_surfel_is_translucent(surfel: &PreparedSurfel) -> bool {
+    let alpha = surfel.color[3].clamp(0.0, 1.0);
+    alpha > 0.0 && alpha < 1.0
 }
 
 #[inline]
@@ -1055,10 +1072,12 @@ mod tests {
         assert_eq!(&first[old_center..old_center + 4], &[127, 0, 0, 255]);
 
         renderer.surfels = vec![PreparedSurfel::from_render_surfel(opaque_blue).unwrap()];
+        renderer.has_translucent_surfels = false;
         let opaque_frame = renderer.render(&view_state(), &light()).to_vec();
         assert_eq!(&opaque_frame[old_center..old_center + 4], &[255, 255, 0, 0]);
 
         renderer.surfels = vec![PreparedSurfel::from_render_surfel(moved_transparent).unwrap()];
+        renderer.has_translucent_surfels = true;
         let final_frame = renderer.render(&view_state(), &light()).to_vec();
         let new_center = (8 * 16 + 9) * 4;
         assert_eq!(&final_frame[old_center..old_center + 4], &[0, 0, 0, 0]);
