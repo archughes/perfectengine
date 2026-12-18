@@ -28,7 +28,7 @@ impl Default for ClusterBuildConfig {
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct SelectionConfig {
-    /// A cluster may be represented by a small set of footprint proxies only below this diameter.
+    /// Maximum screen-space source-footprint gap left by the cluster's selected representatives.
     pub target_projected_diameter_pixels: f32,
     /// Reject representatives whose normal cone is wider than this cosine permits.
     pub minimum_normal_cosine: f32,
@@ -216,12 +216,6 @@ impl VisibilityView {
         if node.normal_cone_cos < config.minimum_normal_cosine {
             return Some(RejectionReason::NormalCone);
         }
-        if 2.0 * node.support_radius * self.projection_scale.abs()
-            > config.target_projected_diameter_pixels
-        {
-            return Some(RejectionReason::ProjectedDiameter);
-        }
-
         let normal = self.camera_normal(node.representative.normal);
         let Some(normal) = normal.normalized() else {
             return Some(RejectionReason::InvalidRepresentativeNormal);
@@ -267,13 +261,13 @@ pub struct DepthRejectionStats {
     pub too_few_sources: usize,
     pub material_mismatch: usize,
     pub normal_cone: usize,
-    pub projected_diameter: usize,
+    pub proxy_coverage_error: usize,
     pub silhouette: usize,
     pub invalid_representative_normal: usize,
     /// Maximum measured view-space AABB depth span among visible nodes at this depth.
     pub maximum_depth_span_world_units: f32,
-    /// Maximum conservative support diameter among visible nodes at this depth.
-    pub maximum_projected_diameter_pixels: f32,
+    /// Maximum proxy coverage error among nodes passing the material/normal/depth gates.
+    pub maximum_proxy_coverage_error_pixels: f32,
     /// Minimum normal-cone cosine among visible nodes at this depth.
     pub minimum_normal_cone_cosine: f32,
     /// Maximum normal-cone cosine among visible nodes at this depth.
@@ -286,7 +280,7 @@ enum RejectionReason {
     TooFewSources,
     MaterialMismatch,
     NormalCone,
-    ProjectedDiameter,
+    ProxyCoverageError,
     Silhouette,
     InvalidRepresentativeNormal,
 }
@@ -515,18 +509,16 @@ impl SurfelClusterTree {
         node_index
     }
 
-    /// Replaces an accepted cluster with up to twelve screen-space representatives.
-    /// The representatives are actual source surfels selected from deterministic
-    /// 4-by-3 quantile bins along the projected patch. This preserves each sample's
-    /// surface position, normal, radius, and material instead of averaging a curved
-    /// patch into an off-surface centroid. The node support radius remains the
-    /// culling/acceptance envelope and is never used as a render-disk radius.
-    fn append_cluster_representatives(
+    /// Selects up to twelve real source surfels from deterministic 4-by-3
+    /// screen-space quantile bins and measures the worst source-footprint gap
+    /// to the nearest selected representative. Since each proxy is itself a
+    /// source surfel, selection cannot introduce a disk absent from the source
+    /// union; the returned error measures only lost source coverage.
+    fn cluster_representatives_and_error(
         &self,
         node: ClusterNode,
         view: VisibilityView,
-        selected: &mut Vec<(usize, Surfel)>,
-    ) {
+    ) -> (Vec<(usize, Surfel)>, f32) {
         let source_range =
             node.source_start..node.source_start + node.source_count;
         let mut projected: Vec<(usize, f32, f32)> = source_range
@@ -537,6 +529,10 @@ impl SurfelClusterTree {
                 (source_index, screen_x, screen_y)
             })
             .collect();
+
+        if projected.iter().any(|entry| !entry.1.is_finite() || !entry.2.is_finite()) {
+            return (Vec::new(), f32::INFINITY);
+        }
 
         let minimum_x = projected.iter().map(|entry| entry.1).fold(f32::INFINITY, f32::min);
         let maximum_x = projected.iter().map(|entry| entry.1).fold(f32::NEG_INFINITY, f32::max);
@@ -564,6 +560,8 @@ impl SurfelClusterTree {
                 .then_with(|| left.0.cmp(&right.0))
         });
 
+        let mut representatives = Vec::with_capacity(12);
+        let mut representative_projected = Vec::with_capacity(12);
         for primary_bin in 0..4 {
             let primary_start = projected.len() * primary_bin / 4;
             let primary_end = projected.len() * (primary_bin + 1) / 4;
@@ -601,7 +599,6 @@ impl SurfelClusterTree {
                     / group.len() as f32;
 
                 // Pick the real source sample nearest the group's projected centroid.
-                // This is deterministic and avoids inventing an averaged surface point.
                 let mut best = group[0];
                 let mut best_distance = (best.1 - center_x).powi(2)
                     + (best.2 - center_y).powi(2);
@@ -616,9 +613,32 @@ impl SurfelClusterTree {
                     }
                 }
 
-                selected.push((best.0, self.source_surfels[best.0]));
+                representatives.push((best.0, self.source_surfels[best.0]));
+                representative_projected.push((best.0, best.1, best.2));
             }
         }
+
+        let projection_scale = view.projection_scale.abs();
+        let mut maximum_uncovered_gap = 0.0_f32;
+        for source in &projected {
+            let source_radius_pixels =
+                (self.source_surfels[source.0].radius * projection_scale).max(0.5);
+            let mut nearest_gap = f32::INFINITY;
+            for representative in &representative_projected {
+                let representative_radius_pixels =
+                    (self.source_surfels[representative.0].radius * projection_scale).max(0.5);
+                let distance = (source.1 - representative.1)
+                    .hypot(source.2 - representative.2);
+                let gap = (distance + source_radius_pixels - representative_radius_pixels).max(0.0);
+                nearest_gap = nearest_gap.min(gap);
+            }
+            maximum_uncovered_gap = maximum_uncovered_gap.max(nearest_gap);
+        }
+
+        if !maximum_uncovered_gap.is_finite() {
+            return (Vec::new(), f32::INFINITY);
+        }
+        (representatives, maximum_uncovered_gap)
     }
 
     fn select_node(
@@ -642,16 +662,30 @@ impl SurfelClusterTree {
             return;
         }
 
-        let rejection = view.cluster_rejection_reason(&node, config);
+        let mut representatives = None;
+        let mut proxy_coverage_error_pixels = None;
+        let mut rejection = view.cluster_rejection_reason(&node, config);
+        if rejection.is_none() {
+            let (candidate_representatives, coverage_error) =
+                self.cluster_representatives_and_error(node, view);
+            proxy_coverage_error_pixels = Some(coverage_error);
+            if coverage_error <= config.target_projected_diameter_pixels {
+                representatives = Some(candidate_representatives);
+            } else {
+                rejection = Some(RejectionReason::ProxyCoverageError);
+            }
+        }
         if collect_diagnostics {
             let depth_stats = rejection_stats_for_depth(&mut stats.rejections_by_depth, node.depth);
             depth_stats.visited += 1;
             depth_stats.maximum_depth_span_world_units = depth_stats
                 .maximum_depth_span_world_units
                 .max(view.cluster_depth_span(&node));
-            depth_stats.maximum_projected_diameter_pixels = depth_stats
-                .maximum_projected_diameter_pixels
-                .max(2.0 * node.support_radius * view.projection_scale.abs());
+            if let Some(error) = proxy_coverage_error_pixels {
+                depth_stats.maximum_proxy_coverage_error_pixels = depth_stats
+                    .maximum_proxy_coverage_error_pixels
+                    .max(error);
+            }
             depth_stats.minimum_normal_cone_cosine = depth_stats
                 .minimum_normal_cone_cosine
                 .min(node.normal_cone_cos);
@@ -665,7 +699,7 @@ impl SurfelClusterTree {
             }
         }
         if rejection.is_none() {
-            self.append_cluster_representatives(node, view, selected);
+            selected.extend(representatives.unwrap_or_default());
             stats.collapsed_clusters += 1;
             stats.represented_surfels += node.source_count;
             return;
@@ -712,7 +746,7 @@ fn record_rejection(stats: &mut DepthRejectionStats, reason: RejectionReason) {
         RejectionReason::TooFewSources => stats.too_few_sources += 1,
         RejectionReason::MaterialMismatch => stats.material_mismatch += 1,
         RejectionReason::NormalCone => stats.normal_cone += 1,
-        RejectionReason::ProjectedDiameter => stats.projected_diameter += 1,
+        RejectionReason::ProxyCoverageError => stats.proxy_coverage_error += 1,
         RejectionReason::Silhouette => stats.silhouette += 1,
         RejectionReason::InvalidRepresentativeNormal => {
             stats.invalid_representative_normal += 1;
@@ -1042,7 +1076,7 @@ mod tests {
         // This synthetic fixture is planar and front-facing: its view-space
         // depth span is exactly zero and its normal cone is perfectly coherent.
         assert_eq!(root.maximum_depth_span_world_units, 0.0);
-        assert!(root.maximum_projected_diameter_pixels > 0.0);
+        assert_eq!(root.maximum_proxy_coverage_error_pixels, 0.0);
         assert_eq!(root.minimum_normal_cone_cosine, 1.0);
         assert_eq!(root.maximum_normal_cone_cosine, 1.0);
     }
@@ -1109,6 +1143,79 @@ mod tests {
             .fold(f32::NEG_INFINITY, f32::max);
         assert!(max_x > min_x);
         assert!(max_y > min_y);
+    }
+
+
+    #[test]
+    fn dense_planar_cluster_uses_proxy_coverage_error_instead_of_total_patch_diameter() {
+        let source: Vec<Surfel> = (0..4)
+            .flat_map(|y| {
+                (0..5).map(move |x| {
+                    surfel(
+                        Vec3::new(x as f32 * 0.006, y as f32 * 0.006, 0.0),
+                        Vec3::new(0.0, 0.0, 1.0),
+                        0.002,
+                        7,
+                    )
+                })
+            })
+            .collect();
+        let tree = SurfelClusterTree::build(&source, build_config(32)).unwrap();
+        let selection = SelectionConfig {
+            target_projected_diameter_pixels: 0.25,
+            maximum_depth_span_world_units: 0.5,
+            ..SelectionConfig::default()
+        };
+
+        let support_diameter_pixels =
+            2.0 * tree.nodes[tree.root].support_radius * view().projection_scale.abs();
+        assert!(support_diameter_pixels > selection.target_projected_diameter_pixels);
+
+        let result = tree.select_with_diagnostics(view(), selection).unwrap();
+        assert_eq!(result.stats.collapsed_clusters, 1);
+        assert_eq!(result.surfels.len(), 12);
+        assert_eq!(result.stats.represented_surfels, source.len());
+        assert_eq!(result.stats.rejections_by_depth[0].proxy_coverage_error, 0);
+        assert!(
+            result.stats.rejections_by_depth[0].maximum_proxy_coverage_error_pixels
+                <= selection.target_projected_diameter_pixels
+        );
+        assert!(result.surfels.iter().all(|representative| source.contains(representative)));
+    }
+
+    #[test]
+    fn isolated_source_footprint_gap_prevents_proxy_collapse() {
+        let mut source: Vec<Surfel> = (0..19)
+            .map(|index| {
+                surfel(
+                    Vec3::new(index as f32 * 0.001, 0.0, 0.0),
+                    Vec3::new(0.0, 0.0, 1.0),
+                    0.001,
+                    7,
+                )
+            })
+            .collect();
+        source.push(surfel(
+            Vec3::new(1.0, 0.0, 0.0),
+            Vec3::new(0.0, 0.0, 1.0),
+            0.001,
+            7,
+        ));
+        let tree = SurfelClusterTree::build(&source, build_config(32)).unwrap();
+        let selection = SelectionConfig {
+            target_projected_diameter_pixels: 0.25,
+            maximum_depth_span_world_units: 0.5,
+            ..SelectionConfig::default()
+        };
+
+        let result = tree.select_with_diagnostics(view(), selection).unwrap();
+        assert_eq!(result.stats.collapsed_clusters, 0);
+        assert_eq!(result.surfels, source);
+        assert_eq!(result.stats.rejections_by_depth[0].proxy_coverage_error, 1);
+        assert!(
+            result.stats.rejections_by_depth[0].maximum_proxy_coverage_error_pixels
+                > selection.target_projected_diameter_pixels
+        );
     }
 
     #[test]
