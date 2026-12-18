@@ -1026,3 +1026,30 @@ The latest Windows run compiled the branch and completed 115 of 116 library test
 The fixture now uses four-pixel spacing, making it a genuinely broad projected patch that should remain at source density under the runtime's one-pixel bound. This changes the test input, not the selector threshold or runtime behavior.
 
 The same run launched the Field Demo successfully, but the one-pixel setting retained all 163,988 source surfels and collapsed no clusters. This is a full-density image baseline only; it does not demonstrate adaptive reduction. The targeted test correction and the complete all-target suite still need a Windows rerun.
+
+
+## Windows validation — fixture correction confirmed
+
+The user reports the complete `cargo test --all-targets` suite is green after the broad-patch runtime fixture was corrected to use four-pixel sample spacing. The earlier single assertion failure is resolved. The user did not provide a commit SHA with this pass report, so it is recorded as validation of the fixture correction, not as validation of the subsequent selector rewrite.
+
+## Adaptive variable-count source proxies
+
+The fixed 4-by-3 bin representation has been replaced with deterministic farthest-point coverage:
+
+- Seed with the actual source surfel nearest the center of the cluster's projected bounds.
+- Repeatedly add the source with the largest remaining footprint gap to its nearest selected proxy.
+- Stop as soon as the configured maximum proxy-coverage error is satisfied.
+- Allow up to 48 proxies per cluster, but never use as many representatives as source surfels. If the bound is not met before the cap, reject that cluster collapse and traverse its children / retain its sources.
+- Keep exact pixel-center projection, source-footprint radii, fail-open handling, and all material, normal-cone, depth-span, silhouette, and support-sphere culling gates.
+
+This removes the fixed twelve-proxy bottleneck. A projected patch that rasterizes to one pixel can now use one source proxy; isolated regions receive additional proxies only where needed. The implementation does not claim the 1 px error bound is a perceptual image-quality proof.
+
+Regression coverage now includes:
+- One proxy for a planar source set whose samples all map to one raster pixel.
+- More than one proxy for a cluster containing isolated projected regions.
+- More than twelve proxies for a dense grid whose raster coverage requires a larger representative set.
+- Existing source preservation, conservative gap, material/normal/depth, culling, and fixed-density cases remain.
+
+Implementation commits: `9b50f48` (variable farthest-point proxy selection), `bd247a8` (raster-equivalent subpixel assertion), and `11e1129` (one-row planar fixtures).
+
+**Windows validation is required for these latest selector and test changes.** Re-run `cargo test --all-targets`, `cargo build --release`, and the adaptive Field Demo. Keep the runtime at 1 px for the first comparison; assess both output reduction and image continuity before considering any threshold change.
