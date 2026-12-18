@@ -61,7 +61,7 @@ The Phase 8 analytic fixtures (sphere, rounded box, capsule, composite) remain u
 | Category | Required isolated cases | Status |
 |---|---|---|
 | Hard edges/corners | sharp box, narrow bevel, small detail | Implemented: hard-edge box and narrow-bevel box; small detail has a separate fixture |
-| Thin geometry | wall, strip, rod, near-sampling-limit feature | Implemented: cross, strip, rod, plus a 0.024-unit slab sampled at 0.15 target error; both slab faces have a regression check |
+| Thin geometry | wall, strip, rod, near-sampling-limit feature | Implemented: cross, strip, rod, plus `thin-limit-slab` (0.024-unit thickness at 0.15 target error); both slab faces have a regression check |
 | Concavity / interior voids | recessed surface, closed cavity, narrow interior region | Implemented: open capsule-cut notch, closed spherical cavity, and enclosed capsule channel |
 | Overlap/depth | intersecting lobes, independent depth layers, partial occlusion | Implemented: independently cached parent/child scene objects, separate roots, intersecting lobes, and independent depth layers |
 | Depth/scale | near/far objects, scale sweep, high-contrast small feature | Implemented: near/far depth fixture, a 4.2:1 four-object scale sweep, and a small protruding feature |
