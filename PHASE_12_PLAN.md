@@ -2,7 +2,7 @@
 
 **Branch:** phase/12-adaptive-surfel-density-visibility  
 **Parent:** Phase 11 renderer stabilization  
-**Status:** 12A/12B prototype and CPU qualification tools implemented. Thin Limit Slab passed conservative-retention checks with no reduction. Synthetic Cube single-disk collapse at 16 px and 8 px failed image quality; 4 px retained all samples and produced no reduction. Four-quadrant proxies using maximum source radius pass the focused 8 px Windows run (79 tests): front-view IoU 0.964, recall 0.966, precision 0.998, contour p95 0 px. They reduce front-view selected count by 21.11%, but not the other views; aggregate reduction is 5.28% and query time improves only about 1.2% before hierarchy construction. A new unverified benchmark-tool update separates alpha/coverage error from shared-pixel RGB error and adds batched fixture qualification. Native WGPU and end-to-end costs remain pending.
+**Status:** The maximum-source-radius quadrant proxy passed focused Synthetic Cube image comparison, but the first eight-fixture representative batch (80 tests passed) produced no adaptive count reduction on Sphere, Hard Edge Box, Thin Cross, Overlap Lobes, Depth Scale, Closed Cavity Shell, Enclosed Channel, or 100k Large Splats. All comparisons were exact because all samples were retained. Useful collapse remains demonstrated only on planar Synthetic Cube clusters. A benchmark-only maximum depth-span override is now available for diagnosis, preserving the 0.005 default; the override change is not yet Windows-tested. Native WGPU and end-to-end costs remain pending.
 
 ## Goal
 
@@ -67,6 +67,17 @@ The current selector is experimental, not yet assigned a passing image-error bud
 - Any cluster crossing material, normal, configured depth-span, or silhouette boundaries must refine rather than collapse.
 
 The radius experiments show that a geometrically enclosing support disk is not automatically a raster-faithful representative. Single-disk 16 px and 8 px collapse over-expand raster coverage; 4 px retains all samples and produces no reduction. Four-quadrant proxies improve the 8 px Synthetic Cube front view substantially when each subgroup proxy uses the maximum source-surfel radius rather than a support-radius or area-sum approximation.
+
+Representative fixture result at default target 8 px / maximum depth span 0.005:
+- 80 tests passed, 0 failed.
+- Sphere (5,067), Hard Edge Box (4,078), Thin Cross (2,806), Overlap Lobes (4,972), Depth Scale (3,406), Closed Cavity Shell (2,817), Enclosed Channel (3,356), and Benchmark: Large Splats (100,000) all retained their complete visible source count in all four camera views.
+- All 64 CPU render comparisons were exactly equal (IoU/recall/precision 1.0, contour p95 0, alpha and shared-pixel RGB errors 0).
+- Hierarchy build/query costs were measured, but no sample reduction occurred; timing fluctuations with unchanged output are not a demonstrated optimization.
+- The 100k Large Splats hierarchy took 344.570 ms to build, and adaptive query total (255.261 ms) was slower than fixed (246.550 ms).
+
+The default selector therefore remains a safe retention path for these cases but has not demonstrated practical adaptive reduction on curved or complex geometry. The existing 0.005 world-unit depth-span threshold may be restrictive, though projected support size, normal coherence, or silhouette tests may also be responsible.
+
+A benchmark-only `-MaximumDepthSpan` / `--maximum-depth-span` option now permits controlled experiments without altering the default `SelectionConfig` or production path. This latest tool change awaits Windows qualification. First isolate curved-surface behavior with Sphere at 8 px and 0.25 world-unit depth span, then test Large Splats at 24 px and 0.5 world-unit depth span. Compare all eight CPU images in each run before considering any gate changes. These values are diagnostic only, not production recommendations.
 
 Latest user-reported Windows qualification for maximum-source-radius quadrant proxies:
 - `cargo test --all-targets`: 79 passed, 0 failed; release benchmark compiled and ran.
