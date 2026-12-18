@@ -573,3 +573,31 @@ Next run the CPU render comparison at these exact parameters. This is the first 
 ```
 
 Evaluate all eight images for reference recall, candidate precision, contour p95, alpha coverage, and shared-pixel shading error. Keep production settings and renderers unchanged.
+
+
+### Sphere — 24 px render comparison materially improves coverage, but remains unqualified
+
+User-reported Windows CPU render-comparison run:
+
+- Parameters: Sphere; target projected diameter 24 px; maximum depth span 301; minimum normal cosine 0.975; default silhouette guard.
+- Source: 5,067 surfels; 511 hierarchy nodes; hierarchy build 5.354 ms.
+- Selected outputs and aggregate reduction matched the selector-only run: 3,110 / 3,064 / 3,083 / 2,940 outputs; 12,197 adaptive outputs versus 20,268 visible source samples (**39.82% reduction**).
+- All eight image comparisons show a large improvement over the 32/41 px operating point:
+  - Front: IoU/recall 0.921334/0.922246; precision 0.998928; contour p95 23.345 px.
+  - Three-quarter: IoU/recall/recall 0.925002; precision 1.000000; contour p95 41.773 px.
+  - Grazing: IoU/recall 0.930815; precision 1.000000; contour p95 43.829 px.
+  - Rotated: IoU/recall 0.916286; precision 1.000000; contour p95 40.361 px.
+  - Reference coverage was 11,112–11,173 pixels; candidate coverage was 10,223–10,400 pixels.
+  - Maximum alpha/coverage byte error remained 255; maximum shared-pixel shading byte error was 2. Mean byte error was 0.130–0.156.
+- Orbit membership churn remained at 31.31% maximum Jaccard churn; maximum adjacent count delta was 204.
+- Aggregate fixed/adaptive selector query time was 8.243 / 10.425 ms (adaptive about 26.5% slower in this run), excluding the 5.354 ms hierarchy build and rendering.
+
+Interpretation: 24 px is a substantial fidelity improvement over 32/41 px: reference recall rose from roughly 64% to 92–93%, while precision stayed near 100%. However, contour p95 remains 23–44 px in all four views, so localized coverage gaps remain severe. The selector is also slower in this measurement before hierarchy construction. This operating point is not qualified as an optimization and must not be connected to production rendering.
+
+Next isolate a stricter **20 px** projected-diameter threshold with the same depth, normal, and silhouette settings. First run selector-only; compare accepted/collapsed node counts and output counts to 24 px. Only run the eight-image comparison if the selected set changes:
+
+```powershell
+.\scripts\benchmark-phase12-visibility.ps1 -SkipTests -Fixture "Sphere" -TargetPixels 20 -MaximumDepthSpan 301 -MinimumNormalCosine 0.975
+```
+
+The goal is to determine whether fewer leaf collapses materially reduce contour error while preserving useful count reduction. Do not relax the silhouette guard or add temporal hysteresis.
