@@ -31,6 +31,12 @@ struct TransformedSurfel {
     axis_u: vec4<f32>,
     axis_v: vec4<f32>,
     color: vec4<f32>,
+    material_id: vec4<u32>,
+};
+
+struct Material {
+    base_color_opacity: vec4<f32>,
+    surface: vec4<f32>,
 };
 
 struct BatchParams {
@@ -45,6 +51,14 @@ struct BatchParams {
 @group(0) @binding(2) var<storage, read_write> transparency_buffer: array<atomic<u32>>;
 @group(0) @binding(3) var<storage, read_write> output_image: array<u32>;
 @group(0) @binding(4) var<uniform> batch: BatchParams;
+@group(0) @binding(5) var<storage, read> materials: array<Material>;
+
+fn material_color_opacity(surfel: TransformedSurfel) -> vec4<f32> {
+    if (surfel.material_id.x != 0xffffffffu) {
+        return materials[surfel.material_id.x].base_color_opacity;
+    }
+    return surfel.color;
+}
 
 fn shade_rgb(surfel: TransformedSurfel) -> vec3<u32> {
     let position = surfel.world_position_radius.xyz;
@@ -55,7 +69,8 @@ fn shade_rgb(surfel: TransformedSurfel) -> vec3<u32> {
     let diffuse = max(dot(normal, to_light) * inverse_distance, 0.0);
     let attenuation = clamp(max(uniforms.intensity, 0.0) * inverse_distance, 0.0, 1.0);
     let brightness = 0.18 + 0.82 * diffuse * attenuation;
-    let rgb = clamp(surfel.color.rgb * brightness, vec3<f32>(0.0), vec3<f32>(1.0));
+    let base_color_opacity = material_color_opacity(surfel);
+    let rgb = clamp(base_color_opacity.rgb * brightness, vec3<f32>(0.0), vec3<f32>(1.0));
     return vec3<u32>(
         u32(rgb.r * 255.0),
         u32(rgb.g * 255.0),
@@ -77,7 +92,7 @@ fn blend_owned_pixel(x: i32, y: i32, global_index: u32, surfel: TransformedSurfe
     }
 
     let foreground = shade_rgb(surfel);
-    let alpha = clamp(surfel.color.a, 0.0, 1.0);
+    let alpha = clamp(material_color_opacity(surfel).a, 0.0, 1.0);
     let inverse_alpha = 1.0 - alpha;
     let background = output_image[index];
 
@@ -126,7 +141,7 @@ fn resolve_transparent_footprint(surfel: TransformedSurfel, local_index: u32) {
     }
 
     let global_index = batch.base_index + local_index;
-    let alpha = clamp(surfel.color.a, 0.0, 1.0);
+    let alpha = clamp(material_color_opacity(surfel).a, 0.0, 1.0);
     if (alpha <= 0.0 || alpha >= 1.0) {
         return;
     }
