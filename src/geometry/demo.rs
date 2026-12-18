@@ -4,7 +4,8 @@ use super::{
     sampling::{Aabb, AdaptiveSurfelSampler, SamplerConfig, SamplingResult, Surfel},
     scene::{ProceduralScene, SceneNode, SceneTransform},
 };
-use crate::types::pixel::Pixel;
+use crate::types::{material::{Material, MaterialId, MaterialTable}, pixel::Pixel};
+use std::sync::OnceLock;
 
 /// Geometry generated from implicit fields for the interactive application demo.
 pub struct SurfelDemoScene {
@@ -107,15 +108,31 @@ fn build_surfel_demo_scene_with_config(
     })
 }
 
-/// Shared material palette for the oriented-surfel and legacy Pixel paths.
+/// Canonical append-only material table shared by procedural geometry adapters.
+pub fn demo_material_table() -> &'static MaterialTable {
+    static MATERIALS: OnceLock<MaterialTable> = OnceLock::new();
+    MATERIALS.get_or_init(|| {
+        let fallback = Material::from_legacy_rgba([0.88, 0.90, 0.94, 1.0])
+            .expect("the built-in fallback material is valid");
+        let mut table = MaterialTable::with_default(fallback);
+        for rgba in [
+            [0.94, 0.28, 0.18, 1.0],
+            [0.18, 0.64, 0.95, 1.0],
+            [0.98, 0.78, 0.20, 1.0],
+            [0.76, 0.34, 0.88, 1.0],
+        ] {
+            table.insert_legacy_rgba(rgba)
+                .expect("the built-in material palette is valid");
+        }
+        table
+    })
+}
+
+/// Compatibility adapter for legacy Pixel and RenderSurfel color callers.
 pub fn material_color(material_id: u32) -> [f32; 4] {
-    match material_id {
-        1 => [0.94, 0.28, 0.18, 1.0],
-        2 => [0.18, 0.64, 0.95, 1.0],
-        3 => [0.98, 0.78, 0.20, 1.0],
-        4 => [0.76, 0.34, 0.88, 1.0],
-        _ => [0.88, 0.90, 0.94, 1.0],
-    }
+    let material = demo_material_table().resolve(MaterialId(material_id));
+    let [red, green, blue] = material.base_color();
+    [red, green, blue, material.opacity()]
 }
 
 
@@ -621,7 +638,11 @@ fn interactive_bounds(extent: f32) -> Result<Aabb, String> {
 
 #[cfg(test)]
 mod tests {
-    use super::{benchmark_stress_surfels, build_surfel_demo_scene_with_config, material_color};
+    use super::{
+        benchmark_stress_surfels, build_surfel_demo_scene_with_config,
+        demo_material_table, material_color,
+    };
+    use crate::types::material::MaterialId;
 
     #[test]
     fn interactive_scene_catalogue_is_unique_and_includes_phase11_render_fixtures() {
@@ -672,12 +693,18 @@ mod tests {
 
     #[test]
     fn material_palette_is_stable_and_opaque() {
+        let table = demo_material_table();
+        assert_eq!(table.as_slice().len(), 5);
         for material_id in 1..=4 {
+            let id = MaterialId(material_id);
+            let material = table.get(id).expect("palette ID must be stable");
             let color = material_color(material_id);
             assert!(color.iter().all(|channel| channel.is_finite()));
             assert_eq!(color[3], 1.0);
             assert!(color[..3].iter().all(|channel| (0.0..=1.0).contains(channel)));
+            assert_eq!(table.resolve(id).base_color(), [color[0], color[1], color[2]]);
         }
+        assert_eq!(material_color(u32::MAX), [0.88, 0.90, 0.94, 1.0]);
     }
 
     #[test]
