@@ -1,5 +1,10 @@
+// The benchmark shares renderer modules with the application. Those module trees
+// expose application/demo APIs that this focused harness does not call directly.
+#[allow(dead_code)]
 #[path = "../types/mod.rs"] mod types;
+#[allow(dead_code)]
 #[path = "../geometry/mod.rs"] mod geometry;
+#[allow(dead_code)]
 #[path = "../graphics/mod.rs"] mod graphics;
 #[path = "../helpers/mod.rs"] mod helpers;
 use std::{env, fs, path::PathBuf, time::Instant};
