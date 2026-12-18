@@ -1267,6 +1267,37 @@ mod tests {
     }
 
     #[test]
+    fn proxy_limit_rejects_collapse_when_coverage_error_remains() {
+        let source: Vec<Surfel> = (0..8)
+            .flat_map(|y| {
+                (0..10).map(move |x| {
+                    surfel(
+                        Vec3::new(x as f32 * 0.1, -(y as f32) * 0.1, 0.0),
+                        Vec3::new(0.0, 0.0, 1.0),
+                        0.001,
+                        7,
+                    )
+                })
+            })
+            .collect();
+        let tree = SurfelClusterTree::build(&source, build_config(128)).unwrap();
+        let selection = SelectionConfig {
+            maximum_proxy_coverage_error_pixels: 1.0,
+            maximum_depth_span_world_units: 0.5,
+            ..SelectionConfig::default()
+        };
+
+        let result = tree.select_with_diagnostics(view(), selection).unwrap();
+        assert_eq!(result.stats.collapsed_clusters, 0);
+        assert_eq!(result.surfels, source);
+        assert_eq!(result.stats.rejections_by_depth[0].proxy_coverage_error, 1);
+        assert!(
+            result.stats.rejections_by_depth[0].maximum_proxy_coverage_error_pixels
+                > selection.maximum_proxy_coverage_error_pixels
+        );
+    }
+
+    #[test]
     fn clusters_with_fewer_than_thirteen_sources_remain_at_full_density() {
         let source: Vec<Surfel> = (0..12)
             .map(|index| {
