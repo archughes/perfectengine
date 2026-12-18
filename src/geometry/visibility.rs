@@ -300,6 +300,7 @@ pub struct DepthRejectionStats {
     pub material_mismatch: usize,
     pub normal_cone: usize,
     pub proxy_coverage_error: usize,
+    pub partially_offscreen: usize,
     pub silhouette: usize,
     pub invalid_representative_normal: usize,
     /// Maximum measured view-space AABB depth span among visible nodes at this depth.
@@ -319,6 +320,7 @@ enum RejectionReason {
     TooFewSources,
     MaterialMismatch,
     NormalCone,
+    PartiallyOffscreen,
     ProxyCoverageError,
     Silhouette,
     InvalidRepresentativeNormal,
@@ -548,6 +550,22 @@ impl SurfelClusterTree {
         node_index
     }
 
+    /// Returns true when a node contains source surfels that are individually
+    /// outside the viewport. Such a node must subdivide before proxy collapse,
+    /// otherwise off-screen sources can be retained as visible representatives.
+    fn cluster_contains_offscreen_sources(
+        &self,
+        node: ClusterNode,
+        view: VisibilityView,
+    ) -> bool {
+        let start = node.source_start;
+        let end = start + node.source_count;
+        self.ordered_source_indices[start..end].iter().any(|&source_index| {
+            let source = self.source_surfels[source_index];
+            !view.sphere_is_visible(source.position, source.radius)
+        })
+    }
+
     /// Selects a variable number of real source surfels using deterministic
     /// farthest-point coverage. Each iteration adds the source surfel with the
     /// largest remaining footprint gap until the bound is met or the proxy cap
@@ -666,6 +684,9 @@ impl SurfelClusterTree {
         let mut representatives = None;
         let mut proxy_coverage_error_pixels = None;
         let mut rejection = view.cluster_rejection_reason(&node, config);
+        if rejection.is_none() && self.cluster_contains_offscreen_sources(node, view) {
+            rejection = Some(RejectionReason::PartiallyOffscreen);
+        }
         if rejection.is_none() {
             let (candidate_representatives, coverage_error) =
                 self.cluster_representatives_and_error(
@@ -752,6 +773,7 @@ fn record_rejection(stats: &mut DepthRejectionStats, reason: RejectionReason) {
         RejectionReason::TooFewSources => stats.too_few_sources += 1,
         RejectionReason::MaterialMismatch => stats.material_mismatch += 1,
         RejectionReason::NormalCone => stats.normal_cone += 1,
+        RejectionReason::PartiallyOffscreen => stats.partially_offscreen += 1,
         RejectionReason::ProxyCoverageError => stats.proxy_coverage_error += 1,
         RejectionReason::Silhouette => stats.silhouette += 1,
         RejectionReason::InvalidRepresentativeNormal => {
@@ -1385,7 +1407,7 @@ mod tests {
             ));
         }
         let tree = SurfelClusterTree::build(&source, build_config(2)).unwrap();
-        let result = tree.select(
+        let result = tree.select_with_diagnostics(
             view(),
             SelectionConfig {
                 maximum_proxy_coverage_error_pixels: 0.1,
@@ -1395,6 +1417,7 @@ mod tests {
         assert_eq!(result.surfels.len(), 2);
         assert!(result.stats.culled_clusters > 0);
         assert_eq!(result.stats.culled_surfels, 16);
+        assert_eq!(result.stats.rejections_by_depth[0].partially_offscreen, 1);
     }
 
     #[test]
