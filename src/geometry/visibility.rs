@@ -832,6 +832,9 @@ mod tests {
             })
             .collect();
         let tree = SurfelClusterTree::build(&source, build_config(8)).unwrap();
+        let normal = tree.select(view(), SelectionConfig::default()).unwrap();
+        assert!(normal.stats.rejections_by_depth.is_empty());
+
         let result = tree.select_with_diagnostics(view(), SelectionConfig::default()).unwrap();
 
         assert_eq!(result.stats.visited_clusters, 1);
