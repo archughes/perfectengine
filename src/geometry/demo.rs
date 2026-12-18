@@ -713,10 +713,10 @@ mod tests {
             assert!(color.iter().all(|channel| channel.is_finite()));
             assert_eq!(color[3], 1.0);
             assert!(color[..3].iter().all(|channel| (0.0..=1.0).contains(channel)));
-            assert_eq!(table.resolve(id).base_color(), [color[0], color[1], color[2]]);
-            assert!((0.0..=1.0).contains(&table.resolve(id).roughness()));
-            assert!((0.0..=1.0).contains(&table.resolve(id).metallic()));
-            assert!((0.0..=1.0).contains(&table.resolve(id).specular()));
+            assert_eq!(material.base_color(), [color[0], color[1], color[2]]);
+            assert!((0.0..=1.0).contains(&material.roughness()));
+            assert!((0.0..=1.0).contains(&material.metallic()));
+            assert!((0.0..=1.0).contains(&material.specular()));
         }
         assert_eq!(material_color(u32::MAX), [0.88, 0.90, 0.94, 1.0]);
         assert_eq!(table.resolve(MaterialId(2)).metallic(), 0.0);
