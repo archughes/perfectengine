@@ -532,11 +532,22 @@ fn render_prepared_surfel_frame_into(
         let alpha = surfel.color[3].clamp(0.0, 1.0);
         let inverse_alpha = 1.0 - alpha;
         let background = color_buffer[pixel_index];
+        let background_alpha = background[0] as f32 / 255.0;
+        let output_alpha = alpha + background_alpha * inverse_alpha;
+        let blend_channel = |foreground: u8, background: u8| {
+            if output_alpha <= 0.0 {
+                0
+            } else {
+                ((foreground as f32 * alpha
+                    + background as f32 * background_alpha * inverse_alpha)
+                    / output_alpha) as u8
+            }
+        };
         color_buffer[pixel_index] = [
-            ((alpha + (background[0] as f32 / 255.0) * inverse_alpha) * 255.0) as u8,
-            (foreground[1] as f32 * alpha + background[1] as f32 * inverse_alpha) as u8,
-            (foreground[2] as f32 * alpha + background[2] as f32 * inverse_alpha) as u8,
-            (foreground[3] as f32 * alpha + background[3] as f32 * inverse_alpha) as u8,
+            (output_alpha * 255.0) as u8,
+            blend_channel(foreground[1], background[1]),
+            blend_channel(foreground[2], background[2]),
+            blend_channel(foreground[3], background[3]),
         ];
     }
 
@@ -877,6 +888,26 @@ mod tests {
 
         // The nearest red layer is blended at 50% over blue. Byte order is A,B,G,R.
         assert_eq!(&frame[center..center + 4], &[255, 127, 0, 127]);
+    }
+
+    #[test]
+    fn translucent_surfel_over_transparent_background_keeps_straight_rgb() {
+        let half_alpha_red = RenderSurfel {
+            position: SurfelVec3::new(0.0, 0.0, 0.25),
+            normal: SurfelVec3::new(0.0, 0.0, 1.0),
+            radius: 2.0,
+            color: [1.0, 0.0, 0.0, 0.5],
+        };
+        let frame = render_surfel_frame(
+            &[half_alpha_red],
+            &view_state(),
+            &light(),
+            16,
+            16,
+        );
+        let center = (8 * 16 + 8) * 4;
+        // Straight-alpha pixel bytes: A,B,G,R. RGB remains full red at A=50%.
+        assert_eq!(&frame[center..center + 4], &[127, 0, 0, 255]);
     }
 
     #[test]
