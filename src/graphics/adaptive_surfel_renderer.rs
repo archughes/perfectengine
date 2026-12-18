@@ -440,7 +440,11 @@ fn render_surfel_is_valid(surfel: RenderSurfel) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::AdaptiveSurfelSelector;
+    use super::{
+        select_procedural_scene,
+        AdaptiveSurfelSelector,
+        ProceduralSceneRuntime,
+    };
     use crate::{
         graphics::surfel_renderer::{RenderSurfel, SurfelVec3},
         types::view_state::ViewState,
