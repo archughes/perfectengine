@@ -28,7 +28,7 @@ impl Default for ClusterBuildConfig {
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct SelectionConfig {
-    /// A cluster may be represented by one surfel only below this projected diameter.
+    /// A cluster may be represented by a small set of footprint proxies only below this diameter.
     pub target_projected_diameter_pixels: f32,
     /// Reject representatives whose normal cone is wider than this cosine permits.
     pub minimum_normal_cosine: f32,
@@ -113,6 +113,16 @@ impl VisibilityView {
         rotate_euler(
             rotate_euler(local_normal, self.object_rotation_euler),
             self.camera_rotation_euler,
+        )
+    }
+
+    fn screen_point(self, local_position: Vec3) -> (f32, f32) {
+        let camera_position = self.camera_point(local_position);
+        (
+            camera_position.x * self.projection_scale
+                + self.viewport_width as f32 * 0.5,
+            -camera_position.y * self.projection_scale
+                + self.viewport_height as f32 * 0.5,
         )
     }
 
@@ -251,7 +261,7 @@ pub struct VisibilityStats {
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct SelectionResult {
-    /// Selected source surfels and conservative cluster representatives.
+    /// Selected source surfels and spatially distributed cluster representatives.
     pub surfels: Vec<Surfel>,
     pub stats: VisibilityStats,
 }
@@ -407,6 +417,75 @@ impl SurfelClusterTree {
         node_index
     }
 
+    /// Replaces one accepted cluster with up to four smaller, screen-space
+    /// quadrant representatives. The node support radius remains the culling
+    /// envelope only; it is never reused as the radius of one giant render disk.
+    fn append_cluster_representatives(
+        &self,
+        node: ClusterNode,
+        view: VisibilityView,
+        stats: &mut VisibilityStats,
+        selected: &mut Vec<(usize, Surfel)>,
+    ) {
+        let source_range =
+            node.source_start..node.source_start + node.source_count;
+        let mut projected: Vec<(usize, f32, f32)> = source_range
+            .map(|order_index| {
+                let source_index = self.ordered_source_indices[order_index];
+                let position = self.source_surfels[source_index].position;
+                let (screen_x, screen_y) = view.screen_point(position);
+                (source_index, screen_x, screen_y)
+            })
+            .collect();
+
+        // First split left/right in screen space, then split each half top/bottom.
+        // This keeps the proxy disks distributed over the actual projected patch
+        // instead of replacing the complete support envelope with one large disk.
+        projected.sort_by(|left, right| {
+            left.1.total_cmp(&right.1).then_with(|| left.0.cmp(&right.0))
+        });
+        let horizontal_middle = projected.len() / 2;
+        let horizontal_halves = [
+            &projected[..horizontal_middle],
+            &projected[horizontal_middle..],
+        ];
+
+        let mut groups: Vec<Vec<usize>> = Vec::with_capacity(4);
+        for horizontal_half in horizontal_halves {
+            if horizontal_half.is_empty() {
+                continue;
+            }
+            let mut vertical = horizontal_half.to_vec();
+            vertical.sort_by(|left, right| {
+                left.2.total_cmp(&right.2)
+                    .then_with(|| left.1.total_cmp(&right.1))
+                    .then_with(|| left.0.cmp(&right.0))
+            });
+            let vertical_middle = vertical.len() / 2;
+            for vertical_half in [
+                &vertical[..vertical_middle],
+                &vertical[vertical_middle..],
+            ] {
+                if !vertical_half.is_empty() {
+                    groups.push(
+                        vertical_half
+                            .iter()
+                            .map(|(source_index, _, _)| *source_index)
+                            .collect(),
+                    );
+                }
+            }
+        }
+
+        for indices in groups {
+            let metadata = cluster_metadata(&self.source_surfels, &indices);
+            selected.push((
+                metadata.first_source_index,
+                metadata.representative,
+            ));
+        }
+    }
+
     fn select_node(
         &self,
         node_index: usize,
@@ -425,7 +504,7 @@ impl SurfelClusterTree {
         }
 
         if view.cluster_is_safely_coherent(&node, config) {
-            selected.push((node.first_source_index, node.representative));
+            self.append_cluster_representatives(node, view, stats, selected);
             stats.collapsed_clusters += 1;
             stats.represented_surfels += node.source_count;
             return;
@@ -668,12 +747,22 @@ mod tests {
             .collect();
         let tree = SurfelClusterTree::build(&source, build_config(4)).unwrap();
         let result = tree.select(view(), SelectionConfig::default()).unwrap();
-        assert_eq!(result.surfels.len(), 1);
+        assert_eq!(result.surfels.len(), 4);
         assert_eq!(result.stats.collapsed_clusters, 1);
         assert_eq!(result.stats.represented_surfels, source.len());
-        let representative = result.surfels[0];
-        assert_eq!(representative.material_id, 7);
-        assert!(representative.radius >= 0.0);
+        assert!(result.surfels.iter().all(|item| item.material_id == 7));
+        assert!(result.surfels.iter().all(|item| item.radius < 0.01));
+
+        let min_x = result.surfels.iter().map(|item| item.position.x)
+            .fold(f32::INFINITY, f32::min);
+        let max_x = result.surfels.iter().map(|item| item.position.x)
+            .fold(f32::NEG_INFINITY, f32::max);
+        let min_y = result.surfels.iter().map(|item| item.position.y)
+            .fold(f32::INFINITY, f32::min);
+        let max_y = result.surfels.iter().map(|item| item.position.y)
+            .fold(f32::NEG_INFINITY, f32::max);
+        assert!(max_x > min_x);
+        assert!(max_y > min_y);
     }
 
     #[test]
