@@ -119,3 +119,10 @@ The selector now constructs its actual 4-by-3 quantile representatives before ac
 `SelectionConfig::maximum_proxy_coverage_error_pixels` is the error budget. The runtime currently uses 4 px; that is a provisional threshold, not a quality approval. The legacy `-TargetPixels` / `--target-pixels` spelling is still accepted, but its value now means proxy coverage error rather than whole-cluster diameter. Material, normal-cone, depth-span, silhouette, and minimum-source gates remain in force. Fixed-density benchmark selection now disables collapsing explicitly.
 
 The new dense-patch and isolated-gap tests, explicit fixed-density control, and revised benchmark diagnostics are committed. **Windows tests and visual qualification are pending.** The old projected-diameter benchmark results remain historical evidence for the previous gate and must not be presented as results for this new acceptance method.
+
+
+## Field Demo quality feedback — proxy coverage gate
+
+The first runtime test using the new proxy-coverage metric reduced Field Demo output from 163,988 to 103,533 surfels (36.87%) with 2,596 collapsed clusters and no culling. The user reported the image was splotchy. Treat this as a failed image-quality result, not an optimization pass.
+
+The live runtime's maximum proxy-coverage error was reduced from 4 px to 1 px for the next validation. The two stale scene-cache fixed-density test configurations were also changed to set `enable_cluster_collapse: false` explicitly. Both changes await Windows validation. Do not increase the error allowance merely to improve the reduction percentage. The representative selection strategy needs to preserve image continuity, not only bound center displacement.
