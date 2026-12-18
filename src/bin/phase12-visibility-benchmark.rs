@@ -339,12 +339,12 @@ fn render_surfels(surfels: &[Surfel]) -> Vec<RenderSurfel> {
         .collect()
 }
 
-fn render_view_state(angle: f32, projection_scale: f32) -> ViewState {
+fn render_view_state(angles: (f32, f32, f32), projection_scale: f32) -> ViewState {
     const CAMERA_Z: f32 = 700.0;
     ViewState {
-        angle_x: 0.0,
-        angle_y: angle,
-        angle_z: 0.0,
+        angle_x: angles.0,
+        angle_y: angles.1,
+        angle_z: angles.2,
         c_angle_x: 0.0,
         c_angle_y: 0.0,
         c_angle_z: 0.0,
@@ -365,16 +365,17 @@ fn render_view_state(angle: f32, projection_scale: f32) -> ViewState {
 fn compare_cpu_renderings(
     fixed: &[Surfel],
     adaptive: &[Surfel],
-    angle: f32,
+    angles: (f32, f32, f32),
+    light_position: (f32, f32, f32),
     projection_scale: f32,
 ) -> Option<(ImageDifference, Option<ContourDifference>)> {
     const WIDTH: u32 = 800;
     const HEIGHT: u32 = 600;
-    let view = render_view_state(angle, projection_scale);
+    let view = render_view_state(angles, projection_scale);
     let light = Light {
-        x: 250.0,
-        y: 180.0,
-        z: 320.0,
+        x: light_position.0,
+        y: light_position.1,
+        z: light_position.2,
         intensity: 3.5,
     };
 
@@ -437,7 +438,7 @@ fn benchmark_fixture(
     );
     println!("view,visible_fixed,adaptive_output,reduction_pct,culled_clusters,collapsed_clusters,represented_surfels,fixed_query_ms,adaptive_query_ms");
     if render_comparison {
-        println!("image_view,mask_iou,reference_recall,candidate_precision,contour_p95_px,max_byte_error,mean_byte_error,mean_shading_byte_error,different_bytes,comparison_ms,reference_pixels,candidate_pixels");
+        println!("image_view,view_name,mask_iou,reference_recall,candidate_precision,contour_p95_px,max_byte_error,mean_byte_error,mean_shading_byte_error,different_bytes,comparison_ms,reference_pixels,candidate_pixels");
     }
 
     let mut total_fixed = 0usize;
@@ -445,10 +446,21 @@ fn benchmark_fixture(
     let mut total_fixed_ms = 0.0;
     let mut total_adaptive_ms = 0.0;
 
-    for view_index in 0..8 {
-        let angle = view_index as f32 * (std::f32::consts::TAU / 8.0);
+    let camera_views = [
+        ("front", (0.0, 0.0, 0.0)),
+        ("three-quarter", (0.35, 0.62, 0.12)),
+        ("grazing", (1.28, 0.18, 0.0)),
+        ("rotated", (-0.58, 0.92, 0.24)),
+    ];
+    let light_positions = [
+        ("key", (250.0, 180.0, 320.0)),
+        ("side", (-250.0, 100.0, 200.0)),
+    ];
+    let mut view_index = 0usize;
+
+    for (view_name, angles) in camera_views {
         let view = VisibilityView::new(
-            Vec3::new(0.0, angle, 0.0),
+            Vec3::new(angles.0, angles.1, angles.2),
             Vec3::ZERO,
             Vec3::ZERO,
             Vec3::new(0.0, 0.0, 700.0),
@@ -484,33 +496,38 @@ fn benchmark_fixture(
         );
 
         if render_comparison {
-            let quality_started = Instant::now();
-            let quality = compare_cpu_renderings(
-                &fixed.surfels,
-                &adaptive.surfels,
-                angle,
-                projection_scale,
-            );
-            let quality_ms = quality_started.elapsed().as_secs_f64() * 1000.0;
-            if let Some((image, contour)) = quality {
-                let contour_p95 = contour
-                    .map(|value| format!("{:.3}", value.p95_pixels))
-                    .unwrap_or_else(|| "n/a".to_string());
-                println!(
-                    "image,{view_index},{:.6},{:.6},{:.6},{contour_p95},{},{:.6},{:.6},{},{:.3},{:.0},{:.0}",
-                    image.mask_iou,
-                    image.reference_recall,
-                    image.candidate_precision,
-                    image.max_byte_error,
-                    image.mean_absolute_byte_error,
-                    image.mean_shading_byte_error,
-                    image.different_bytes,
-                    quality_ms,
-                    image.reference_pixels,
-                    image.candidate_pixels,
-                );
-            } else {
-                println!("image,{view_index},unavailable");
+            if render_comparison {
+                for (light_name, light_position) in light_positions {
+                    let quality_started = Instant::now();
+                    let quality = compare_cpu_renderings(
+                        &fixed.surfels,
+                        &adaptive.surfels,
+                        angles,
+                        light_position,
+                        projection_scale,
+                    );
+                    let quality_ms = quality_started.elapsed().as_secs_f64() * 1000.0;
+                    if let Some((image, contour)) = quality {
+                        let contour_p95 = contour
+                            .map(|value| format!("{:.3}", value.p95_pixels))
+                            .unwrap_or_else(|| "n/a".to_string());
+                        println!(
+                            "image,{view_index},{view_name}-{light_name},{:.6},{:.6},{:.6},{contour_p95},{},{:.6},{:.6},{},{:.3},{:.0},{:.0}",
+                            image.mask_iou,
+                            image.reference_recall,
+                            image.candidate_precision,
+                            image.max_byte_error,
+                            image.mean_absolute_byte_error,
+                            image.mean_shading_byte_error,
+                            image.different_bytes,
+                            quality_ms,
+                            image.reference_pixels,
+                            image.candidate_pixels,
+                        );
+                    } else {
+                        println!("image,{view_index},{view_name}-{light_name},unavailable");
+                    }
+                }
             }
         }
 
@@ -518,6 +535,7 @@ fn benchmark_fixture(
         total_adaptive += adaptive.surfels.len();
         total_fixed_ms += fixed_ms;
         total_adaptive_ms += adaptive_ms;
+        view_index += 1;
     }
 
     let total_reduction = if total_fixed == 0 {
