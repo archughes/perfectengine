@@ -175,6 +175,20 @@ impl PreparedSurfel {
     }
 
     fn from_resolved_material_surfel(surfel: ResolvedMaterialSurfel) -> Option<Self> {
+        let parameters = [
+            surfel.base_color[0],
+            surfel.base_color[1],
+            surfel.base_color[2],
+            surfel.opacity,
+            surfel.roughness,
+            surfel.metallic,
+            surfel.specular,
+        ];
+        if !parameters.iter().all(|value| {
+            value.is_finite() && (0.0..=1.0).contains(value)
+        }) {
+            return None;
+        }
         Self::from_material_values(
             surfel.material_id,
             surfel.position,
