@@ -260,6 +260,8 @@ impl Renderer<'_> for SurfelRenderer<'_> {
             self.canvas_height,
             &mut self.depth_buffer,
             &mut self.color_buffer,
+            &mut self.transparent_depth_buffer,
+            &mut self.transparent_owner_buffer,
             &mut self.frame_rgba,
         );
 
