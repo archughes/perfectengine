@@ -441,6 +441,7 @@ fn render_surfel_is_valid(surfel: RenderSurfel) -> bool {
 #[cfg(test)]
 mod tests {
     use super::{
+        material_color,
         select_procedural_scene,
         AdaptiveSurfelSelector,
         ProceduralSceneRuntime,
