@@ -371,7 +371,13 @@ fn render_prepared_surfel_frame_into(
     // Opaque surfaces establish the depth buffer first. Fractional-alpha
     // surfaces are evaluated in a second pass so input order cannot let a
     // transparent sample bypass an opaque surface that appears later.
-    for transparent_pass in [false, true] {
+    let has_translucent_surfels = surfels.iter().any(|surfel| {
+        let alpha = surfel.color[3].clamp(0.0, 1.0);
+        alpha > 0.0 && alpha < 1.0
+    });
+    let pass_count = if has_translucent_surfels { 2 } else { 1 };
+    for pass_index in 0..pass_count {
+        let transparent_pass = pass_index == 1;
         for (surfel_index, surfel) in surfels.iter().enumerate() {
             let alpha = surfel.color[3].clamp(0.0, 1.0);
             if alpha <= 0.0 || (alpha < 1.0) != transparent_pass {
