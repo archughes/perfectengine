@@ -1678,12 +1678,15 @@ async fn request_device(
 mod tests {
     use super::{
         clear_dispatch_fits_limits, framebuffer_fits_limits, max_surfel_batch_size,
-        ordered_depth_key, workgroups_for, GpuSurfel,
+        ordered_depth_key, workgroups_for, GpuSurfel, SurfelUniforms,
         BatchParams, ClearParams, GPU_SURFEL_STRIDE, MAX_BATCH_WORKGROUPS,
         TRANSFORMED_SURFEL_STRIDE, WORKGROUP_SIZE,
     };
     use crate::graphics::surfel_renderer::{RenderSurfel, ResolvedMaterialSurfel, SurfelVec3};
-    use crate::types::material::{Material, MaterialId, MaterialTable};
+    use crate::types::{
+        light::LightingModel,
+        material::{Material, MaterialId, MaterialTable},
+    };
     use std::mem::{align_of, offset_of, size_of};
 
     #[test]
