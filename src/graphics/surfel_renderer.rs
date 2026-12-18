@@ -321,6 +321,14 @@ impl Renderer<'_> for SurfelRenderer<'_> {
         self.surfels.extend(prepared);
     }
 
+    fn replace_surfels(&mut self, new_surfels: Vec<RenderSurfel>) {
+        self.surfels = new_surfels
+            .into_iter()
+            .filter_map(PreparedSurfel::from_render_surfel)
+            .collect();
+        self.has_translucent_surfels = self.surfels.iter().any(prepared_surfel_is_translucent);
+    }
+
     fn set_hud(&mut self, hud: HudState) {
         self.hud = hud;
     }
