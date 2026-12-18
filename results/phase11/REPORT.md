@@ -21,7 +21,7 @@ The existing `geometry-benchmark` fixture selector now includes:
 | Hard edges | `hard-edge-box`, `narrow-bevel-box` |
 | Thin geometry | `thin-cross`, `thin-strip`, `thin-rod` |
 | Concavity | `concave-notch` (sphere with a capsule-cut notch) |
-| Overlapping solids | `overlap-lobes` (intersecting spheres with distinct material IDs) |
+| Overlapping solids | `overlap-lobes`, `independent-overlap-layers` (separately sampled, offset spheres) |
 | Depth and scale | `depth-scale`, `small-detail` |
 | Lighting/material | `lighting-material` (three material IDs) |
 
@@ -29,7 +29,7 @@ Regression tests verify that each fixture contains the origin, produces 256 dete
 
 `scripts/qualify-phase11.ps1` now:
 - repeats the Phase 8 comparison pipeline twice by default;
-- repeats all nine new fixtures through the same native GPU/CPU renderer comparison;
+- repeats all eleven new fixtures through the same native GPU/CPU renderer comparison;
 - organizes fixture outputs by category and pass under `results/phase11/quality`;
 - SHA-256 compares PNGs across both passes;
 - runs all-target Rust tests, the release build, all four renderer smoke modes, and both forced fallback mappings;
@@ -39,7 +39,7 @@ Existing Phase 7/8 metrics and thresholds are not relaxed. Phase 9's benchmark m
 
 ## Important coverage boundary
 
-The geometry benchmark samples a single implicit field and its exposed zero set. `overlap-lobes` tests intersecting SDF solids, not arbitrary independent/coplanar surfel layers or general multi-object depth-buffer occlusion. That remains an explicit coverage gap pending a fixture through the production multi-object scene path. The current concavity fixture tests an open notch; a closed cavity and narrow interior region remain future fixture variants.
+Most fixtures sample one implicit field and its exposed zero set. `independent-overlap-layers` is the exception: it separately samples three offset spheres, combines their surfel sets, and compares the resulting overlapping depth layers through the existing CPU/GPU frame renderers. It does not yet cover arbitrary production scene graph objects or translucent/coplanar material rules. The current concavity fixture tests an open notch; a closed cavity and narrow interior region remain future fixture variants.
 
 ## Validation performed here
 
