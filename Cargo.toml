@@ -2,6 +2,7 @@
 name = "perfectengine"
 version = "0.0.1"
 edition = "2024"
+default-run = "perfectengine"
 
 [dependencies]
 async-std = { version = "1.13.1", features = ["attributes", "unstable"] }

@@ -1,3 +1,4 @@
+use std::time::Instant;
 use sdl2::{pixels::PixelFormatEnum, render::TextureCreator, video::WindowContext};
 use crate::types::{
     light::Light,
@@ -16,6 +17,7 @@ pub struct CpuRenderer<'a> {
     pixels: Vec<Pixel>,
     canvas_width: u32,
     canvas_height: u32,
+    last_presentation_ms: f64,
 }
 
 impl CpuRenderer<'_> {
@@ -35,6 +37,7 @@ impl CpuRenderer<'_> {
             pixels: Vec::new(),
             canvas_width,
             canvas_height,
+            last_presentation_ms: 0.0,
         }
     }
 }
@@ -49,25 +52,42 @@ impl Renderer<'_> for CpuRenderer<'_> {
             self.canvas_height,
         );
 
+        let presentation_started = Instant::now();
         self.texture
             .update(None, &pixel_data, self.canvas_width as usize * 4)
             .unwrap();
         self.canvas.clear();
         self.canvas.copy(&self.texture, None, None).unwrap();
         self.canvas.present();
+        self.last_presentation_ms = presentation_started.elapsed().as_secs_f64() * 1000.0;
     }
 
     fn load_pixels(&mut self, new_pixels: Vec<Pixel>) {
         self.pixels.extend(new_pixels);
     }
 
+    fn last_presentation_time_ms(&self) -> Option<f64> {
+        Some(self.last_presentation_ms)
+    }
+
     fn resize(&mut self, width: u32, height: u32) {
+        if width == 0 || height == 0 {
+            return;
+        }
+        let texture = match self.texture_creator.create_texture_streaming(
+            PixelFormatEnum::RGBA8888,
+            width,
+            height,
+        ) {
+            Ok(texture) => texture,
+            Err(error) => {
+                eprintln!("Ignoring CPU Pixel resize to {}x{}: {error}", width, height);
+                return;
+            }
+        };
+        self.texture = texture;
         self.canvas_width = width;
         self.canvas_height = height;
-        self.texture = self
-            .texture_creator
-            .create_texture_streaming(PixelFormatEnum::RGBA8888, width, height)
-            .unwrap();
     }
 }
 

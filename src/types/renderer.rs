@@ -35,4 +35,11 @@ pub trait Renderer<'a> {
     fn diagnostics(&self) -> Option<RendererDiagnostics> {
         None
     }
+
+    // Time spent uploading the output texture and presenting the SDL canvas
+    // during the most recent render call. Compute/raster work is excluded.
+    #[allow(dead_code)]
+    fn last_presentation_time_ms(&self) -> Option<f64> {
+        None
+    }
 }

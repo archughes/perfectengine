@@ -427,8 +427,23 @@ impl SamplingState<'_> {
                 }
             }
         } else {
-            for position in intersections {
+            for position in intersections.iter().copied() {
                 self.emit_surfel(position, 0.5 * diagonal)?;
+            }
+
+            // Edge crossings alone leave broad parts of each leaf supported only
+            // by disks centered on its boundary. Project the leaf center as an
+            // additional coverage sample only when the nearest edge sample's
+            // support disk does not already cover the projected center.
+            if let Some(center_sample) = self.project_to_surface(cell.center(), cell)? {
+                let nearest_edge_sample = intersections
+                    .iter()
+                    .map(|point| (*point - center_sample).length())
+                    .fold(f32::INFINITY, f32::min);
+
+                if nearest_edge_sample > 0.5 * diagonal {
+                    self.emit_surfel(center_sample, 0.5 * diagonal)?;
+                }
             }
         }
         Ok(())
@@ -742,6 +757,42 @@ mod tests {
         assert_surface_samples(&rounded_box, &result.surfels, 2.0e-5);
         assert!(result.surfels.iter().any(|s| s.normal.x.abs() > 0.95));
         assert!(result.surfels.iter().any(|s| s.normal.y.abs() > 0.95));
+    }
+
+    #[test]
+    fn rounded_box_face_has_interior_surfel_coverage() {
+        let target_error = 0.25;
+        let field = FieldProgram::rounded_box(
+            Vec3::ZERO,
+            Vec3::new(1.0, 1.0, 1.0),
+            0.0,
+            3,
+        )
+        .unwrap();
+        let result = sampler(target_error)
+            .sample(
+                &field,
+                Aabb::new(
+                    Vec3::new(-1.5, -1.5, -1.5),
+                    Vec3::new(1.5, 1.5, 1.5),
+                )
+                .unwrap(),
+            )
+            .unwrap();
+
+        let mut references = Vec::new();
+        for y in -8..=8 {
+            for z in -8..=8 {
+                references.push(Vec3::new(1.0, y as f32 * 0.1, z as f32 * 0.1));
+            }
+        }
+
+        assert_reference_coverage(
+            "rounded-box flat face",
+            &references,
+            &result.surfels,
+            target_error * 1.5,
+        );
     }
 
     #[test]
