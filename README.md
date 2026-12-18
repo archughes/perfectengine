@@ -139,19 +139,18 @@ The script reports the size of `target/` and asks before deleting it. Use `.\scr
 
 
 
-## Renderer roadmap
+## Development roadmap
 
-Phases 4 (Rapier/colliders) and 5 (procedural systems) are intentionally skipped. Phase 6 provides the opt-in CPU oriented-surfel reference path and teapot parity comparison; matching the teapot is a compatibility check, not proof that the new renderer is generally better.
+Phases 0–3 established the engine and legacy renderer foundations. The original Phase 4 (Rapier/collider integration) and Phase 5 (procedural systems) were intentionally skipped; neither is a prerequisite for the current roadmap. Phases 6–10 are complete and merged to `main`, with native WGPU oriented surfels now the default renderer.
 
-The follow-on work is divided into evidence-gated phases:
+The forward plan is maintained in **[ROADMAP.md](ROADMAP.md)**. It covers:
 
-- **Phase 7 — Renderer Qualification and Evidence:** deterministic image-quality tests, analytic references, and fair CPU/GPU baselines.
-- **Phase 8 — Native WGPU Oriented-Surfel Renderer:** a real GPU surfel pipeline using oriented surfel data directly, not the legacy Pixel adapter.
-- **Phase 9 — Quality and Performance Optimization:** profile-backed optimization with frozen Phase 7 quality thresholds and explicit p95 performance gates.
-- **Phase 10 — Application Adoption and Renderer Decision:** selectable application integration and a documented go/no-go decision on changing the default.
+- **Phases 11–13:** renderer stabilization and visual coverage, adaptive surfel density/visibility, and materials/advanced lighting.
+- **Phases 14–18:** a separately gated custom surfel-collider research and implementation program, benchmarked against a current Rapier baseline. The decision may be custom, hybrid, or NO-GO; replacing Rapier is not assumed.
+- **Phase 19:** full scene and asset pipeline.
+- **Phase 20:** large-scene scalability, streaming, spatial partitioning, and coordinated render/collision LOD.
 
-See `PHASE_7_PLAN.md`, `PHASE_8_PLAN.md`, `PHASE_9_PLAN.md`, and `PHASE_10_PLAN.md`. The native WGPU oriented-surfel renderer has been promoted to the application default. The legacy renderer remains available as an explicit alternative and fallback.
-
+The Phase 6–10 documents below remain the historical implementation and qualification records. The next planned work is Phase 11.
 
 ## Phase 7 renderer qualification
 
