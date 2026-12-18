@@ -229,7 +229,7 @@ The script checks the WGPU paths on the current target by default, then delibera
 
 The Phase 11 branch adds deterministic fixtures for hard edges, thin geometry, concavity, intersecting and independently sampled depth layers, scale/detail, multi-material lighting, production-style independently cached objects, coplanar depth ties, and single-layer transparency.
 
-The new `geometry::scene::ProceduralScene` collection rebuilds each `ProceduralGeometry` cache independently and flattens objects in stable insertion order for rendering. The depth rule is deterministic: the first input surfel wins exact opaque-depth ties. Transparency is intentionally limited: alpha 0 is invisible, alpha 1 is opaque, and the nearest fractional-alpha surfel blends over the nearest opaque surface. Multiple transparent layers are not composited.
+The new `geometry::scene::ProceduralScene` supports parent/child transform nodes and independent per-object `ProceduralGeometry` caches. World caches are keyed by each object's field revision and full ancestor transform path, then flattened in stable depth-first insertion order. The depth rule is deterministic: the first input surfel wins exact opaque-depth ties. Transparency is intentionally limited: alpha 0 is invisible, alpha 1 is opaque, and the nearest fractional-alpha surfel blends over the nearest opaque surface using straight-alpha output. Multiple transparent layers are not composited. Opaque-only GPU scenes skip the added transparency dispatches.
 
 Run the expanded qualification:
 
