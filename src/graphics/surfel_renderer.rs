@@ -685,7 +685,10 @@ fn shade_surfel(
 
 #[cfg(test)]
 mod tests {
-    use super::{RenderSurfel, Rotation3, SurfelVec3, render_surfel_frame, shade_surfel};
+    use super::{
+        PreparedSurfel, RenderSurfel, Rotation3, SurfelVec3,
+        render_prepared_surfel_frame_into, render_surfel_frame, shade_surfel,
+    };
     use crate::graphics::operations::Operations;
     use crate::types::{light::Light, view_state::ViewState};
 
@@ -869,6 +872,71 @@ mod tests {
         let front_red = front.chunks_exact(4).map(|pixel| pixel[3]).max().unwrap();
         let back_red = back.chunks_exact(4).map(|pixel| pixel[3]).max().unwrap();
         assert!(front_red > back_red);
+    }
+
+    #[test]
+    fn opaque_frame_after_translucent_frame_ignores_stale_transparency_owners() {
+        let translucent = [RenderSurfel {
+            position: SurfelVec3::new(0.0, 0.0, 0.25),
+            normal: SurfelVec3::new(0.0, 0.0, 1.0),
+            radius: 2.0,
+            color: [1.0, 0.0, 0.0, 0.5],
+        }];
+        let opaque = [RenderSurfel {
+            position: SurfelVec3::new(0.35, 0.0, 0.25),
+            normal: SurfelVec3::new(0.0, 0.0, 1.0),
+            radius: 0.35,
+            color: [0.0, 0.0, 1.0, 1.0],
+        }];
+
+        let pixel_count = 16 * 16;
+        let mut depth = vec![f32::NEG_INFINITY; pixel_count];
+        let mut color = vec![[0; 4]; pixel_count];
+        let mut transparent_depth = vec![f32::NEG_INFINITY; pixel_count];
+        let mut transparent_owner = vec![u32::MAX; pixel_count];
+        let mut reused_frame = Vec::new();
+        let light = Light { x: 0.0, y: 0.0, z: 10.0, intensity: 100.0 };
+
+        let prepared_translucent: Vec<PreparedSurfel> = translucent
+            .iter()
+            .copied()
+            .filter_map(PreparedSurfel::from_render_surfel)
+            .collect();
+        render_prepared_surfel_frame_into(
+            &prepared_translucent,
+            &view_state(),
+            &light,
+            true,
+            16,
+            16,
+            &mut depth,
+            &mut color,
+            &mut transparent_depth,
+            &mut transparent_owner,
+            &mut reused_frame,
+        );
+
+        let prepared_opaque: Vec<PreparedSurfel> = opaque
+            .iter()
+            .copied()
+            .filter_map(PreparedSurfel::from_render_surfel)
+            .collect();
+        render_prepared_surfel_frame_into(
+            &prepared_opaque,
+            &view_state(),
+            &light,
+            true,
+            16,
+            16,
+            &mut depth,
+            &mut color,
+            &mut transparent_depth,
+            &mut transparent_owner,
+            &mut reused_frame,
+        );
+
+        let fresh_opaque_frame = render_surfel_frame(&opaque, &view_state(), &light, 16, 16);
+        assert_eq!(reused_frame, fresh_opaque_frame);
     }
 
     #[test]
