@@ -18,6 +18,11 @@ def number(values):
     return max(values) if values else None
 
 
+def minimum(values):
+    values = [value for value in values if isinstance(value, (int, float))]
+    return min(values) if values else None
+
+
 def fmt(value, digits=4):
     return "n/a" if value is None else f"{value:.{digits}f}"
 
@@ -49,7 +54,7 @@ def main():
             "views": views,
             "min_iou": min((v.get("mask_iou", 0.0) for v in views), default=None),
             "min_recall": min((v.get("cpu_reference_recall", 0.0) for v in views), default=None),
-            "max_precision": number(v.get("gpu_precision") for v in views),
+            "min_precision": minimum(v.get("gpu_precision") for v in views),
             "max_byte_error": number(v.get("max_byte_error") for v in views),
             "max_contour_p95": number(contours),
             "max_shading_error": number(v.get("mean_shading_byte_error_on_overlap") for v in views),
@@ -62,6 +67,13 @@ def main():
         for r in records
     }
     total_views = sum(len(r["views"]) for r in records)
+    missing_images = []
+    for item in records:
+        for view in item["views"]:
+            for key in ("cpu_png", "gpu_png", "difference_png"):
+                image_path = view.get(key)
+                if not image_path or not Path(image_path).is_file():
+                    missing_images.append(f"{item['record'].get('shape', 'unknown')} / {view.get('view', 'unknown')}: {key} ({image_path})")
 
     lines = [
         "# Phase 11 — Renderer Stabilization and Visual Coverage",
@@ -73,7 +85,7 @@ def main():
         "",
         "## Automated fixture results",
         "",
-        "| Fixture | Surfels | Views | Min IoU | Min CPU recall | Max GPU precision | Max byte error | Max contour p95 (px) | Max shading error |",
+        "| Fixture | Surfels | Views | Min IoU | Min CPU recall | Min GPU precision | Max byte error | Max contour p95 (px) | Max shading error |",
         "|---|---:|---:|---:|---:|---:|---:|---:|---:|",
     ]
     for item in records:
@@ -81,7 +93,7 @@ def main():
         lines.append(
             f"| {r.get('shape', item['path'].stem)} | {r.get('surfel_count', 'n/a')} | "
             f"{len(item['views'])} | {fmt(item['min_iou'])} | {fmt(item['min_recall'])} | "
-            f"{fmt(item['max_precision'])} | {item['max_byte_error'] if item['max_byte_error'] is not None else 'n/a'} | "
+            f"{fmt(item['min_precision'])} | {item['max_byte_error'] if item['max_byte_error'] is not None else 'n/a'} | "
             f"{fmt(item['max_contour_p95'], 2)} | {fmt(item['max_shading_error'])} |"
         )
 
@@ -121,10 +133,14 @@ def main():
         lines += [f"**Incomplete fixture set:** found {len(records)} of 11 expected GPU fixture reports.", ""]
     if any(len(item["views"]) != 8 for item in records):
         lines += ["**Incomplete view set:** one or more fixtures did not produce all eight camera/light comparisons.", ""]
+    if missing_images:
+        lines += ["## Missing PNG artifacts", ""] + [f"- {path}" for path in missing_images] + [""]
 
     output.parent.mkdir(parents=True, exist_ok=True)
     output.write_text("\n".join(lines), encoding="utf-8")
     print(f"Wrote {output}")
+    if len(records) != 11 or any(len(item["views"]) != 8 for item in records) or missing_images or errors:
+        raise SystemExit(1)
 
 
 if __name__ == "__main__":
