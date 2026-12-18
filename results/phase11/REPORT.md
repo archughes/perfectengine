@@ -42,7 +42,7 @@ Existing Phase 7/8 metrics and thresholds are not relaxed. Phase 9's benchmark m
 
 ## Important coverage boundary
 
-Most analytic fixtures sample one implicit field and its exposed zero set. `independent-overlap-layers` separately samples three offset spheres. `procedural-object-scene` uses the new flat `ProceduralScene` collection to cache three independently transformed objects, then renders their flattened surfel set.
+Most analytic fixtures sample one implicit field and its exposed zero set. `independent-overlap-layers` separately samples three offset spheres. `procedural-object-scene` uses the `ProceduralScene` hierarchy: a transformed parent owns two independently cached child objects and a separate root object provides a third. Each world cache is keyed by field revision and the complete ancestor-transform path, then rendered in stable depth-first order.
 
 Opaque coplanar ownership is deterministic: the earliest input surfel wins. Fractional alpha blends only the nearest transparent surface over the nearest opaque surface; alpha 0 is invisible and alpha 1 is opaque. Multiple transparent layers are not composited. The new fixtures test these rules, but they do not establish a complete hierarchical scene graph or general glass/material system. The concavity fixture remains an open notch rather than a closed cavity.
 
