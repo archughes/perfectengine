@@ -94,6 +94,7 @@ $fixtures = @(
     [pscustomobject]@{ Name = "narrow-bevel-box"; Category = "hard_edges" },
     [pscustomobject]@{ Name = "thin-cross"; Category = "thin_geometry" },
     [pscustomobject]@{ Name = "thin-strip"; Category = "thin_geometry" },
+    [pscustomobject]@{ Name = "thin-limit-slab"; Category = "thin_geometry" },
     [pscustomobject]@{ Name = "thin-rod"; Category = "thin_geometry" },
     [pscustomobject]@{ Name = "concave-notch"; Category = "concave_geometry" },
     [pscustomobject]@{ Name = "overlap-lobes"; Category = "overlapping_surfaces" },
