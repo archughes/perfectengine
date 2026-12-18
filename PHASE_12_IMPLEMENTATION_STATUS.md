@@ -1,6 +1,6 @@
 # Phase 12 — Adaptive Surfel Density and Visibility
 
-**Status:** 12A/12B CPU selector prototype and Phase 12C comparison tooling are implemented. The latest user-reported Windows run passed 79 tests and qualified maximum-source-radius quadrant proxies on Synthetic Cube at 8 px. Front-view agreement improved to 0.964 IoU with 0.966 recall and 0.998 precision, but reduction remains limited to one orientation and aggregate query-time improvement is only about 1.2%. The newest unverified benchmark-tool update separates alpha/coverage maxima from shared-pixel RGB maxima and adds batched fixture selection. Native WGPU and end-to-end costs remain unqualified.
+**Status:** The focused Synthetic Cube radius-cap experiment passed 80 Windows tests and showed good front-view CPU image agreement. A subsequent eight-fixture representative batch also passed all 80 tests and all 64 image comparisons were exact, but adaptive selection collapsed or culled no clusters in any of those fixtures. This confirms conservative retention but exposes that useful reduction is currently restricted to the synthetic planar Cube. A new benchmark-only maximum-depth-span override has been added for controlled diagnosis; that code update has not yet been Windows-compiled. Native WGPU and end-to-end costs remain unqualified.
 **Branch:** phase/12-adaptive-surfel-density-visibility  
 **Parent commit:** fc9ea6b9c92cb28cd178ce64bab7f5257b15a266  
 **Latest code revision tested:** 4204064320a97991191df719b65dd6846dd4e612  \
@@ -129,10 +129,57 @@ Interpretation: maximum-source-radius proxies reverse most of the area-sum regre
 
 The selector still reduces count only in the front view. Aggregate query time improves by only about 1.2%, while per-view timing is mixed and hierarchy construction adds 182.866 ms. This is not a demonstrated performance win. The orbit's 28.14% membership churn remains a camera-threshold diagnostic, not proof of perceptual popping; do not add hysteresis solely from it.
 
+## Representative Phase 11 fixture batch — default 8 px / 0.005 depth span
+
+The latest user-reported Windows run after adding separated alpha/RGB metrics:
+
+- `cargo test --all-targets`: **80 passed, 0 failed**.
+- The release benchmark compiled and ran.
+- All eight selected fixtures completed the four-view × two-light CPU comparison (64 image comparisons).
+- **Every fixture retained its full visible surfel count in every view.** No clusters collapsed or were culled. All 64 CPU comparisons were exact: IoU/recall/precision 1.0, contour p95 0 px, and zero aggregate, alpha, and shared-pixel shading error.
+- Per-fixture outcomes:
+
+| Fixture | Source surfels | Aggregate query fixed/adaptive (ms) | Hierarchy build (ms) | Reduction |
+|---|---:|---:|---:|---:|
+| Sphere | 5,067 | 10.359 / 10.572 | 6.114 | 0% |
+| Hard Edge Box | 4,078 | 18.743 / 7.782 | 4.854 | 0% |
+| Thin Cross | 2,806 | 4.223 / 4.447 | 3.081 | 0% |
+| Overlap Lobes | 4,972 | 16.261 / 10.926 | 6.324 | 0% |
+| Depth Scale | 3,406 | 6.281 / 4.604 | 3.661 | 0% |
+| Closed Cavity Shell | 2,817 | 4.627 / 4.705 | 2.679 | 0% |
+| Enclosed Channel | 3,356 | 6.504 / 5.851 | 3.277 | 0% |
+| Benchmark: Large Splats | 100,000 | 246.550 / 255.261 | 344.570 | 0% |
+
+The timing differences where counts remain identical are query traversal measurements, not draw-work reductions. They are likely sensitive to timing noise and cache/order effects; they do not establish an optimization. The Large Splats workload is the clearest warning: the selector retained 100,000 outputs, ran slightly slower than fixed selection in aggregate, and paid an additional 344.570 ms to build its hierarchy.
+
+Interpretation: the selector is currently very conservative and does not generalize its only demonstrated collapse behavior from planar synthetic Cube patches to curved, sharp-edged, thin, multi-layer, cavity, channel, or large-footprint workloads. The exact image comparisons here are trivial retention results, not evidence that the proxy representation is generally image-safe.
+
+The default `maximum_depth_span_world_units` is 0.005. This is a plausible gate preventing curved surface patches from collapsing, but the batch alone does not prove it is the sole blocker; projected support diameter, normal-cone coherence, and silhouette protection can also reject nodes.
+
+## Benchmark-only depth-span experiment control
+
+A new option exposes the adaptive selector's maximum depth-span gate in the qualification harness:
+- PowerShell: `-MaximumDepthSpan`, default `0.005`.
+- Rust benchmark: `--maximum-depth-span`, default `0.005`.
+- The default `SelectionConfig` and production behavior are unchanged. The fixed-density baseline still uses a near-zero projected-size threshold and is not relaxed.
+- This option makes it possible to test whether curved fixtures can collapse at a controlled larger depth span while measuring the resulting image error. The tool update has not yet been Windows-compiled or tested.
+
+Focused diagnostic runs after pulling the latest branch:
+
+```powershell
+# Curved surface: isolate whether the 0.005 depth-span gate blocks 8 px clusters.
+.\scripts\benchmark-phase12-visibility.ps1 -Fixture "Sphere" -TargetPixels 8 -MaximumDepthSpan 0.25 -RenderComparison
+
+# Large source footprints: allow a threshold large enough to consider 8–16 unit radii.
+.\scripts\benchmark-phase12-visibility.ps1 -Fixture "Benchmark: Large Splats" -TargetPixels 24 -MaximumDepthSpan 0.5 -RenderComparison
+```
+
+These are deliberately diagnostic, not proposed production settings. Reject a relaxed setting if it creates unacceptable mask recall/precision, contour displacement, alpha coverage, or shared-pixel RGB error. If neither run collapses clusters, the next variables to isolate are normal-cone coherence and projected support diameter; do not change several gates at once.
+
 ## Not yet qualified
 
 - Single-disk Synthetic Cube collapse at 16 px and 8 px over-expands coverage; 4 px retains all samples and produces no reduction. Threshold-only tuning is therefore not a solution. A four-way screen-space proxy prototype has been pushed but is not yet compiled or qualified.
-- The full geometry-backed and synthetic fixture matrix has not yet been reviewed.
+- Representative geometry-backed fixtures have now been sampled, but the default 8 px configuration produced no reduction on any of the eight tested fixtures. The full geometry-backed and synthetic fixture matrix remains unreviewed.
 - The selector is not connected to the CPU or native WGPU production renderer.
 - No analytic-reference or native WGPU fixed-density/adaptive comparison exists.
 - GPU re-upload/rebuild, GPU stage, GPU memory, and end-to-end presentation costs have not been measured.
