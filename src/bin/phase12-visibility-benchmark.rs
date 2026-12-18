@@ -518,7 +518,7 @@ fn benchmark_fixture(
         tree.cluster_count(),
     );
     println!("view,visible_fixed,adaptive_output,reduction_pct,culled_clusters,collapsed_clusters,represented_surfels,fixed_query_ms,adaptive_query_ms");
-    println!("gate_depth,view,depth,evaluated_visible,culled,accepted,depth_span,too_few_sources,material_mismatch,normal_cone,projected_diameter,silhouette,invalid_normal,max_depth_span_world,max_projected_diameter_px,min_normal_cone_cos,max_normal_cone_cos");
+    println!("gate_depth,view,depth,evaluated_visible,culled,accepted,depth_span,too_few_sources,material_mismatch,normal_cone,proxy_coverage_error,silhouette,invalid_normal,max_depth_span_world,max_proxy_coverage_error_px,min_normal_cone_cos,max_normal_cone_cos");
     if render_comparison {
         println!("image_view,view_name,mask_iou,reference_recall,candidate_precision,contour_p95_px,max_byte_error,max_alpha_error,max_shading_byte_error,mean_byte_error,mean_shading_byte_error,different_bytes,comparison_ms,reference_pixels,candidate_pixels");
     }
@@ -595,11 +595,11 @@ fn benchmark_fixture(
                 depth.too_few_sources,
                 depth.material_mismatch,
                 depth.normal_cone,
-                depth.projected_diameter,
+                depth.proxy_coverage_error,
                 depth.silhouette,
                 depth.invalid_representative_normal,
                 depth.maximum_depth_span_world_units,
-                depth.maximum_projected_diameter_pixels,
+                depth.maximum_proxy_coverage_error_pixels,
                 depth.minimum_normal_cone_cosine,
                 depth.maximum_normal_cone_cosine,
             );
