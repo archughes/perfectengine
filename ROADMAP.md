@@ -72,6 +72,8 @@ The new collider research below is a separately scoped effort. It does not retro
 
 ### Phase 13 — Materials and Advanced Lighting
 
+**Status:** 13A material/light contracts and 13B opt-in isotropic GGX are implemented. The user reports Windows `cargo fmt --check` and `cargo test` green for the 13B state. The 13C material qualification harness is now committed and awaits its own Windows validation, capture run, and CPU/native-WGPU image review. Quantitative GGX parity has not yet been established; legacy lighting remains the default.
+
 **Goal:** develop a richer material and lighting model that takes advantage of oriented surface data.
 
 **Work:**
@@ -80,10 +82,12 @@ The new collider research below is a separately scoped effort. It does not retro
 - Evaluate roughness/metallic behavior, ambient occlusion, soft shadows, and reflections as separate experiments.
 - Keep expensive effects optional and profile their costs independently.
 - Add reference scenes that isolate each lighting behavior and test overlapping-surface consistency.
+- 13C uses a five-sphere roughness sweep, shared-geometry dielectric/metal boundary, thin feature, and opaque/transparent overlap under fixed front, grazing, side, rotated, and back-light views.
+- Capture CPU, native WGPU, and difference images; report coverage metrics, byte errors, CPU frame time, GPU wall/stage timings, adapter details, and estimated buffer bytes.
 
 **Deliverables:** a documented material model, incremental lighting features, reference captures, and performance/quality measurements.
 
-**Exit gate:** material and lighting changes are visually consistent, controllable, covered by reference scenes, and have explicit performance costs. Avoid introducing effects that obscure basic surface or normal errors.
+**Exit gate:** material and lighting changes are visually consistent, controllable, covered by reference scenes, and have explicit performance costs. CPU/native-WGPU parity must be measured and visually reviewed before promotion. Do not start anisotropy or optional AO/shadow/reflection experiments until isotropic GGX is qualified. Avoid introducing effects that obscure basic surface or normal errors.
 
 ---
 
