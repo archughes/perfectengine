@@ -182,7 +182,57 @@ fn build_field(shape: &str) -> FieldProgram {
             ).expect("thin vertical wall construction failed");
             Ok(FieldProgram::union(horizontal, vertical))
         }
-        _ => panic!("shape must be sphere, rounded-box, capsule, composite, hard-edge-box, or thin-cross"),
+        "thin-strip" => FieldProgram::rounded_box(
+            Vec3::ZERO,
+            Vec3::new(0.82, 0.025, 0.42),
+            0.004,
+            8,
+        ),
+        "thin-rod" => FieldProgram::capsule(
+            Vec3::new(-0.72, 0.0, 0.0),
+            Vec3::new(0.72, 0.0, 0.0),
+            0.035,
+            9,
+        ),
+        "narrow-bevel-box" => FieldProgram::rounded_box(
+            Vec3::ZERO,
+            Vec3::new(0.78, 0.62, 0.48),
+            0.025,
+            10,
+        ),
+        "concave-notch" => {
+            let body = FieldProgram::sphere(Vec3::ZERO, 1.0, 11)
+                .expect("concave body construction failed");
+            let cutter = FieldProgram::capsule(
+                Vec3::new(0.0, -0.28, 0.82),
+                Vec3::new(0.0, 0.28, 0.82),
+                0.32,
+                12,
+            ).expect("concavity cutter construction failed");
+            Ok(FieldProgram::difference(body, cutter, 13))
+        }
+        "overlap-lobes" => {
+            let left = FieldProgram::sphere(Vec3::new(-0.42, 0.0, 0.0), 0.72, 14)
+                .expect("left overlap sphere construction failed");
+            let right = FieldProgram::sphere(Vec3::new(0.42, 0.0, 0.0), 0.72, 15)
+                .expect("right overlap sphere construction failed");
+            Ok(FieldProgram::union(left, right))
+        }
+        "small-detail" => {
+            let body = FieldProgram::sphere(Vec3::ZERO, 0.82, 16)
+                .expect("small-detail body construction failed");
+            let detail = FieldProgram::sphere(Vec3::new(0.0, 0.0, 0.82), 0.16, 17)
+                .expect("small-detail feature construction failed");
+            Ok(FieldProgram::union(body, detail))
+        }
+        "depth-scale" => {
+            let near = FieldProgram::sphere(Vec3::ZERO, 0.72, 18)
+                .expect("near depth object construction failed");
+            let far = FieldProgram::sphere(Vec3::new(0.0, 0.0, 0.88), 0.24, 19)
+                .expect("far depth object construction failed");
+            Ok(FieldProgram::union(near, far))
+        }
+        _ => panic!("unknown analytic fixture: {shape}"),
     }
     .expect("benchmark field construction failed")
 }
@@ -3126,7 +3176,7 @@ mod tests {
 
     #[test]
     fn radial_reference_samples_lie_on_the_fixture_zero_set() {
-        for shape in ["sphere", "rounded-box", "capsule"] {
+        for shape in ["sphere", "rounded-box", "capsule", "hard-edge-box", "thin-cross", "thin-strip", "thin-rod", "narrow-bevel-box", "concave-notch", "overlap-lobes", "small-detail", "depth-scale"] {
             let field = build_field(shape);
             let points = reference_surface_points(&field, 1.5, 128);
             assert_eq!(points.len(), 128);
@@ -3139,11 +3189,45 @@ mod tests {
 
 
     #[test]
-    fn phase11_hard_edge_and_thin_fixtures_are_deterministic() {
-        let sampler = AdaptiveSurfelSampler::new(SamplerConfig::for_error(0.15)).unwrap();
-        for shape in ["hard-edge-box", "thin-cross"] {
+    fn phase11_fixtures_have_inside_origins_and_single_radial_exit_samples() {
+        let shapes = [
+            "hard-edge-box",
+            "thin-cross",
+            "thin-strip",
+            "thin-rod",
+            "narrow-bevel-box",
+            "concave-notch",
+            "overlap-lobes",
+            "small-detail",
+            "depth-scale",
+        ];
+        for shape in shapes {
             let field = build_field(shape);
             assert!(field.sample(Vec3::ZERO).unwrap().value < 0.0, "{shape} origin must be inside");
+            let points = reference_surface_points(&field, 1.5, 256);
+            assert_eq!(points.len(), 256, "{shape} reference count changed");
+            for point in points {
+                let residual = field.sample(point).unwrap().value.abs();
+                assert!(residual <= 2.0e-5, "{shape} radial reference residual {residual}");
+            }
+        }
+    }
+
+    #[test]
+    fn phase11_fixtures_generate_repeatable_surfel_geometry() {
+        let sampler = AdaptiveSurfelSampler::new(SamplerConfig::for_error(0.15)).unwrap();
+        for shape in [
+            "hard-edge-box",
+            "thin-cross",
+            "thin-strip",
+            "thin-rod",
+            "narrow-bevel-box",
+            "concave-notch",
+            "overlap-lobes",
+            "small-detail",
+            "depth-scale",
+        ] {
+            let field = build_field(shape);
             let first = sampler.sample(&field, bounds(1.5)).unwrap();
             let second = sampler.sample(&field, bounds(1.5)).unwrap();
             assert!(!first.surfels.is_empty(), "{shape} produced no surfels");
@@ -3152,6 +3236,7 @@ mod tests {
                 assert_eq!(a.position, b.position, "{shape} position changed");
                 assert_eq!(a.normal, b.normal, "{shape} normal changed");
                 assert_eq!(a.radius, b.radius, "{shape} radius changed");
+                assert_eq!(a.material_id, b.material_id, "{shape} material changed");
             }
         }
     }
