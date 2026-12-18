@@ -270,18 +270,29 @@ fn rebuild_node(
     transform_path.push(node.transform);
 
     if let Some(geometry) = node.geometry.as_ref() {
-        let mut world_field = geometry.field().clone();
-        for transform in transform_path.iter().rev().copied() {
-            world_field = transform.apply(world_field)?;
-        }
-        let result = sampler.sample(&world_field, bounds)?;
-        node.cache = Some(SceneNodeCache {
-            field_revision: geometry.field_revision(),
-            transform_path: transform_path.clone(),
-            bounds,
-            sampler_config: sampler.config(),
-            result,
+        let cache_is_current = node.cache.as_ref().map_or(false, |cache| {
+            cache.field_revision == geometry.field_revision()
+                && cache.transform_path.as_slice() == transform_path.as_slice()
+                && cache.bounds == bounds
+                && cache.sampler_config == sampler.config()
         });
+
+        // Reuse unaffected object caches. A parent transform changes the path
+        // only for its descendants; unrelated roots retain their sampled data.
+        if !cache_is_current {
+            let mut world_field = geometry.field().clone();
+            for transform in transform_path.iter().rev().copied() {
+                world_field = transform.apply(world_field)?;
+            }
+            let result = sampler.sample(&world_field, bounds)?;
+            node.cache = Some(SceneNodeCache {
+                field_revision: geometry.field_revision(),
+                transform_path: transform_path.clone(),
+                bounds,
+                sampler_config: sampler.config(),
+                result,
+            });
+        }
     }
 
     for child in &mut node.children {
@@ -304,7 +315,7 @@ fn collect_cached_node(
     if let Some(geometry) = node.geometry.as_ref() {
         let cache = node.cache.as_ref()?;
         if cache.field_revision != geometry.field_revision()
-            || cache.transform_path != *transform_path
+            || cache.transform_path.as_slice() != transform_path.as_slice()
             || cache.bounds != bounds
             || cache.sampler_config != sampler.config()
         {
