@@ -275,6 +275,8 @@ pub struct DepthRejectionStats {
     pub maximum_projected_diameter_pixels: f32,
     /// Minimum normal-cone cosine among visible nodes at this depth.
     pub minimum_normal_cone_cosine: f32,
+    /// Maximum normal-cone cosine among visible nodes at this depth.
+    pub maximum_normal_cone_cosine: f32,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -589,6 +591,9 @@ impl SurfelClusterTree {
             depth_stats.minimum_normal_cone_cosine = depth_stats
                 .minimum_normal_cone_cosine
                 .min(node.normal_cone_cos);
+            depth_stats.maximum_normal_cone_cosine = depth_stats
+                .maximum_normal_cone_cosine
+                .max(node.normal_cone_cos);
             if let Some(reason) = rejection {
                 record_rejection(depth_stats, reason);
             } else {
@@ -630,6 +635,7 @@ fn rejection_stats_for_depth(
         stats.push(DepthRejectionStats {
             depth: stats.len() as u8,
             minimum_normal_cone_cosine: 1.0,
+            maximum_normal_cone_cosine: -1.0,
             ..DepthRejectionStats::default()
         });
     }
@@ -869,6 +875,7 @@ mod tests {
         assert_eq!(root.maximum_depth_span_world_units, 0.0);
         assert!(root.maximum_projected_diameter_pixels > 0.0);
         assert_eq!(root.minimum_normal_cone_cosine, 1.0);
+        assert_eq!(root.maximum_normal_cone_cosine, 1.0);
     }
 
     #[test]
