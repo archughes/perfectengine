@@ -104,14 +104,10 @@ pub fn interactive_fixture_names() -> &'static [&'static str] {
         "Teapot",
         "Cube",
         "Field Demo",
-        "Field Object: Sphere",
-        "Field Object: Rounded Box",
-        "Field Object: Capsule",
-        "Field Object: Cutout",
         "Sphere",
         "Rounded Box",
         "Capsule",
-        "Composite",
+        "CSG Composite",
         "Hard Edge Box",
         "Narrow Bevel Box",
         "Thin Cross",
@@ -130,6 +126,11 @@ pub fn interactive_fixture_names() -> &'static [&'static str] {
         "Scale Sweep",
         "Closed Cavity Shell",
         "Enclosed Channel",
+        "Benchmark: Synthetic Sphere (350k)",
+        "Benchmark: Synthetic Cube",
+        "Benchmark: High Overlap",
+        "Benchmark: Large Splats",
+        "Benchmark: 8x Duplicate Overlap",
     ]
 }
 
@@ -142,35 +143,27 @@ pub fn build_interactive_fixture(name: &str) -> Result<Vec<Surfel>, String> {
             let scene = build_surfel_demo_scene()?;
             Ok(scene.samples.surfels)
         }
-        "Field Object: Sphere" => sample_interactive_field(
-            FieldProgram::sphere(Vec3::ZERO, 96.0, 1)
-                .map_err(|error| format!("sphere construction failed: {error:?}"))?,
-            3.5,
-        ),
-        "Field Object: Rounded Box" => sample_interactive_field(
-            FieldProgram::rounded_box(
-                Vec3::ZERO,
-                Vec3::new(78.0, 78.0, 78.0),
-                18.0,
-                2,
-            ).map_err(|error| format!("rounded box construction failed: {error:?}"))?,
-            3.5,
-        ),
-        "Field Object: Capsule" => sample_interactive_field(
-            FieldProgram::capsule(
-                Vec3::new(0.0, -62.0, 0.0),
-                Vec3::new(0.0, 62.0, 0.0),
-                29.0,
-                3,
-            ).map_err(|error| format!("capsule construction failed: {error:?}"))?,
-            3.5,
-        ),
-        "Field Object: Cutout" => sample_interactive_field(
-            FieldProgram::sphere(Vec3::ZERO, 31.0, 4)
-                .map_err(|error| format!("cutout construction failed: {error:?}"))?,
-            2.0,
-        ),
-        "Sphere" | "Rounded Box" | "Capsule" | "Composite"
+        "Benchmark: Synthetic Sphere (350k)" => {
+            Ok(benchmark_stress_surfels(name, 350_000))
+        }
+        "Benchmark: Synthetic Cube" => {
+            Ok(benchmark_stress_surfels(name, 100_000))
+        }
+        "Benchmark: High Overlap" => {
+            Ok(benchmark_stress_surfels(name, 100_000))
+        }
+        "Benchmark: Large Splats" => {
+            Ok(benchmark_stress_surfels(name, 100_000))
+        }
+        "Benchmark: 8x Duplicate Overlap" => {
+            let base = independent_overlap_surfel_samples()?;
+            let mut repeated = Vec::with_capacity(base.len() * 8);
+            for _ in 0..8 {
+                repeated.extend_from_slice(&base);
+            }
+            Ok(repeated)
+        }
+        "Sphere" | "Rounded Box" | "Capsule" | "CSG Composite"
         | "Hard Edge Box" | "Narrow Bevel Box" | "Thin Cross"
         | "Thin Strip" | "Thin Limit Slab" | "Thin Rod" | "Concave Notch"
         | "Overlap Lobes" | "Depth Scale" | "Small Detail" | "Lighting Material" => {
@@ -219,10 +212,6 @@ pub fn build_interactive_fixture(name: &str) -> Result<Vec<Surfel>, String> {
     }
 }
 
-fn sample_interactive_field(field: FieldProgram, target_error: f32) -> Result<Vec<Surfel>, String> {
-    sample_scaled_interactive_field(field, 1.0, target_error)
-}
-
 fn sample_scaled_interactive_field(
     field: FieldProgram,
     scale: f32,
@@ -267,7 +256,7 @@ fn interactive_fixture_field(name: &str) -> Result<FieldProgram, String> {
             0.42,
             3,
         ),
-        "Composite" => {
+        "CSG Composite" => {
             let sphere = FieldProgram::sphere(Vec3::new(-0.25, 0.0, 0.0), 0.75, 1)?;
             let box_field = FieldProgram::rounded_box(
                 Vec3::new(0.30, 0.0, 0.0),
@@ -371,6 +360,67 @@ fn interactive_fixture_field(name: &str) -> Result<FieldProgram, String> {
         }
     })();
     field.map_err(|error| format!("interactive fixture construction failed: {error:?}"))
+}
+
+fn benchmark_stress_surfels(name: &str, count: usize) -> Vec<Surfel> {
+    const GOLDEN_ANGLE: f32 = std::f32::consts::PI * (3.0 - 5.0_f32.sqrt());
+    let mut surfels = Vec::with_capacity(count);
+
+    for index in 0..count {
+        let (position, normal, radius, material_id) = match name {
+            "Benchmark: Synthetic Sphere (350k)" => {
+                let t = (index as f32 + 0.5) / count.max(1) as f32;
+                let y = 1.0 - 2.0 * t;
+                let ring = (1.0 - y * y).max(0.0).sqrt();
+                let angle = index as f32 * GOLDEN_ANGLE;
+                let normal = Vec3::new(ring * angle.cos(), y, ring * angle.sin());
+                (normal * 150.0, normal, 2.0, 1)
+            }
+            "Benchmark: Synthetic Cube" => {
+                let face = index % 6;
+                let sample = index / 6;
+                let u = (((sample * 37 % count.max(1)) as f32 / count.max(1) as f32) - 0.5) * 300.0;
+                let v = (((sample * 71 % count.max(1)) as f32 / count.max(1) as f32) - 0.5) * 300.0;
+                match face {
+                    0 => (Vec3::new(150.0, u, v), Vec3::new(1.0, 0.0, 0.0), 2.0, 1),
+                    1 => (Vec3::new(-150.0, u, v), Vec3::new(-1.0, 0.0, 0.0), 2.0, 1),
+                    2 => (Vec3::new(u, 150.0, v), Vec3::new(0.0, 1.0, 0.0), 2.0, 1),
+                    3 => (Vec3::new(u, -150.0, v), Vec3::new(0.0, -1.0, 0.0), 2.0, 1),
+                    4 => (Vec3::new(u, v, 150.0), Vec3::new(0.0, 0.0, 1.0), 2.0, 1),
+                    _ => (Vec3::new(u, v, -150.0), Vec3::new(0.0, 0.0, -1.0), 2.0, 1),
+                }
+            }
+            "Benchmark: High Overlap" => {
+                let group = (index % 64) as f32;
+                let angle = group * GOLDEN_ANGLE;
+                let position = Vec3::new(
+                    (group % 8.0 - 3.5) * 1.5,
+                    ((group / 8.0).floor() - 3.5) * 1.5,
+                    ((index / 64) % 31) as f32 - 15.0 + angle.sin() * 0.25,
+                );
+                let normal = position.normalized().unwrap_or(Vec3::new(0.0, 0.0, 1.0));
+                (position, normal, 2.0, 1 + (index % 4) as u32)
+            }
+            "Benchmark: Large Splats" => {
+                let t = (index as f32 + 0.5) / count.max(1) as f32;
+                let y = 1.0 - 2.0 * t;
+                let ring = (1.0 - y * y).max(0.0).sqrt();
+                let angle = index as f32 * GOLDEN_ANGLE;
+                let normal = Vec3::new(ring * angle.cos(), y, ring * angle.sin());
+                (normal * 150.0, normal, 8.0 + (index % 9) as f32, 1)
+            }
+            _ => unreachable!("stress fixture name was checked by the caller"),
+        };
+
+        surfels.push(Surfel {
+            position,
+            normal,
+            radius,
+            material_id,
+        });
+    }
+
+    surfels
 }
 
 fn independent_overlap_surfel_samples() -> Result<Vec<Surfel>, String> {
@@ -501,6 +551,35 @@ mod tests {
         assert!(catalogue.contains(&"Translucent Single Layer"));
         assert!(catalogue.contains(&"Closed Cavity Shell"));
         assert!(catalogue.contains(&"Enclosed Channel"));
+        assert!(catalogue.contains(&"Benchmark: Synthetic Cube"));
+        assert!(catalogue.contains(&"Benchmark: High Overlap"));
+        assert!(catalogue.contains(&"Benchmark: Large Splats"));
+        assert!(catalogue.contains(&"Benchmark: Synthetic Sphere (350k)"));
+        assert!(catalogue.contains(&"Benchmark: 8x Duplicate Overlap"));
+        assert!(!catalogue.contains(&"Field Object: Sphere"));
+        assert!(!catalogue.contains(&"Field Object: Rounded Box"));
+        assert!(!catalogue.contains(&"Field Object: Capsule"));
+    }
+
+    #[test]
+    fn synthetic_benchmark_fixtures_have_valid_geometry_and_requested_counts() {
+        for name in [
+            "Benchmark: Synthetic Sphere (350k)",
+            "Benchmark: Synthetic Cube",
+            "Benchmark: High Overlap",
+            "Benchmark: Large Splats",
+        ] {
+            let samples = benchmark_stress_surfels(name, 256);
+            assert_eq!(samples.len(), 256, "{name}");
+            assert!(samples.iter().all(|surfel| {
+                surfel.position.x.is_finite()
+                    && surfel.position.y.is_finite()
+                    && surfel.position.z.is_finite()
+                    && surfel.normal.normalized().is_some()
+                    && surfel.radius.is_finite()
+                    && surfel.radius > 0.0
+            }), "{name} contains invalid surfels");
+        }
     }
 
     #[test]
