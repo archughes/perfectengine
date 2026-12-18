@@ -924,6 +924,91 @@ mod tests {
     }
 
     #[test]
+    fn refit_updates_source_data_and_matches_a_fresh_tree() {
+        let source: Vec<Surfel> = (0..32)
+            .map(|index| {
+                surfel(
+                    Vec3::new((index % 8) as f32 * 0.004, (index / 8) as f32 * 0.004, 0.0),
+                    Vec3::new(0.0, 0.0, 1.0),
+                    0.001,
+                    5,
+                )
+            })
+            .collect();
+        let mut updated = source.clone();
+        let updated_normal = Vec3::new(0.1, 0.0, 0.995).normalized().unwrap();
+        for item in &mut updated {
+            item.position = item.position + Vec3::new(0.02, -0.01, 0.03);
+            item.normal = updated_normal;
+            item.radius = 0.0015;
+            item.material_id = 7;
+        }
+
+        let build = build_config(4);
+        let mut refitted_tree = SurfelClusterTree::build(&source, build).unwrap();
+        let original_cluster_count = refitted_tree.cluster_count();
+        refitted_tree.refit(&updated).unwrap();
+
+        assert_eq!(refitted_tree.input_count(), updated.len());
+        assert_eq!(refitted_tree.cluster_count(), original_cluster_count);
+
+        let selection_config = SelectionConfig {
+            target_projected_diameter_pixels: 24.0,
+            minimum_normal_cosine: 0.9,
+            maximum_depth_span_world_units: 0.5,
+            ..SelectionConfig::default()
+        };
+        let refitted = refitted_tree.select(view(), selection_config).unwrap();
+        let rebuilt_tree = SurfelClusterTree::build(&updated, build).unwrap();
+        let rebuilt = rebuilt_tree.select(view(), selection_config).unwrap();
+
+        assert_eq!(refitted.surfels, rebuilt.surfels);
+        assert_eq!(refitted.stats.collapsed_clusters, rebuilt.stats.collapsed_clusters);
+        assert_eq!(refitted.stats.represented_surfels, rebuilt.stats.represented_surfels);
+        assert_eq!(refitted.surfels.len(), 12);
+        assert!(refitted.surfels.iter().all(|item| updated.contains(item)));
+        assert!(refitted.surfels.iter().all(|item| item.material_id == 7));
+        assert!(refitted.surfels.iter().all(|item| item.radius == 0.0015));
+    }
+
+    #[test]
+    fn refit_rejects_invalid_or_different_sized_input_without_mutating_the_tree() {
+        let source: Vec<Surfel> = (0..20)
+            .map(|index| {
+                surfel(
+                    Vec3::new(index as f32 * 0.002, 0.0, 0.0),
+                    Vec3::new(0.0, 0.0, 1.0),
+                    0.001,
+                    3,
+                )
+            })
+            .collect();
+        let mut tree = SurfelClusterTree::build(&source, build_config(4)).unwrap();
+        let selection_config = SelectionConfig {
+            target_projected_diameter_pixels: 24.0,
+            maximum_depth_span_world_units: 0.5,
+            ..SelectionConfig::default()
+        };
+        let before = tree.select(view(), selection_config).unwrap();
+
+        assert_eq!(
+            tree.refit(&source[..source.len() - 1]),
+            Err(VisibilityError::SourceCountMismatch {
+                expected: source.len(),
+                actual: source.len() - 1,
+            })
+        );
+
+        let mut invalid = source.clone();
+        invalid[7].radius = f32::NAN;
+        assert_eq!(
+            tree.refit(&invalid),
+            Err(VisibilityError::InvalidSurfel { index: 7 })
+        );
+        assert_eq!(tree.select(view(), selection_config).unwrap(), before);
+    }
+
+    #[test]
     fn rejection_diagnostics_count_first_failure_at_each_visited_depth() {
         let source: Vec<Surfel> = (0..16)
             .map(|index| {
