@@ -485,6 +485,7 @@ fn benchmark_fixture(
     target_pixels: f32,
     render_comparison: bool,
     temporal_comparison: bool,
+    maximum_depth_span: f32,
 ) {
     assert!(!surfels.is_empty(), "{name} produced no source surfels");
 
@@ -502,13 +503,14 @@ fn benchmark_fixture(
     };
     let adaptive_config = SelectionConfig {
         target_projected_diameter_pixels: target_pixels,
+        maximum_depth_span_world_units: maximum_depth_span,
         ..SelectionConfig::default()
     };
 
     println!();
     println!("fixture={name}");
     println!(
-        "source_surfels={} source_bytes={} hierarchy_nodes={} projection_scale={projection_scale:.5} target_pixels={target_pixels:.3} hierarchy_build_ms={tree_build_ms:.3}",
+        "source_surfels={} source_bytes={} hierarchy_nodes={} projection_scale={projection_scale:.5} target_pixels={target_pixels:.3} maximum_depth_span={maximum_depth_span:.5} hierarchy_build_ms={tree_build_ms:.3}",
         surfels.len(),
         surfels.len() * size_of::<Surfel>(),
         tree.cluster_count(),
@@ -786,6 +788,7 @@ fn main() {
                 target_pixels,
                 has_flag(&args, "--render-comparison"),
                 temporal_comparison,
+                positive_f32(&args, "--maximum-depth-span", SelectionConfig::default().maximum_depth_span_world_units),
             );
         }
     } else if !explicit_fixtures.is_empty() {
@@ -802,6 +805,7 @@ fn main() {
                 target_pixels,
                 has_flag(&args, "--render-comparison"),
                 temporal_comparison,
+                positive_f32(&args, "--maximum-depth-span", SelectionConfig::default().maximum_depth_span_world_units),
             );
         }
     } else {
@@ -847,6 +851,7 @@ fn main() {
             target_pixels,
             has_flag(&args, "--render-comparison"),
             temporal_comparison,
+            positive_f32(&args, "--maximum-depth-span", SelectionConfig::default().maximum_depth_span_world_units),
         );
     }
 
