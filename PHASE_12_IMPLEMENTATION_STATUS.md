@@ -344,3 +344,12 @@ User-reported focused release run:
 Interpretation: 4.0 world units still does not clear depth span for nearly all Sphere nodes. The 7 front-view leaf nodes that pass depth span then fail projected support diameter. Another arbitrary depth-span increase would obscure the scale of the geometry rather than explain it.
 
 The diagnostics are being extended to report actual maximum depth span, maximum projected support diameter, and minimum normal-cone cosine at each hierarchy depth. Use those measured values to select a bounded follow-up threshold rather than guessing. The numeric diagnostic extension has been pushed but is pending Windows compilation/qualification.
+
+## Numeric first-failure measurements
+
+The selector's opt-in diagnostics now additionally report, per view and hierarchy depth:
+- maximum measured view-space AABB depth span (world units),
+- maximum conservative projected support diameter (pixels),
+- minimum normal-cone cosine.
+
+These measurements are collected only by `select_with_diagnostics`; the timed `select` path remains unchanged. The corresponding CSV columns were added to the Phase 12 benchmark. This extension is pending the focused Windows test and one-fixture release run; prior 4.0 results above predate these numeric columns.
