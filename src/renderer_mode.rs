@@ -16,7 +16,7 @@ impl RendererMode {
             "surfel-adaptive-cpu" => Ok(Self::AdaptiveSurfelCpu),
             "surfel-gpu" => Ok(Self::OrientedSurfelGpu),
             _ => Err(format!(
-                "Unknown renderer '{value}'. Expected legacy-gpu, legacy-cpu, surfel-cpu, or surfel-gpu."
+                "Unknown renderer '{value}'. Expected legacy-gpu, legacy-cpu, surfel-cpu, surfel-adaptive-cpu, or surfel-gpu."
             )),
         }
     }
@@ -48,8 +48,8 @@ impl RendererMode {
     }
 }
 
-/// Resolves the explicit selector and compatibility aliases. The four-value
-/// renderer= selector takes precedence over historical scene aliases, while
+/// Resolves the explicit selector and compatibility aliases. The renderer=
+/// selector takes precedence over historical scene aliases, while
 /// mixing it with the old gpu/cpu backend switches is rejected as ambiguous.
 pub fn parse_renderer_mode(args: &[String]) -> Result<RendererMode, String> {
     let mut explicit = None;
@@ -152,7 +152,7 @@ mod tests {
     }
 
     #[test]
-    fn all_four_modes_have_stable_explicit_names() {
+    fn all_renderer_modes_have_stable_explicit_names() {
         assert_eq!(RendererMode::parse("legacy-gpu").unwrap(), RendererMode::LegacyGpu);
         assert_eq!(RendererMode::parse("legacy-cpu").unwrap(), RendererMode::LegacyCpu);
         assert_eq!(RendererMode::parse("surfel-cpu").unwrap(), RendererMode::OrientedSurfelCpu);
@@ -204,6 +204,8 @@ mod tests {
         assert_eq!(RendererMode::LegacyCpu.cpu_fallback(), RendererMode::LegacyCpu);
         assert_eq!(RendererMode::OrientedSurfelCpu.cpu_fallback(), RendererMode::OrientedSurfelCpu);
         assert_eq!(RendererMode::AdaptiveSurfelCpu.cpu_fallback(), RendererMode::AdaptiveSurfelCpu);
+        assert!(!RendererMode::AdaptiveSurfelCpu.uses_gpu());
+        assert!(RendererMode::AdaptiveSurfelCpu.uses_oriented_surfels());
     }
 
     #[test]
