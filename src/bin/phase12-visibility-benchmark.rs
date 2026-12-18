@@ -499,7 +499,7 @@ fn benchmark_fixture(
     let tree_build_ms = tree_started.elapsed().as_secs_f64() * 1000.0;
 
     let fixed_config = SelectionConfig {
-        maximum_proxy_coverage_error_pixels: 0.000_001,
+        enable_cluster_collapse: false,
         ..SelectionConfig::default()
     };
     let adaptive_config = SelectionConfig {
@@ -518,7 +518,7 @@ fn benchmark_fixture(
         tree.cluster_count(),
     );
     println!("view,visible_fixed,adaptive_output,reduction_pct,culled_clusters,collapsed_clusters,represented_surfels,fixed_query_ms,adaptive_query_ms");
-    println!("gate_depth,view,depth,evaluated_visible,culled,accepted,depth_span,too_few_sources,material_mismatch,normal_cone,proxy_coverage_error,silhouette,invalid_normal,max_depth_span_world,max_proxy_coverage_error_px,min_normal_cone_cos,max_normal_cone_cos");
+    println!("gate_depth,view,depth,evaluated_visible,culled,accepted,collapse_disabled,depth_span,too_few_sources,material_mismatch,normal_cone,proxy_coverage_error,silhouette,invalid_normal,max_depth_span_world,max_proxy_coverage_error_px,min_normal_cone_cos,max_normal_cone_cos");
     if render_comparison {
         println!("image_view,view_name,mask_iou,reference_recall,candidate_precision,contour_p95_px,max_byte_error,max_alpha_error,max_shading_byte_error,mean_byte_error,mean_shading_byte_error,different_bytes,comparison_ms,reference_pixels,candidate_pixels");
     }
@@ -591,6 +591,7 @@ fn benchmark_fixture(
                 depth.visited,
                 depth.culled,
                 depth.accepted,
+                depth.collapse_disabled,
                 depth.depth_span,
                 depth.too_few_sources,
                 depth.material_mismatch,
