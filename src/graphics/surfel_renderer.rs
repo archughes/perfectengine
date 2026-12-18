@@ -87,20 +87,59 @@ pub struct MaterialRenderSurfel {
     pub material_id: crate::types::material::MaterialId,
 }
 
-/// Resolves material IDs through one canonical table while preserving the
-/// legacy RenderSurfel color API used by fixtures and existing renderers.
+/// Fully resolved renderer input. Material parameters remain separate from
+/// base color so later CPU/GPU shading stages do not need to reconstruct them
+/// from packed RGBA values.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ResolvedMaterialSurfel {
+    pub position: SurfelVec3,
+    pub normal: SurfelVec3,
+    pub radius: f32,
+    pub base_color: [f32; 3],
+    pub opacity: f32,
+    pub roughness: f32,
+    pub metallic: f32,
+    pub specular: f32,
+}
+
+/// Resolves stable material IDs once, retaining every validated material
+/// parameter in a renderer-facing record.
+pub fn resolve_material_surfel_records(
+    surfels: impl IntoIterator<Item = MaterialRenderSurfel>,
+    materials: &crate::types::material::MaterialTable,
+) -> Vec<ResolvedMaterialSurfel> {
+    surfels.into_iter().map(|surfel| {
+        let material = materials.resolve(surfel.material_id);
+        ResolvedMaterialSurfel {
+            position: surfel.position,
+            normal: surfel.normal,
+            radius: surfel.radius,
+            base_color: material.base_color(),
+            opacity: material.opacity(),
+            roughness: material.roughness(),
+            metallic: material.metallic(),
+            specular: material.specular(),
+        }
+    }).collect()
+}
+
+/// Compatibility adapter for legacy renderers and fixtures that still accept
+/// only RGBA. New material-aware paths should consume the resolved records.
 pub fn resolve_material_surfels(
     surfels: impl IntoIterator<Item = MaterialRenderSurfel>,
     materials: &crate::types::material::MaterialTable,
 ) -> Vec<RenderSurfel> {
-    surfels.into_iter().map(|surfel| {
-        let material = materials.resolve(surfel.material_id);
-        let [red, green, blue] = material.base_color();
+    resolve_material_surfel_records(surfels, materials).into_iter().map(|surfel| {
         RenderSurfel {
             position: surfel.position,
             normal: surfel.normal,
             radius: surfel.radius,
-            color: [red, green, blue, material.opacity()],
+            color: [
+                surfel.base_color[0],
+                surfel.base_color[1],
+                surfel.base_color[2],
+                surfel.opacity,
+            ],
         }
     }).collect()
 }
@@ -819,7 +858,7 @@ mod tests {
     #[test]
     fn material_surfels_resolve_stable_ids_and_default_fallback() {
         use crate::types::material::{Material, MaterialId, MaterialTable};
-        use super::{resolve_material_surfels, MaterialRenderSurfel};
+        use super::{resolve_material_surfels, resolve_material_surfel_records, MaterialRenderSurfel};
 
         let red = Material::new([0.8, 0.1, 0.2], 0.5, 0.4, 0.0, 0.04).unwrap();
         let mut table = MaterialTable::with_default(Material::default());
@@ -838,6 +877,11 @@ mod tests {
                 material_id: MaterialId(u32::MAX),
             },
         ];
+        let records = resolve_material_surfel_records(inputs, &table);
+        assert_eq!(records[0].roughness, 0.4);
+        assert_eq!(records[0].metallic, 0.0);
+        assert_eq!(records[0].specular, 0.04);
+        assert_eq!(records[1].base_color, [1.0, 1.0, 1.0]);
         let resolved = resolve_material_surfels(inputs, &table);
         assert_eq!(resolved.len(), 2);
         assert_eq!(resolved[0].color, [0.8, 0.1, 0.2, 0.5]);
