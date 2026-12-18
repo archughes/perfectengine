@@ -459,3 +459,31 @@ Focused next run (the benchmark's existing test suite can be skipped because thi
 ```
 
 Review all eight image comparisons (four camera views × two lights), especially mask recall/precision, contour p95, alpha coverage error, and shared-pixel RGB error. If quality is unacceptable, reject this operating point rather than interpreting the count reduction as a win. Keep the default settings and production renderer unchanged.
+
+
+### Sphere — first effective collapse: depth 301, normal cosine 0.975, projected target 41 px
+
+User-reported Windows selector-only release run:
+
+- Parameters: Sphere; target projected support 41 px; maximum depth span 301; minimum normal cosine 0.975; default silhouette guard unchanged.
+- Source: 5,067 surfels; 511 hierarchy nodes; hierarchy build 5.419 ms.
+- All four views produced cluster collapses:
+  - Front: 133 collapsed clusters; 2,015 outputs (60.23% reduction).
+  - Three-quarter: 121 collapsed clusters; 2,047 outputs (59.60% reduction).
+  - Grazing: 132 collapsed clusters; 1,994 outputs (60.65% reduction).
+  - Rotated: 125 collapsed clusters; 2,026 outputs (60.02% reduction).
+- Aggregate: 20,268 visible fixed-density samples versus 8,082 adaptive outputs, for **60.12% selected-count reduction**.
+- First-failure diagnostics show the silhouette guard rejects additional nodes at depths 7 and 8. At depth 7, 47 nodes fail normal-cone coherence and 25–33 fail silhouette protection depending on view; at depth 8, 65–85 nodes are accepted and 74–79 fail silhouette protection. No nodes were culled.
+- Selector query time: **11.762 ms fixed vs. 12.023 ms adaptive**. Adaptive selection is slightly slower in this measurement, before the 5.419 ms hierarchy build.
+- The 32-step orbit selected 1,882–2,114 surfels; maximum adjacent count delta was **232**, and maximum Jaccard membership churn was **49.37%**.
+- This was selector-only: no rasterization or image-error comparison was included.
+
+Interpretation: the relaxed 41 px projected-size target exposes substantial collapse, but the selected-count reduction is not yet an optimization result. Selector query time is slightly worse, hierarchy construction is additional, and membership churn is high. The silhouette guard remains active and rejects many otherwise eligible nodes; do not weaken it or add hysteresis before measuring rendered fidelity and temporal appearance.
+
+Next qualification must use the exact same parameters with CPU render comparison:
+
+\x60\x60\x60powershell
+.\\scripts\\benchmark-phase12-visibility.ps1 -SkipTests -Fixture "Sphere" -TargetPixels 41 -MaximumDepthSpan 301 -MinimumNormalCosine 0.975 -RenderComparison
+\x60\x60\x60
+
+Review all eight comparisons (four camera views × two lights), especially mask recall/precision, contour p95, alpha coverage error, and shared-pixel RGB error. Keep production defaults and the renderer unchanged.
