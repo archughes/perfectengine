@@ -207,7 +207,7 @@ impl VisibilityView {
         {
             return Some(RejectionReason::DepthSpan);
         }
-        if node.source_count < 5 {
+        if node.source_count < 9 {
             return Some(RejectionReason::TooFewSources);
         }
         if !node.uniform_material {
@@ -489,9 +489,12 @@ impl SurfelClusterTree {
         node_index
     }
 
-    /// Replaces one accepted cluster with up to four smaller, screen-space
-    /// quadrant representatives. The node support radius remains the culling
-    /// envelope only; it is never reused as the radius of one giant render disk.
+    /// Replaces an accepted cluster with up to eight screen-space representatives.
+    /// The representatives are actual source surfels selected from deterministic
+    /// 4-by-2 quantile bins along the projected patch. This preserves each sample's
+    /// surface position, normal, radius, and material instead of averaging a curved
+    /// patch into an off-surface centroid. The node support radius remains the
+    /// culling/acceptance envelope and is never used as a render-disk radius.
     fn append_cluster_representatives(
         &self,
         node: ClusterNode,
@@ -509,51 +512,86 @@ impl SurfelClusterTree {
             })
             .collect();
 
-        // First split left/right in screen space, then split each half top/bottom.
-        // This keeps the proxy disks distributed over the actual projected patch
-        // instead of replacing the complete support envelope with one large disk.
-        projected.sort_by(|left, right| {
-            left.1.total_cmp(&right.1).then_with(|| left.0.cmp(&right.0))
-        });
-        let horizontal_middle = projected.len() / 2;
-        let horizontal_halves = [
-            &projected[..horizontal_middle],
-            &projected[horizontal_middle..],
-        ];
+        let minimum_x = projected.iter().map(|entry| entry.1).fold(f32::INFINITY, f32::min);
+        let maximum_x = projected.iter().map(|entry| entry.1).fold(f32::NEG_INFINITY, f32::max);
+        let minimum_y = projected.iter().map(|entry| entry.2).fold(f32::INFINITY, f32::min);
+        let maximum_y = projected.iter().map(|entry| entry.2).fold(f32::NEG_INFINITY, f32::max);
+        let split_x_first = maximum_x - minimum_x >= maximum_y - minimum_y;
 
-        let mut groups: Vec<Vec<usize>> = Vec::with_capacity(4);
-        for horizontal_half in horizontal_halves {
-            if horizontal_half.is_empty() {
+        // Divide the longer projected axis into four quantile strips, then divide
+        // each strip into two along the shorter axis. Quantiles avoid empty fixed
+        // grid cells on irregularly sampled surfaces and produce at most eight bins.
+        projected.sort_by(|left, right| {
+            let (left_primary, left_secondary) = if split_x_first {
+                (left.1, left.2)
+            } else {
+                (left.2, left.1)
+            };
+            let (right_primary, right_secondary) = if split_x_first {
+                (right.1, right.2)
+            } else {
+                (right.2, right.1)
+            };
+            left_primary
+                .total_cmp(&right_primary)
+                .then_with(|| left_secondary.total_cmp(&right_secondary))
+                .then_with(|| left.0.cmp(&right.0))
+        });
+
+        for primary_bin in 0..4 {
+            let primary_start = projected.len() * primary_bin / 4;
+            let primary_end = projected.len() * (primary_bin + 1) / 4;
+            if primary_start >= primary_end {
                 continue;
             }
-            let mut vertical = horizontal_half.to_vec();
-            vertical.sort_by(|left, right| {
-                left.2.total_cmp(&right.2)
-                    .then_with(|| left.1.total_cmp(&right.1))
+            let mut primary_group = projected[primary_start..primary_end].to_vec();
+            primary_group.sort_by(|left, right| {
+                let (left_secondary, left_primary) = if split_x_first {
+                    (left.2, left.1)
+                } else {
+                    (left.1, left.2)
+                };
+                let (right_secondary, right_primary) = if split_x_first {
+                    (right.2, right.1)
+                } else {
+                    (right.1, right.2)
+                };
+                left_secondary
+                    .total_cmp(&right_secondary)
+                    .then_with(|| left_primary.total_cmp(&right_primary))
                     .then_with(|| left.0.cmp(&right.0))
             });
-            let vertical_middle = vertical.len() / 2;
-            for vertical_half in [
-                &vertical[..vertical_middle],
-                &vertical[vertical_middle..],
-            ] {
-                if !vertical_half.is_empty() {
-                    groups.push(
-                        vertical_half
-                            .iter()
-                            .map(|(source_index, _, _)| *source_index)
-                            .collect(),
-                    );
-                }
-            }
-        }
 
-        for indices in groups {
-            let metadata = cluster_metadata(&self.source_surfels, &indices);
-            selected.push((
-                metadata.first_source_index,
-                metadata.representative,
-            ));
+            for secondary_bin in 0..2 {
+                let secondary_start = primary_group.len() * secondary_bin / 2;
+                let secondary_end = primary_group.len() * (secondary_bin + 1) / 2;
+                if secondary_start >= secondary_end {
+                    continue;
+                }
+                let group = &primary_group[secondary_start..secondary_end];
+                let center_x = group.iter().map(|entry| entry.1).sum::<f32>()
+                    / group.len() as f32;
+                let center_y = group.iter().map(|entry| entry.2).sum::<f32>()
+                    / group.len() as f32;
+
+                // Pick the real source sample nearest the group's projected centroid.
+                // This is deterministic and avoids inventing an averaged surface point.
+                let mut best = group[0];
+                let mut best_distance = (best.1 - center_x).powi(2)
+                    + (best.2 - center_y).powi(2);
+                for candidate in group.iter().skip(1) {
+                    let distance = (candidate.1 - center_x).powi(2)
+                        + (candidate.2 - center_y).powi(2);
+                    if distance < best_distance
+                        || (distance == best_distance && candidate.0 < best.0)
+                    {
+                        best = *candidate;
+                        best_distance = distance;
+                    }
+                }
+
+                selected.push((best.0, self.source_surfels[best.0]));
+            }
         }
     }
 
@@ -920,12 +958,15 @@ mod tests {
             .collect();
         let tree = SurfelClusterTree::build(&source, build_config(4)).unwrap();
         let result = tree.select(view(), SelectionConfig::default()).unwrap();
-        assert_eq!(result.surfels.len(), 4);
+        assert_eq!(result.surfels.len(), 8);
         assert_eq!(result.stats.collapsed_clusters, 1);
         assert_eq!(result.stats.represented_surfels, source.len());
         assert!(result.surfels.iter().all(|item| item.material_id == 7));
-        assert!(result.surfels.iter().all(|item| item.radius < 0.01));
         assert!(result.surfels.iter().all(|item| item.radius == 0.002));
+        assert!(result.surfels.iter().all(|item| source.contains(item)));
+        for (index, item) in result.surfels.iter().enumerate() {
+            assert!(!result.surfels[..index].contains(item));
+        }
 
         let min_x = result.surfels.iter().map(|item| item.position.x)
             .fold(f32::INFINITY, f32::min);
@@ -940,7 +981,7 @@ mod tests {
     }
 
     #[test]
-    fn clusters_smaller_than_four_proxies_remain_at_full_density() {
+    fn clusters_with_fewer_than_nine_sources_remain_at_full_density() {
         let source: Vec<Surfel> = (0..4)
             .map(|index| {
                 surfel(
