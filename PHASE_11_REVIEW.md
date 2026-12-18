@@ -60,8 +60,8 @@ The Phase 8 analytic fixtures (sphere, rounded box, capsule, composite) remain u
 
 | Category | Required isolated cases | Status |
 |---|---|---|
-| Hard edges/corners | sharp box, orthogonal intersections, narrow bevel, small detail | Not implemented |
-| Thin geometry | wall, strip, rod, near-sampling-limit feature | Not implemented |
+| Hard edges/corners | sharp box, orthogonal intersections, narrow bevel, small detail | Partial: hard-edge box fixture added; remaining cases pending |
+| Thin geometry | wall, strip, rod, near-sampling-limit feature | Partial: deterministic thin-cross fixture added; near-limit/rod/strip variants pending |
 | Concavity | recessed surface, open cavity, narrow interior region | Not implemented |
 | Overlap/depth | near-coplanar layers, intersections, partial occlusion | Not implemented |
 | Depth/scale | near/far objects, scale sweep, high-contrast small feature | Not implemented |
