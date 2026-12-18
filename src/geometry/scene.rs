@@ -1,7 +1,8 @@
 use super::{
     cache::ProceduralGeometry,
     implicit::{FieldError, FieldProgram, Vec3},
-    sampling::{Aabb, AdaptiveSurfelSampler, SamplingError, SamplingResult, Surfel},
+    sampling::{Aabb, AdaptiveSurfelSampler, SamplerConfig, SamplingError, SamplingResult, Surfel},
+    visibility::{ClusterBuildConfig, SurfelClusterTree, VisibilityError},
 };
 
 /// Local translation, Euler rotation, and positive uniform scale for a scene node.
@@ -109,13 +110,27 @@ impl SceneNode {
     }
 }
 
+struct SceneVisibilityCache {
+    source_surfels: Vec<Surfel>,
+    field_revisions: Vec<u64>,
+    sampler_config: SamplerConfig,
+    bounds: Aabb,
+    build_config: ClusterBuildConfig,
+    object_count: usize,
+    node_count: usize,
+    tree: SurfelClusterTree,
+}
+
 /// A deterministic depth-first scene graph of independently cached procedural objects.
 ///
 /// Rendering consumes a flattened surfel vector in node/child insertion order.
-/// Sampling and cache invalidation remain local to each geometry node.
+/// Sampling and cache invalidation remain local to each geometry node. The optional
+/// visibility hierarchy follows the same lifecycle: transform-only changes can refit
+/// its existing partition, while field/sampler/bounds/topology changes rebuild it.
 #[derive(Default)]
 pub struct ProceduralScene {
     roots: Vec<SceneNode>,
+    visibility_cache: Option<SceneVisibilityCache>,
 }
 
 impl ProceduralScene {
@@ -129,7 +144,7 @@ impl ProceduralScene {
             .into_iter()
             .map(|object| SceneNode::with_geometry(object, SceneTransform::IDENTITY))
             .collect();
-        Self { roots }
+        Self { roots, visibility_cache: None }
     }
 
     pub fn add_object(&mut self, object: ProceduralGeometry) {
@@ -209,6 +224,80 @@ impl ProceduralScene {
             collect_cached_node(root, &mut transform_path, sampler, bounds, &mut combined)?;
         }
         Some(combined)
+    }
+
+    /// Returns a visibility hierarchy for the current, fully valid scene cache.
+    ///
+    /// Reuses the hierarchy when source data is unchanged. Transform-only changes
+    /// refit node metadata when the sample count is stable; field revisions,
+    /// sampler/bounds changes, scene structure changes, and sample-count changes
+    /// rebuild the hierarchy. Returns None until all geometry sampling caches are
+    /// current, or when the scene contains no surfels.
+    pub fn cached_visibility_tree(
+        &mut self,
+        sampler: &AdaptiveSurfelSampler,
+        bounds: Aabb,
+        build_config: ClusterBuildConfig,
+    ) -> Result<Option<&SurfelClusterTree>, VisibilityError> {
+        let Some(surfels) = self.cached_surfels(sampler, bounds) else {
+            return Ok(None);
+        };
+        if surfels.is_empty() {
+            self.visibility_cache = None;
+            return Ok(None);
+        }
+
+        let mut field_revisions = Vec::new();
+        for root in &self.roots {
+            collect_field_revisions(root, &mut field_revisions);
+        }
+        let object_count = self.object_count();
+        let node_count = self.roots.iter().map(count_scene_nodes).sum::<usize>();
+        let sampler_config = sampler.config();
+
+        let must_rebuild = self.visibility_cache.as_ref().map_or(true, |cache| {
+            cache.build_config != build_config
+                || cache.field_revisions != field_revisions
+                || cache.sampler_config != sampler_config
+                || cache.bounds != bounds
+                || cache.object_count != object_count
+                || cache.node_count != node_count
+                || cache.source_surfels.len() != surfels.len()
+        });
+
+        if must_rebuild {
+            let tree = SurfelClusterTree::build(&surfels, build_config)?;
+            self.visibility_cache = Some(SceneVisibilityCache {
+                source_surfels: surfels,
+                field_revisions,
+                sampler_config,
+                bounds,
+                build_config,
+                object_count,
+                node_count,
+                tree,
+            });
+        } else if let Some(cache) = self.visibility_cache.as_mut() {
+            if cache.source_surfels != surfels {
+                cache.tree.refit(&surfels)?;
+                cache.source_surfels = surfels;
+            }
+        }
+
+        Ok(self.visibility_cache.as_ref().map(|cache| &cache.tree))
+    }
+}
+
+fn count_scene_nodes(node: &SceneNode) -> usize {
+    1 + node.children.iter().map(count_scene_nodes).sum::<usize>()
+}
+
+fn collect_field_revisions(node: &SceneNode, revisions: &mut Vec<u64>) {
+    if let Some(geometry) = node.geometry.as_ref() {
+        revisions.push(geometry.field_revision());
+    }
+    for child in &node.children {
+        collect_field_revisions(child, revisions);
     }
 }
 
