@@ -35,7 +35,7 @@ The new collider research below is a separately scoped effort. It does not retro
 
 ### Phase 11 — Renderer Stabilization and Visual Coverage
 
-**Status:** In progress on `phase/11-renderer-stabilization`. The original 11-fixture suite and target-machine visual/interactive checks were reported complete by the user. The current branch extends coverage with independently cached production-style objects, explicit coplanar ownership, and a documented single-front-layer transparency rule; the expanded 14-fixture suite still needs a fresh run.
+**Status:** In progress on `phase/11-renderer-stabilization`. The original 11-fixture suite and target-machine visual/interactive checks were reported complete by the user. The current branch extends coverage with a hierarchical procedural-object scene, explicit coplanar ownership, and a documented single-front-layer transparency rule; the expanded 14-fixture suite still needs a fresh run.
 
 **Goal:** establish where the adopted renderer is reliable, where it has visual limitations, and which defects should drive subsequent work.
 
