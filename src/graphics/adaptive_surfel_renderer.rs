@@ -4,7 +4,7 @@ use sdl2::{render::TextureCreator, video::WindowContext};
 
 use crate::{
     geometry::{
-        demo::material_color,
+        demo::{demo_material_table, material_color},
         implicit::Vec3,
         sampling::{Aabb, AdaptiveSurfelSampler, SamplerConfig, Surfel},
         scene::ProceduralScene,
@@ -13,10 +13,13 @@ use crate::{
             VisibilityView,
         },
     },
-    graphics::surfel_renderer::{RenderSurfel, SurfelRenderer, SurfelVec3},
+    graphics::surfel_renderer::{
+        resolve_material_surfels, MaterialRenderSurfel, RenderSurfel, SurfelRenderer, SurfelVec3,
+    },
     types::{
         hud::HudState,
         light::Light,
+        material::MaterialId,
         pixel::Pixel,
         renderer::{Renderer, RendererDiagnostics},
         view_state::ViewState,
@@ -173,17 +176,17 @@ impl Renderer<'_> for AdaptiveSurfelRenderer<'_> {
             }
         };
 
-        let fallback_surfels = scene
-            .cached_surfels(&sampler, bounds)
-            .unwrap_or_default()
-            .into_iter()
-            .map(|surfel| RenderSurfel {
-                position: SurfelVec3::new(surfel.position.x, surfel.position.y, surfel.position.z),
-                normal: SurfelVec3::new(surfel.normal.x, surfel.normal.y, surfel.normal.z),
-                radius: surfel.radius,
-                color: material_color(surfel.material_id),
-            })
-            .collect::<Vec<_>>();
+        let fallback_surfels = resolve_material_surfels(
+            scene.cached_surfels(&sampler, bounds).unwrap_or_default().into_iter().map(
+                |surfel| MaterialRenderSurfel {
+                    position: SurfelVec3::new(surfel.position.x, surfel.position.y, surfel.position.z),
+                    normal: SurfelVec3::new(surfel.normal.x, surfel.normal.y, surfel.normal.z),
+                    radius: surfel.radius,
+                    material_id: MaterialId(surfel.material_id),
+                },
+            ),
+            demo_material_table(),
+        );
 
         let mut runtime = ProceduralSceneRuntime {
             scene,
@@ -296,12 +299,15 @@ fn select_procedural_scene(
         (selection, cluster_count)
     };
 
-    let selected = selection.surfels.into_iter().map(|surfel| RenderSurfel {
-        position: SurfelVec3::new(surfel.position.x, surfel.position.y, surfel.position.z),
-        normal: SurfelVec3::new(surfel.normal.x, surfel.normal.y, surfel.normal.z),
-        radius: surfel.radius,
-        color: material_color(surfel.material_id),
-    }).collect();
+    let selected = resolve_material_surfels(
+        selection.surfels.into_iter().map(|surfel| MaterialRenderSurfel {
+            position: SurfelVec3::new(surfel.position.x, surfel.position.y, surfel.position.z),
+            normal: SurfelVec3::new(surfel.normal.x, surfel.normal.y, surfel.normal.z),
+            radius: surfel.radius,
+            material_id: MaterialId(surfel.material_id),
+        }),
+        demo_material_table(),
+    );
 
     (selected, selection.stats, cluster_count)
 }
