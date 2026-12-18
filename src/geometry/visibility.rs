@@ -357,7 +357,7 @@ impl SurfelClusterTree {
         let mut selected = Vec::with_capacity(self.source_surfels.len());
         self.select_node(self.root, view, config, &mut stats, &mut selected);
         selected.sort_by_key(|(source_index, _)| *source_index);
-        let surfels = selected.into_iter().map(|(_, surfel)| surfel).collect();
+        let surfels: Vec<Surfel> = selected.into_iter().map(|(_, surfel)| surfel).collect();
         stats.output_surfels = surfels.len();
         Ok(SelectionResult { surfels, stats })
     }
