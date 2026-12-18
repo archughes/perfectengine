@@ -937,3 +937,18 @@ A regression in `procedural_runtime_consumes_the_scene_owned_visibility_cache` n
 Runtime diagnostics commit: `4d0c4c9152f7cbc1f996cc7aac9759e060960671`. Regression coverage commit: `0d626cf4859aac43cfa080164b560bbfca1c2b4b`.
 
 This diagnostics change awaits the next Windows `cargo test --all-targets` and adaptive Field Demo launch. It does not change the fixed-density renderer, adaptive selection settings, or promotion status.
+
+## Windows validation feedback — test call and warning cleanup
+
+The Windows run after the one-shot diagnostics update exposed one remaining test compile error: `invalid_projection_fails_open_to_fixed_density_input` still called the selector without its new diagnostics flag. The test now passes `false`, preserving the ordinary non-diagnostic path.
+
+The warning list also identified two cleanup items:
+- Removed the unused `SurfelFrameRenderer::surfel_count` accessor, which was reported by the application binary.
+- Scoped `dead_code` allowances to the benchmark binary's imported `types`, `geometry`, and `graphics` module trees. The benchmark shares those broad application modules but only exercises a subset of their APIs; the allowances are not crate-wide and do not affect the application binary.
+
+Corrections:
+- `42c0f4580db304ab3341e45946971533ed81021f` — missing selector argument.
+- `41eb3369b020178455a17f5f712f44ddfefeb7` — unused accessor removal.
+- `d9075a4998338ed92db80db11de7118d76a09eaf` — benchmark-only warning scope.
+
+The user's preceding run successfully built release and launched the adaptive Field Demo. The all-target test build was blocked by the missing argument. These cleanup commits need a fresh `cargo test --all-targets` and `cargo build --release` on Windows; warning suppression has not yet been independently confirmed.
