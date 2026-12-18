@@ -2,7 +2,7 @@
 
 **Branch:** phase/12-adaptive-surfel-density-visibility  
 **Parent:** Phase 11 renderer stabilization  
-**Status:** The maximum-source-radius quadrant proxy passed focused Synthetic Cube image comparison, but the first eight-fixture representative batch (80 tests passed) produced no adaptive count reduction on Sphere, Hard Edge Box, Thin Cross, Overlap Lobes, Depth Scale, Closed Cavity Shell, Enclosed Channel, or 100k Large Splats. All comparisons were exact because all samples were retained. Useful collapse remains demonstrated only on planar Synthetic Cube clusters. A benchmark-only maximum depth-span override is now available for diagnosis, preserving the 0.005 default; the override change is not yet Windows-tested. Native WGPU and end-to-end costs remain pending.
+**Status:** The maximum-source-radius quadrant proxy passed focused Synthetic Cube image comparison. The first eight-fixture representative batch (80 Phase 12 tests passed) retained all samples across Sphere, Hard Edge Box, Thin Cross, Overlap Lobes, Depth Scale, Closed Cavity Shell, Enclosed Channel, and 100k Large Splats. A subsequent Large Splats run at 24 px / 0.5 depth span again retained all 100k samples, with adaptive query slower than fixed and 301.911 ms hierarchy build. Relaxing depth alone is insufficient. A benchmark-only minimum normal cosine override (default 0.985) has been added to isolate normal coherence; this update is not yet Windows-tested. Native WGPU and end-to-end costs remain pending.
 
 ## Goal
 
@@ -68,6 +68,17 @@ The current selector is experimental, not yet assigned a passing image-error bud
 
 The radius experiments show that a geometrically enclosing support disk is not automatically a raster-faithful representative. Single-disk 16 px and 8 px collapse over-expand raster coverage; 4 px retains all samples and produces no reduction. Four-quadrant proxies improve the 8 px Synthetic Cube front view substantially when each subgroup proxy uses the maximum source-surfel radius rather than a support-radius or area-sum approximation.
 
+Follow-up Large Splats test with relaxed depth-span and projected-size gates:
+- The user-reported run also passed all three test binaries: main app 103, general benchmark 53, Phase 12 benchmark 80 (236 passing test executions, no failures).
+- Large Splats at target 24 px and maximum depth span 0.5 still retained all 100,000 surfels in all four views, with no collapse or culling.
+- All eight CPU image comparisons were exact; 32-step selector orbit had zero membership change.
+- Hierarchy build was 301.911 ms. Aggregate fixed/adaptive query totals were 295.475/304.273 ms; adaptive was about 3% slower before hierarchy cost.
+- This shows depth span alone is not the only blocking gate. The default normal-cone cosine is still 0.985, with a separate silhouette guard and support-diameter test.
+
+The benchmark now exposes a minimum-normal-cosine override (`-MinimumNormalCosine` / `--minimum-normal-cosine`), defaulting to 0.985 and applied only to the adaptive benchmark configuration. The default application/production behavior and silhouette guard are unchanged. This tool change awaits Windows verification.
+
+Next tests: Sphere at 8 px / depth span 0.25 / normal cosine 0.985 to isolate depth on curved geometry; Large Splats at 24 px / depth span 0.5 / normal cosine 0.90 to isolate the normal-cone gate. The 0.90 value is a permissive diagnostic only; compare all eight CPU images and reject unacceptable errors. Do not promote either relaxed setting based on reduction alone.
+
 Representative fixture result at default target 8 px / maximum depth span 0.005:
 - 80 tests passed, 0 failed.
 - Sphere (5,067), Hard Edge Box (4,078), Thin Cross (2,806), Overlap Lobes (4,972), Depth Scale (3,406), Closed Cavity Shell (2,817), Enclosed Channel (3,356), and Benchmark: Large Splats (100,000) all retained their complete visible source count in all four camera views.
@@ -88,7 +99,7 @@ Latest user-reported Windows qualification for maximum-source-radius quadrant pr
 - Aggregate reduction: 5.28%. Query totals: 176.358 ms fixed vs. 174.234 ms adaptive (about 1.2% improvement), before the 182.866 ms hierarchy build. Per-view timing was mixed.
 - Orbit membership churn reached 28.14%, with adjacent selected-count changes up to 21,121. No temporal image comparison was run.
 
-This reverses most of the area-equivalent-radius regression (front IoU 0.486 to 0.964; candidate coverage 17,663 down to 8,304 pixels), but recall remains 0.966 and the rare max-byte difference remains 255. Set explicit image acceptance tolerances before calling it a quality pass. The selector still reduces samples in only one of four camera orientations and shows no useful aggregate query-time gain; hierarchy build is additional. Do not promote this to production or add hysteresis solely from membership churn. Next, qualify the representative geometry-backed set (Sphere, Hard Edge Box, Thin Cross, Overlap Lobes, Depth Scale, Closed Cavity Shell, Enclosed Channel, and Benchmark: Large Splats) with the new batch option and separated alpha/RGB maxima. Run a focused temporal image comparison only after reviewing those image-quality results. Measure native WGPU upload/render and end-to-end costs before deciding whether adaptive selection is worthwhile. Until all gates pass, fixed-density remains the production path and fallback.
+This reverses most of the area-equivalent-radius regression (front IoU 0.486 to 0.964; candidate coverage 17,663 down to 8,304 pixels), but recall remains 0.966 and the rare max-byte difference remains 255. Set explicit image acceptance tolerances before calling it a quality pass. The selector still reduces samples in only one of four camera orientations and shows no useful aggregate query-time gain; hierarchy build is additional. Do not promote this to production or add hysteresis solely from membership churn. Next, isolate the remaining collapse gates with Sphere at depth span 0.25 / normal cosine 0.985 and Large Splats at depth span 0.5 / normal cosine 0.90 using the benchmark-only controls. Run a focused temporal image comparison only if these tests demonstrate useful count reduction with acceptable image quality. Measure native WGPU upload/render and end-to-end costs before deciding whether adaptive selection is worthwhile. Until all gates pass, fixed-density remains the production path and fallback.
 
 ## Non-goals
 
