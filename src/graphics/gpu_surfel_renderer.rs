@@ -891,7 +891,7 @@ impl GpuSurfelFrameRenderer {
         let params = ClearParams {
             width: self.canvas_width,
             height: self.canvas_height,
-            _padding: [u32::from(self.has_translucent_surfels), 0],
+            _padding: [if self.has_translucent_surfels { 1 } else { 0 }, 0],
         };
         self.queue.write_buffer(
             &self.clear_params,
@@ -1173,7 +1173,7 @@ fn create_clear_params_buffer(
     let params = ClearParams {
         width,
         height,
-        _padding: [u32::from(has_translucent_surfels), 0],
+        _padding: [if has_translucent_surfels { 1 } else { 0 }, 0],
     };
     device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
         label: Some("Native Surfel Clear Parameters"),
