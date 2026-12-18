@@ -208,7 +208,9 @@ impl VisibilityView {
             return false;
         }
 
-        if node.source_count < 2
+        // Four representatives must actually reduce a cluster. Smaller groups
+        // are retained at full density rather than reported as collapsed.
+        if node.source_count < 5
             || !node.uniform_material
             || node.normal_cone_cos < config.minimum_normal_cosine
             || 2.0 * node.support_radius * self.projection_scale.abs()
@@ -424,7 +426,6 @@ impl SurfelClusterTree {
         &self,
         node: ClusterNode,
         view: VisibilityView,
-        stats: &mut VisibilityStats,
         selected: &mut Vec<(usize, Surfel)>,
     ) {
         let source_range =
@@ -504,7 +505,7 @@ impl SurfelClusterTree {
         }
 
         if view.cluster_is_safely_coherent(&node, config) {
-            self.append_cluster_representatives(node, view, stats, selected);
+            self.append_cluster_representatives(node, view, selected);
             stats.collapsed_clusters += 1;
             stats.represented_surfels += node.source_count;
             return;
@@ -763,6 +764,24 @@ mod tests {
             .fold(f32::NEG_INFINITY, f32::max);
         assert!(max_x > min_x);
         assert!(max_y > min_y);
+    }
+
+    #[test]
+    fn clusters_smaller_than_four_proxies_remain_at_full_density() {
+        let source: Vec<Surfel> = (0..4)
+            .map(|index| {
+                surfel(
+                    Vec3::new(index as f32 * 0.002, 0.0, 0.0),
+                    Vec3::new(0.0, 0.0, 1.0),
+                    0.001,
+                    1,
+                )
+            })
+            .collect();
+        let tree = SurfelClusterTree::build(&source, build_config(8)).unwrap();
+        let result = tree.select(view(), SelectionConfig::default()).unwrap();
+        assert_eq!(result.surfels, source);
+        assert_eq!(result.stats.collapsed_clusters, 0);
     }
 
     #[test]
