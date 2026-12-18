@@ -487,3 +487,31 @@ Next qualification must use the exact same parameters with CPU render comparison
 \x60\x60\x60
 
 Review all eight comparisons (four camera views × two lights), especially mask recall/precision, contour p95, alpha coverage error, and shared-pixel RGB error. Keep production defaults and the renderer unchanged.
+
+
+### Sphere — image comparison rejects 60% collapse operating point
+
+User-reported Windows CPU render-comparison run:
+
+- Parameters: Sphere; target projected diameter 41 px; maximum depth span 301; minimum normal cosine 0.975; default silhouette guard.
+- Source: 5,067 surfels; 511 hierarchy nodes; hierarchy build 13.880 ms.
+- Aggregate selected-count reduction remained **60.12%**: 8,082 adaptive outputs from 20,268 visible source samples across four views.
+- All eight CPU comparisons failed coverage fidelity:
+  - Front: IoU/recall **0.641772/0.642639**, precision 0.997904, contour p95 20.616 px.
+  - Three-quarter: IoU/recall **0.642864**, precision 1.000000, contour p95 42.802 px.
+  - Grazing: IoU/recall **0.653898**, precision 1.000000, contour p95 42.953 px.
+  - Rotated: IoU/recall **0.645873**, precision 1.000000, contour p95 43.829 px.
+  - Maximum alpha/coverage byte error was 255; maximum shared-pixel RGB error was 2. Mean byte error was approximately 0.64.
+- Candidate coverage was only 7,156–7,306 pixels versus 11,112–11,173 fixed-reference pixels. High precision with low recall indicates that the adaptive proxies omit much of the reference surface rather than substantially over-covering it.
+- The 32-step orbit still reached 49.37% maximum Jaccard churn and 232 maximum adjacent selected-count delta.
+- The render-comparison invocation measured 15.146 ms fixed query versus 9.443 ms adaptive query; this is selector-only timing and does not include hierarchy construction or rendering. A previous selector-only run measured 11.762/12.023 ms, showing that these small query timings vary. Neither result overrides the clear image-quality failure.
+
+Interpretation: reject the 41 px operating point. Four quadrant proxies under-represent curved Sphere patches at this collapse depth. The selected-count reduction is not acceptable with recall near 0.64 and contour displacement above 20 px in every view. Do not weaken the silhouette guard or introduce temporal hysteresis to compensate.
+
+Next isolate a more conservative projected-size threshold while keeping depth span and normal coherence unchanged. A 32 px threshold is just above the previously measured maximum leaf-level projected support diameter (31.098 px) but below the depth-7 maximum (40.013 px), so it should favor leaf collapses while limiting coarser collapses:
+
+```powershell
+.\scripts\benchmark-phase12-visibility.ps1 -SkipTests -Fixture "Sphere" -TargetPixels 32 -MaximumDepthSpan 301 -MinimumNormalCosine 0.975 -RenderComparison
+```
+
+This is a diagnostic operating point only. Compare image recall and contour p95 first; do not treat a lower selected count as progress unless coverage improves materially.
