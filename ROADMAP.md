@@ -35,14 +35,14 @@ The new collider research below is a separately scoped effort. It does not retro
 
 ### Phase 11 — Renderer Stabilization and Visual Coverage
 
-**Status:** In progress on `phase/11-renderer-stabilization`. The original 11-fixture suite and target-machine visual/interactive checks were reported complete by the user. The current branch extends coverage with a hierarchical procedural-object scene, explicit coplanar ownership, and a documented single-front-layer transparency rule; the expanded 17-fixture suite (136 camera/light views) still needs a fresh run.
+**Status:** In progress on `phase/11-renderer-stabilization`. The original 11-fixture suite and target-machine visual/interactive checks were reported complete by the user. The current branch extends coverage with a hierarchical procedural-object scene, explicit coplanar ownership, and a documented single-front-layer transparency rule; the expanded 18-fixture suite (144 camera/light views) still needs a fresh run.
 
 **Goal:** establish where the adopted renderer is reliable, where it has visual limitations, and which defects should drive subsequent work.
 
 **Work:**
 - Preserve the user-reported completed historical Phase 8/9 visual review and native/legacy GPU camera, light, resize, minimize/restore, and shutdown checks.
 - Extend deterministic qualification with a parent/child procedural scene graph, independently cached transformed geometry, equal-depth ownership, and an explicit alpha contract.
-- Capture repeatable CPU/GPU/difference images for the 17-fixture set, including a 4.2:1 scale sweep, closed cavity, and enclosed narrow channel.
+- Capture repeatable CPU/GPU/difference images for the 18-fixture set, including a 4.2:1 scale sweep, near-sampling-limit thin slab, closed cavity, and enclosed narrow channel.
 - Keep explicit limitations: single-front-layer transparency only; shared GPU asset/instancing resources, spatial culling, and the full scene/asset pipeline remain future work.
 - Fix demonstrated correctness defects before adding major visual features.
 
