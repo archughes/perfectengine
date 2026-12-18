@@ -321,11 +321,11 @@ impl AdaptiveSurfelSelector {
             source_surfels: Vec::new(),
             material_colors: Vec::new(),
             build_config: ClusterBuildConfig::default(),
-            // Coverage-first live setting: the 24 px Sphere benchmark operating
-            // point produced visible holes on the denser composite Field Demo.
-            // Keep clusters tightly bounded until this runtime has scene-wide image QA.
+            // The Field Demo looked splotchy at a 4 px maximum proxy-coverage gap.
+            // Use a tighter 1 px live bound while validating image quality; benchmark
+            // controls remain available for experiments without changing this default.
             selection_config: SelectionConfig {
-                maximum_proxy_coverage_error_pixels: 4.0,
+                maximum_proxy_coverage_error_pixels: 1.0,
                 minimum_normal_cosine: 0.975,
                 maximum_depth_span_world_units: 301.0,
                 ..SelectionConfig::default()
