@@ -2,7 +2,7 @@
 
 **Branch:** `phase/13-materials-advanced-lighting`  
 **Base:** `main` at `73ac5723d344023ed1f4f92156b5cfa36d65a5d8`  
-**Status:** 13A and 13B are implemented; the user reports the release qualification run completed successfully on the NVIDIA GTX 650. Five CPU/native-WGPU material views produced identical opaque coverage (IoU 1.0 in every view) and very small image-byte differences. The 13C binary compiles and runs. Five compiler warnings and source-format cleanup remain; visual capture inspection is still required before freezing the parity tolerance.
+**Status:** 13A and 13B are implemented; the user reports the release qualification run completed successfully on the NVIDIA GTX 650. Five CPU/native-WGPU material views produced identical opaque coverage (IoU 1.0 in every view) and very small image-byte differences. The 13C binary compiles and runs. The user reports `cargo fmt --check` clean. Five redundant-parentheses warnings in the qualification harness have been removed; a fresh build/test run is still required to verify the cleanup. Visual capture inspection remains required before freezing the parity tolerance.
 **Production renderer:** native WGPU oriented surfels remain the no-argument default. Phase 13 must not regress or silently replace this path.
 
 ## Goal
@@ -61,7 +61,7 @@ Run after the new binary passes local validation:
 cargo run --release --bin material-qualification -- --width 1280 --height 720 --warmup-frames 3 --measure-frames 16 --output-dir results/phase13/material-qualification --commit-sha "$(git rev-parse HEAD)" --build-profile release
 ```
 
-**Remaining 13C work:** inspect all five CPU/GPU/difference capture sets and resolve the five compiler warnings and reported formatting issues. Do not infer visual review from the JSON metrics alone. Keep GGX opt-in until those captures are checked and the byte-error tolerance is explicitly recorded.
+**Remaining 13C work:** inspect all five CPU/GPU/difference capture sets and rebuild and test after the formatting/warning cleanup. Do not infer visual review from the JSON metrics alone. Keep GGX opt-in until those captures are checked and the byte-error tolerance is explicitly recorded.
 
 ### 13D — Optional effects, separately gated
 
@@ -101,7 +101,7 @@ The material-aware source path is now:
 
 ## Next implementation task
 
-Inspect the generated 13C CPU/GPU/difference PNGs and JSON, then clean the five compiler warnings and remaining source-format issues without changing render behavior. After visual acceptance, record the explicit image tolerance and decide whether isotropic GGX is qualified. Keep GGX opt-in; do not start anisotropy, AO, shadows, or reflections until this review is complete.
+Inspect the generated 13C CPU/GPU/difference PNGs and JSON, then rebuild and test after the formatting/warning cleanup. After visual acceptance, record the explicit image tolerance and decide whether isotropic GGX is qualified. Keep GGX opt-in; do not start anisotropy, AO, shadows, or reflections until this review is complete.
 
 ## Phase 13A implementation contract
 
