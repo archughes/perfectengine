@@ -1,14 +1,14 @@
 #[allow(dead_code)]
 #[path = "../types/mod.rs"]
-mod types;
+pub mod types;
 
 #[allow(dead_code)]
 #[path = "phase12_visibility_graphics.rs"]
-mod graphics;
+pub mod graphics;
 
 #[allow(dead_code)]
 #[path = "../geometry/mod.rs"]
-mod geometry;
+pub mod geometry;
 
 use geometry::{
     demo::build_interactive_fixture_for_qualification,
