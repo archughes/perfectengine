@@ -11,7 +11,7 @@ mod graphics;
 mod geometry;
 
 use geometry::{
-    demo::build_interactive_fixture,
+    demo::build_interactive_fixture_for_qualification,
     implicit::{FieldProgram, Vec3},
     sampling::{Aabb, AdaptiveSurfelSampler, SamplerConfig, Surfel},
     visibility::{
@@ -126,11 +126,11 @@ fn renderer_authored_fixture(name: &str) -> Option<Vec<Surfel>> {
     }
 }
 
-fn build_fixture(name: &str) -> Vec<Surfel> {
+fn build_fixture(name: &str, target_error: f32) -> Vec<Surfel> {
     if let Some(surfels) = renderer_authored_fixture(name) {
         return surfels;
     }
-    build_interactive_fixture(name).unwrap_or_else(|error| {
+    build_interactive_fixture_for_qualification(name, target_error).unwrap_or_else(|error| {
         panic!(
             "Could not build Phase 12 fixture '{name}': {error}. \
              The translucent renderer-only fixture is excluded because its alpha values \
@@ -436,6 +436,9 @@ fn benchmark_fixture(
         tree.cluster_count(),
     );
     println!("view,visible_fixed,adaptive_output,reduction_pct,culled_clusters,collapsed_clusters,represented_surfels,fixed_query_ms,adaptive_query_ms");
+    if render_comparison {
+        println!("image_view,mask_iou,reference_recall,candidate_precision,contour_p95_px,max_byte_error,mean_byte_error,mean_shading_byte_error,different_bytes,comparison_ms,reference_pixels,candidate_pixels");
+    }
 
     let mut total_fixed = 0usize;
     let mut total_adaptive = 0usize;
@@ -579,7 +582,7 @@ fn benchmark_fixture(
 
 fn main() {
     let args: Vec<String> = env::args().skip(1).collect();
-    let target_error = positive_f32(&args, "--target-error", 0.08);
+    let target_error = positive_f32(&args, "--target-error", 0.15);
     let projection_scale = positive_f32(&args, "--projection-scale", 18.0);
     let target_pixels = positive_f32(&args, "--target-pixels", 2.0);
 
@@ -589,7 +592,7 @@ fn main() {
         println!("Excluded: Teapot/Cube assets (asset-loading path) and Translucent Single Layer (alpha is not in Surfel).");
         for name in FIXTURE_SWEEP {
             let sampling_started = Instant::now();
-            let surfels = build_fixture(name);
+            let surfels = build_fixture(name, target_error);
             let sampling_ms = sampling_started.elapsed().as_secs_f64() * 1000.0;
             println!("fixture_build_ms={sampling_ms:.3}");
             benchmark_fixture(
@@ -604,7 +607,7 @@ fn main() {
         let explicit_fixture = option(&args, "--fixture", "");
         let surfels = if !explicit_fixture.is_empty() {
             let started = Instant::now();
-            let samples = build_fixture(&explicit_fixture);
+            let samples = build_fixture(&explicit_fixture, target_error);
             println!(
                 "fixture_build_ms={:.3}",
                 started.elapsed().as_secs_f64() * 1000.0
@@ -647,7 +650,12 @@ fn main() {
     }
 
     println!();
-    println!("NOTE: selector-only CPU measurements; no rasterization, image-error, GPU upload, or end-to-end frame-time cost is included.");
+    if has_flag(&args, "--render-comparison") {
+        println!("NOTE: CPU image comparisons use the production off-screen oriented-surfel rasterizer against the visible fixed-density selection.");
+        println!("NOTE: this still excludes native WGPU selection/upload/render costs and end-to-end presentation timing.");
+    } else {
+        println!("NOTE: selector-only CPU measurements; no rasterization or image-error comparison is included.");
+    }
     println!("NOTE: orbit churn is a selector-membership diagnostic, not a perceptual popping score; do not add hysteresis solely from this metric.");
 }
 
