@@ -772,16 +772,6 @@ mod tests {
 
         let transformed_surfels = scene.cached_surfels(&sampler, bounds).unwrap();
         assert_ne!(transformed_surfels, original_surfels);
-        let transformed_tree = scene
-            .cached_visibility_tree(&sampler, bounds, build_config)
-            .unwrap()
-            .expect("rebuilt scene cache should refresh its visibility tree");
-        // A transform-only update with stable sample count must refit the existing
-        // partition rather than allocate/rebuild a new hierarchy.
-        assert_eq!(transformed_tree as *const SurfelClusterTree, original_tree_ptr);
-        assert_eq!(scene.visibility_build_revision, original_build_revision);
-        assert_eq!(transformed_tree.input_count(), transformed_surfels.len());
-
         let visibility_view = VisibilityView::new(
             Vec3::ZERO,
             Vec3::ZERO,
@@ -792,16 +782,30 @@ mod tests {
             800,
             600,
         );
-        let fixed_density = transformed_tree
-            .select(
-                visibility_view,
-                SelectionConfig {
-                    target_projected_diameter_pixels: 0.0001,
-                    ..SelectionConfig::default()
-                },
-            )
-            .unwrap();
-        assert_eq!(fixed_density.surfels, transformed_surfels);
+        let (transformed_tree_ptr, transformed_input_count, fixed_density_surfels) = {
+            let transformed_tree = scene
+                .cached_visibility_tree(&sampler, bounds, build_config)
+                .unwrap()
+                .expect("rebuilt scene cache should refresh its visibility tree");
+            let tree_ptr = transformed_tree as *const SurfelClusterTree;
+            let input_count = transformed_tree.input_count();
+            let selection = transformed_tree
+                .select(
+                    visibility_view,
+                    SelectionConfig {
+                        target_projected_diameter_pixels: 0.0001,
+                        ..SelectionConfig::default()
+                    },
+                )
+                .unwrap();
+            (tree_ptr, input_count, selection.surfels)
+        };
+        // A transform-only update with stable sample count must refit the existing
+        // partition rather than allocate/rebuild a new hierarchy.
+        assert_eq!(transformed_tree_ptr, original_tree_ptr);
+        assert_eq!(scene.visibility_build_revision, original_build_revision);
+        assert_eq!(transformed_input_count, transformed_surfels.len());
+        assert_eq!(fixed_density_surfels, transformed_surfels);
 
         // A field revision invalidates the scene sampling cache and requires a new
         // visibility hierarchy rather than refitting a partition from another field.
@@ -815,24 +819,28 @@ mod tests {
         scene.rebuild_surfels(&sampler, bounds).unwrap();
 
         let revised_surfels = scene.cached_surfels(&sampler, bounds).unwrap();
-        let revised_tree = scene
-            .cached_visibility_tree(&sampler, bounds, build_config)
-            .unwrap()
-            .expect("revised geometry should build a fresh visibility hierarchy");
+        let (revised_input_count, revised_selection_surfels) = {
+            let revised_tree = scene
+                .cached_visibility_tree(&sampler, bounds, build_config)
+                .unwrap()
+                .expect("revised geometry should build a fresh visibility hierarchy");
+            let input_count = revised_tree.input_count();
+            let selection = revised_tree
+                .select(
+                    visibility_view,
+                    SelectionConfig {
+                        target_projected_diameter_pixels: 0.0001,
+                        ..SelectionConfig::default()
+                    },
+                )
+                .unwrap();
+            (input_count, selection.surfels)
+        };
         // The tree lives inline in the scene cache, so its address may remain
         // unchanged when the cache is replaced. Assert the logical build revision.
         assert_eq!(scene.visibility_build_revision, original_build_revision.wrapping_add(1));
-        assert_eq!(revised_tree.input_count(), revised_surfels.len());
-        let revised_selection = revised_tree
-            .select(
-                visibility_view,
-                SelectionConfig {
-                    target_projected_diameter_pixels: 0.0001,
-                    ..SelectionConfig::default()
-                },
-            )
-            .unwrap();
-        assert_eq!(revised_selection.surfels, revised_surfels);
-        assert!(revised_selection.surfels.iter().all(|item| item.material_id == 99));
+        assert_eq!(revised_input_count, revised_surfels.len());
+        assert_eq!(revised_selection_surfels, revised_surfels);
+        assert!(revised_selection_surfels.iter().all(|item| item.material_id == 99));
     }
 }
