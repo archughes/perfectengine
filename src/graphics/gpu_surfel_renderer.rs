@@ -20,10 +20,10 @@ use crate::graphics::{
 use crate::types::{
     hud::HudState,
     light::Light,
+    light::LightingModel,
     material::{Material, MaterialTable},
     pixel::Pixel,
     renderer::{Renderer, RendererDiagnostics},
-    uniforms::Uniforms,
     view_state::ViewState,
 };
 
@@ -46,6 +46,39 @@ struct GpuSurfel {
 
 unsafe impl bytemuck::Zeroable for GpuSurfel {}
 unsafe impl bytemuck::Pod for GpuSurfel {}
+
+#[repr(C, align(16))]
+#[derive(Clone, Copy, Debug, Default)]
+struct SurfelUniforms {
+    angle_x: f32,
+    angle_y: f32,
+    angle_z: f32,
+    c_angle_x: f32,
+    c_angle_y: f32,
+    c_angle_z: f32,
+    l_angle_x: f32,
+    l_angle_y: f32,
+    l_angle_z: f32,
+    scale: f32,
+    canvas_width: f32,
+    canvas_height: f32,
+    light_x: f32,
+    light_y: f32,
+    light_z: f32,
+    intensity: f32,
+    camera_x: f32,
+    camera_y: f32,
+    camera_z: f32,
+    ref_x: f32,
+    ref_y: f32,
+    ref_z: f32,
+    z_offset: f32,
+    lighting_model: u32,
+    _padding: [u32; 4],
+}
+
+unsafe impl bytemuck::Zeroable for SurfelUniforms {}
+unsafe impl bytemuck::Pod for SurfelUniforms {}
 
 #[repr(C, align(16))]
 #[derive(Clone, Copy, Debug, Default)]
@@ -324,6 +357,7 @@ pub struct GpuSurfelFrameRenderer {
     last_stage_timings: Option<GpuStageTimings>,
     group_batch_dispatches: bool,
     has_translucent_surfels: bool,
+    lighting_model: LightingModel,
 }
 
 impl GpuSurfelFrameRenderer {
@@ -506,6 +540,7 @@ impl GpuSurfelFrameRenderer {
             last_stage_timings: None,
             group_batch_dispatches,
             has_translucent_surfels: false,
+            lighting_model: LightingModel::Legacy,
         };
         renderer.set_surfels(surfels);
         if let Some(error) = renderer.device.pop_error_scope().await {
@@ -571,6 +606,10 @@ impl GpuSurfelFrameRenderer {
         self.last_stage_timings
     }
 
+    pub fn set_lighting_model(&mut self, model: LightingModel) {
+        self.lighting_model = model;
+    }
+
     pub fn diagnostics(&self) -> RendererDiagnostics {
         self.diagnostics.clone()
     }
@@ -594,7 +633,7 @@ impl GpuSurfelFrameRenderer {
     }
 
     pub fn render(&mut self, view_state: &ViewState, light: &Light) -> &[u8] {
-        let uniforms = Uniforms {
+        let uniforms = SurfelUniforms {
             angle_x: view_state.angle_x,
             angle_y: view_state.angle_y,
             angle_z: view_state.angle_z,
@@ -618,6 +657,8 @@ impl GpuSurfelFrameRenderer {
             ref_y: view_state.ref_y,
             ref_z: view_state.ref_z,
             z_offset: view_state.z_offset,
+            lighting_model: self.lighting_model as u32,
+            _padding: [0; 4],
         };
         self.queue.write_buffer(&self.uniforms, 0, bytemuck::cast_slice(&[uniforms]));
 
@@ -1078,6 +1119,10 @@ impl GpuSurfelRenderer<'_> {
         self.frame.replace_material_surfels(surfels, materials)
     }
 
+    pub fn set_lighting_model(&mut self, model: LightingModel) {
+        self.frame.set_lighting_model(model);
+    }
+
     pub async fn new<'a>(
         canvas: Canvas<Window>,
         texture_creator: &'a TextureCreator<WindowContext>,
@@ -1122,6 +1167,10 @@ impl GpuSurfelRenderer<'_> {
 }
 
 impl Renderer<'_> for GpuSurfelRenderer<'_> {
+    fn set_lighting_model(&mut self, model: LightingModel) {
+        self.frame.set_lighting_model(model);
+    }
+
     fn load_material_surfels(
         &mut self,
         surfels: Vec<MaterialRenderSurfel>,
@@ -1302,7 +1351,7 @@ fn create_shader_module(
 }
 
 fn create_uniform_buffer(device: &wgpu::Device) -> Buffer {
-    let zeroed = Uniforms {
+    let zeroed = SurfelUniforms {
         angle_x: 0.0, angle_y: 0.0, angle_z: 0.0,
         c_angle_x: 0.0, c_angle_y: 0.0, c_angle_z: 0.0,
         l_angle_x: 0.0, l_angle_y: 0.0, l_angle_z: 0.0,
@@ -1310,6 +1359,8 @@ fn create_uniform_buffer(device: &wgpu::Device) -> Buffer {
         light_x: 0.0, light_y: 0.0, light_z: 1.0, intensity: 1.0,
         camera_x: 0.0, camera_y: 0.0, camera_z: 1.0,
         ref_x: 0.0, ref_y: 0.0, ref_z: 0.0, z_offset: 0.0,
+        lighting_model: LightingModel::Legacy as u32,
+        _padding: [0; 4],
     };
     device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
         label: Some("Native Surfel Uniforms"),
