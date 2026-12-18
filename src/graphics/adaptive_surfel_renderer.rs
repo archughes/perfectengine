@@ -119,7 +119,7 @@ impl Renderer<'_> for AdaptiveSurfelRenderer<'_> {
             let config = self.selector.selection_config;
             println!(
                 "ADAPTIVE CPU GATES: proxy coverage error <= {:.2}px; normal-cone cosine >= {:.3}; depth span <= {:.3}; silhouette guard cosine = {:.3}.",
-                config.target_projected_diameter_pixels,
+                config.maximum_proxy_coverage_error_pixels,
                 config.minimum_normal_cosine,
                 config.maximum_depth_span_world_units,
                 config.silhouette_guard_cosine,
@@ -325,7 +325,7 @@ impl AdaptiveSurfelSelector {
             // point produced visible holes on the denser composite Field Demo.
             // Keep clusters tightly bounded until this runtime has scene-wide image QA.
             selection_config: SelectionConfig {
-                target_projected_diameter_pixels: 4.0,
+                maximum_proxy_coverage_error_pixels: 4.0,
                 minimum_normal_cosine: 0.975,
                 maximum_depth_span_world_units: 301.0,
                 ..SelectionConfig::default()
@@ -552,7 +552,7 @@ mod tests {
     fn runtime_selector_collapses_a_uniform_front_facing_patch_to_source_representatives() {
         let source = plane([0.3, 0.6, 0.9, 1.0]);
         let mut selector = AdaptiveSurfelSelector::new();
-        selector.selection_config.target_projected_diameter_pixels = 100.0;
+        selector.selection_config.maximum_proxy_coverage_error_pixels = 100.0;
         selector.selection_config.maximum_depth_span_world_units = 100.0;
         selector.set_source(&source);
 
@@ -621,7 +621,7 @@ mod tests {
         };
 
         let mut fixed_density = SelectionConfig::default();
-        fixed_density.target_projected_diameter_pixels = 0.0001;
+        fixed_density.maximum_proxy_coverage_error_pixels = 0.0001;
         let (selected, stats, nodes) = select_procedural_scene(
             &mut runtime,
             &view_state(),
@@ -686,7 +686,7 @@ mod tests {
             surfel.color = [0.0, 0.0, 1.0, 1.0];
         }
         let mut selector = AdaptiveSurfelSelector::new();
-        selector.selection_config.target_projected_diameter_pixels = 100.0;
+        selector.selection_config.maximum_proxy_coverage_error_pixels = 100.0;
         selector.selection_config.maximum_depth_span_world_units = 100.0;
         selector.set_source(&source);
 
