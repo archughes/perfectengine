@@ -148,6 +148,7 @@ pub fn resolve_material_surfels(
 
 #[derive(Clone, Copy, Debug)]
 struct PreparedSurfel {
+    material_id: crate::types::material::MaterialId,
     position: SurfelVec3,
     normal: SurfelVec3,
     tangent: SurfelVec3,
@@ -162,6 +163,7 @@ struct PreparedSurfel {
 impl PreparedSurfel {
     fn from_render_surfel(surfel: RenderSurfel) -> Option<Self> {
         Self::from_material_values(
+            crate::types::material::MaterialId(0),
             surfel.position,
             surfel.normal,
             surfel.radius,
@@ -174,6 +176,7 @@ impl PreparedSurfel {
 
     fn from_resolved_material_surfel(surfel: ResolvedMaterialSurfel) -> Option<Self> {
         Self::from_material_values(
+            surfel.material_id,
             surfel.position,
             surfel.normal,
             surfel.radius,
@@ -190,6 +193,7 @@ impl PreparedSurfel {
     }
 
     fn from_material_values(
+        material_id: crate::types::material::MaterialId,
         position: SurfelVec3,
         source_normal: SurfelVec3,
         radius: f32,
@@ -204,7 +208,10 @@ impl PreparedSurfel {
             || !radius.is_finite()
             || radius <= 0.0
             || !color.iter().all(|value| value.is_finite())
-            || ![roughness, metallic, specular].iter().all(|value| value.is_finite())
+            || ![roughness, metallic, specular].iter().all(|value| {
+                value.is_finite() && (0.0..=1.0).contains(value)
+            })
+            || color.iter().any(|value| !(0.0..=1.0).contains(value))
         {
             return None;
         }
@@ -219,6 +226,7 @@ impl PreparedSurfel {
         let bitangent = cross(normal, tangent).normalized()?;
 
         Some(Self {
+            material_id,
             position,
             normal,
             tangent: tangent * radius,
@@ -407,6 +415,11 @@ impl SurfelFrameRenderer {
         self.surfels.iter().map(|surfel| {
             [surfel.roughness, surfel.metallic, surfel.specular]
         }).collect()
+    }
+
+    /// Returns stable source material IDs in prepared-surfel order.
+    pub fn material_ids(&self) -> Vec<crate::types::material::MaterialId> {
+        self.surfels.iter().map(|surfel| surfel.material_id).collect()
     }
 
     pub fn render<'a>(
@@ -977,6 +990,7 @@ mod tests {
             false,
         );
         assert_eq!(frame.material_parameters(), vec![[0.2, 0.9, 0.04]]);
+        assert_eq!(frame.material_ids(), vec![material_id]);
         assert!((prepared.normal.dot(prepared.tangent)).abs() < 1.0e-6);
         assert!((prepared.normal.dot(prepared.bitangent)).abs() < 1.0e-6);
     }
