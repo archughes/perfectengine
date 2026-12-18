@@ -535,7 +535,7 @@ mod tests {
             .transformed(Vec3::new(-0.35, 0.0, 0.0), Vec3::ZERO, 1.0)
             .unwrap();
         scene.object_mut(1).unwrap().replace_field(replacement).unwrap();
-        assert!(scene.cached_surfels(&sampler, bounds).is_none());
+        assert!(scene.cached_surfels(&initial_sampler, bounds).is_none());
 
         assert!(scene.remove_object(0).is_some());
         assert_eq!(scene.object_count(), 1);
