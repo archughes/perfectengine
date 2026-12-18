@@ -124,6 +124,7 @@ struct SceneVisibilityCache {
     object_count: usize,
     node_count: usize,
     structure_signature: Vec<(u64, bool)>,
+    transform_signature: Vec<SceneTransform>,
     tree: SurfelClusterTree,
 }
 
@@ -245,6 +246,34 @@ impl ProceduralScene {
         bounds: Aabb,
         build_config: ClusterBuildConfig,
     ) -> Result<Option<&SurfelClusterTree>, VisibilityError> {
+        let mut field_revisions = Vec::new();
+        let mut structure_signature = Vec::new();
+        let mut transform_signature = Vec::new();
+        for root in &self.roots {
+            collect_field_revisions(root, &mut field_revisions);
+            collect_scene_structure(root, &mut structure_signature);
+            collect_scene_transforms(root, &mut transform_signature);
+        }
+
+        let object_count = self.object_count();
+        let node_count = self.roots.iter().map(count_scene_nodes).sum::<usize>();
+        let sampler_config = sampler.config();
+
+        // Avoid flattening/copying every surfel on the steady-state path.
+        let cache_matches = self.visibility_cache.as_ref().map_or(false, |cache| {
+            cache.build_config == build_config
+                && cache.field_revisions == field_revisions
+                && cache.sampler_config == sampler_config
+                && cache.bounds == bounds
+                && cache.object_count == object_count
+                && cache.node_count == node_count
+                && cache.structure_signature == structure_signature
+                && cache.transform_signature == transform_signature
+        });
+        if cache_matches {
+            return Ok(self.visibility_cache.as_ref().map(|cache| &cache.tree));
+        }
+
         let Some(surfels) = self.cached_surfels(sampler, bounds) else {
             return Ok(None);
         };
@@ -252,18 +281,6 @@ impl ProceduralScene {
             self.visibility_cache = None;
             return Ok(None);
         }
-
-        let mut field_revisions = Vec::new();
-        for root in &self.roots {
-            collect_field_revisions(root, &mut field_revisions);
-        }
-        let object_count = self.object_count();
-        let node_count = self.roots.iter().map(count_scene_nodes).sum::<usize>();
-        let mut structure_signature = Vec::with_capacity(node_count);
-        for root in &self.roots {
-            collect_scene_structure(root, &mut structure_signature);
-        }
-        let sampler_config = sampler.config();
 
         let must_rebuild = self.visibility_cache.as_ref().map_or(true, |cache| {
             cache.build_config != build_config
@@ -287,6 +304,7 @@ impl ProceduralScene {
                 object_count,
                 node_count,
                 structure_signature,
+                transform_signature,
                 tree,
             });
         } else if let Some(cache) = self.visibility_cache.as_mut() {
@@ -294,6 +312,7 @@ impl ProceduralScene {
                 cache.tree.refit(&surfels)?;
                 cache.source_surfels = surfels;
             }
+            cache.transform_signature = transform_signature;
         }
 
         Ok(self.visibility_cache.as_ref().map(|cache| &cache.tree))
@@ -317,6 +336,13 @@ fn collect_field_revisions(node: &SceneNode, revisions: &mut Vec<u64>) {
     }
     for child in &node.children {
         collect_field_revisions(child, revisions);
+    }
+}
+
+fn collect_scene_transforms(node: &SceneNode, transforms: &mut Vec<SceneTransform>) {
+    transforms.push(node.transform);
+    for child in &node.children {
+        collect_scene_transforms(child, transforms);
     }
 }
 
