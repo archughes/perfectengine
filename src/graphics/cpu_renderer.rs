@@ -106,7 +106,9 @@ impl Renderer<'_> for CpuRenderer<'_> {
     }
 }
 
-pub(crate) fn render_cpu_frame(
+/// Renders a legacy Pixel frame into an off-screen RGBA buffer.
+/// Exposed for benchmark and image-comparison clients that need the exact CPU reference path.
+pub fn render_cpu_frame(
     pixels: &[Pixel],
     view_state: &ViewState,
     light: &Light,
