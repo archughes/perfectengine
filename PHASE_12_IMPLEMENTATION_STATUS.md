@@ -951,17 +951,7 @@ The previous benchmark-only `dead_code` allowances were not the preferred final 
 - The benchmark imports `graphics` and `types` from the same library instead of path-including duplicate module trees.
 - Removed the benchmark's path-based module declarations and associated broad lint allowances.
 
-This is intended to eliminate false-positive dead-code warnings caused by compiling partial copies of application modules as a benchmark binary, while leaving genuinely unused private code visible to the compiler. It has been committed but **not yet validated on Windows**. No claim is made that the warning count is now zero.
-
-Current validation required:
-
-```powershell
-git pull --ff-only
-cargo test --all-targets
-cargo build --release
-```
-
-If warnings remain after this library-target change, address the remaining genuinely unused items individually rather than restoring blanket `dead_code` suppression.
+This eliminates false-positive dead-code warnings caused by compiling partial copies of application modules as a benchmark binary, while leaving genuinely unused private code visible to the compiler. The user subsequently reported that the Windows all-target test and release build were green with **no warnings** after the benchmark API visibility corrections at commit `9d53526`. That confirms the library-target cleanup. The later proxy-coverage algorithm change remains separately pending Windows validation.
 
 
 ## Windows validation feedback — benchmark API visibility
