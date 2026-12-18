@@ -53,7 +53,7 @@ Most fixtures sample one implicit field and its exposed zero set. `independent-o
 - Run Phase 11 on Windows/Vulkan/GTX 650/driver 475.14.
 - Inspect all CPU/GPU/difference captures and new fixture reports, including maximum and contour errors.
 - Perform interactive camera/light/resize/minimize/restore/shutdown checks for native and legacy GPU.
-- Add independent multi-object depth-layer qualification and any additional cavity/scale variants exposed by review.
+- Inspect the independent multi-object depth-layer captures; add coplanar tie-breaking or production scene-graph coverage if visual review shows it is needed.
 - Fix demonstrated defects and document accepted limitations with reproduction scenes.
 
 ## Exit status
