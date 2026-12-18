@@ -258,7 +258,7 @@ fn select_procedural_scene(
         viewport_height,
     );
 
-    let selection = {
+    let (selection, cluster_count) = {
         let tree = match runtime.scene.cached_visibility_tree(
             &runtime.sampler,
             runtime.bounds,
@@ -267,21 +267,13 @@ fn select_procedural_scene(
             Ok(Some(tree)) => tree,
             Ok(None) | Err(_) => return fallback(),
         };
-        match tree.select(view, selection_config) {
+        let cluster_count = tree.cluster_count();
+        let selection = match tree.select(view, selection_config) {
             Ok(selection) => selection,
             Err(_) => return fallback(),
-        }
+        };
+        (selection, cluster_count)
     };
-
-    let cluster_count = runtime.scene
-        .cached_visibility_tree(
-            &runtime.sampler,
-            runtime.bounds,
-            ClusterBuildConfig::default(),
-        )
-        .ok()
-        .flatten()
-        .map_or(0, SurfelClusterTree::cluster_count);
 
     let selected = selection.surfels.into_iter().map(|surfel| RenderSurfel {
         position: SurfelVec3::new(surfel.position.x, surfel.position.y, surfel.position.z),
@@ -523,6 +515,75 @@ mod tests {
         let (selected, stats, _) = selector.select(&view_state(), 64, 64);
         assert_eq!(stats.collapsed_clusters, 0);
         assert_eq!(selected, source);
+    }
+
+    #[test]
+    fn procedural_runtime_consumes_the_scene_owned_visibility_cache() {
+        use crate::geometry::{
+            cache::ProceduralGeometry,
+            implicit::{FieldProgram, Vec3},
+            sampling::{Aabb, AdaptiveSurfelSampler, SamplerConfig},
+            scene::{ProceduralScene, SceneTransform},
+            visibility::{ClusterBuildConfig, SelectionConfig},
+        };
+
+        let field = FieldProgram::sphere(Vec3::ZERO, 0.42, 3).unwrap();
+        let mut scene = ProceduralScene::with_objects([
+            ProceduralGeometry::new(field),
+        ]);
+        let sampler = AdaptiveSurfelSampler::new(SamplerConfig::for_error(0.12)).unwrap();
+        let bounds = Aabb::new(
+            Vec3::new(-1.0, -1.0, -1.0),
+            Vec3::new(1.0, 1.0, 1.0),
+        ).unwrap();
+        scene.rebuild_surfels(&sampler, bounds).unwrap();
+
+        let source = scene.cached_surfels(&sampler, bounds).unwrap();
+        let source_count = source.len();
+        let mut runtime = ProceduralSceneRuntime {
+            scene,
+            sampler,
+            bounds,
+            build_config: ClusterBuildConfig::default(),
+            fallback_surfels: source.into_iter().map(|surfel| RenderSurfel {
+                position: SurfelVec3::new(surfel.position.x, surfel.position.y, surfel.position.z),
+                normal: SurfelVec3::new(surfel.normal.x, surfel.normal.y, surfel.normal.z),
+                radius: surfel.radius,
+                color: material_color(surfel.material_id),
+            }).collect(),
+        };
+
+        let mut fixed_density = SelectionConfig::default();
+        fixed_density.target_projected_diameter_pixels = 0.0001;
+        let (selected, stats, nodes) = select_procedural_scene(
+            &mut runtime,
+            &view_state(),
+            64,
+            64,
+            fixed_density,
+        );
+        assert!(nodes > 0);
+        assert_eq!(stats.input_surfels, source_count);
+        assert_eq!(selected.len(), stats.output_surfels);
+        assert!(selected.iter().all(|surfel| surfel.color == material_color(3)));
+
+        // A transform-only update is reflected through the scene cache refit path.
+        runtime.scene.root_mut(0).unwrap().set_transform(SceneTransform::new(
+            Vec3::new(0.05, 0.0, 0.0),
+            Vec3::ZERO,
+            1.0,
+        ));
+        runtime.scene.rebuild_surfels(&runtime.sampler, runtime.bounds).unwrap();
+        let (moved, moved_stats, moved_nodes) = select_procedural_scene(
+            &mut runtime,
+            &view_state(),
+            64,
+            64,
+            fixed_density,
+        );
+        assert_eq!(moved_nodes, nodes);
+        assert_eq!(moved_stats.input_surfels, source_count);
+        assert_eq!(moved.len(), moved_stats.output_surfels);
     }
 
     #[test]
