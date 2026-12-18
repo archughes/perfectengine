@@ -45,6 +45,7 @@ struct BatchParams {
 @group(0) @binding(2) var<storage, read_write> depth_buffer: array<atomic<u32>>;
 @group(0) @binding(3) var<storage, read_write> owner_buffer: array<atomic<u32>>;
 @group(0) @binding(4) var<uniform> batch: BatchParams;
+@group(0) @binding(5) var<storage, read_write> transparency_buffer: array<atomic<u32>>;
 
 fn ordered_float_bits(value: f32) -> u32 {
     // CPU depth comparison treats negative and positive zero as equal.
@@ -55,7 +56,14 @@ fn ordered_float_bits(value: f32) -> u32 {
     return bits ^ 0x80000000u;
 }
 
-fn write_coverage(x: i32, y: i32, depth_key: u32, global_index: u32, owner_mode: bool) {
+fn write_coverage(
+    x: i32,
+    y: i32,
+    depth_key: u32,
+    global_index: u32,
+    alpha: f32,
+    stage: u32
+) {
     let width = i32(uniforms.canvas_width);
     let height = i32(uniforms.canvas_height);
     if (x < 0 || y < 0 || x >= width || y >= height) {
@@ -63,16 +71,37 @@ fn write_coverage(x: i32, y: i32, depth_key: u32, global_index: u32, owner_mode:
     }
 
     let index = u32(y * width + x);
-    if (owner_mode) {
-        if (atomicLoad(&depth_buffer[index]) == depth_key) {
+    let pixel_count = u32(width * height);
+    let opaque_depth = atomicLoad(&depth_buffer[index]);
+    let is_translucent = alpha > 0.0 && alpha < 1.0;
+
+    if (stage == 0u) {
+        if (alpha >= 1.0) {
+            atomicMax(&depth_buffer[index], depth_key);
+        }
+    } else if (stage == 1u) {
+        if (alpha >= 1.0 && opaque_depth == depth_key) {
             atomicMin(&owner_buffer[index], global_index);
         }
-    } else {
-        atomicMax(&depth_buffer[index], depth_key);
+    } else if (stage == 2u) {
+        // Transparent fragments behind or exactly coplanar with an opaque
+        // fragment are hidden. The greatest remaining depth is nearest.
+        if (is_translucent && depth_key > opaque_depth) {
+            atomicMax(&transparency_buffer[index], depth_key);
+        }
+    } else if (stage == 3u) {
+        if (is_translucent
+            && depth_key > opaque_depth
+            && atomicLoad(&transparency_buffer[index]) == depth_key)
+        {
+            // Equal-depth transparent fragments use the lowest global index,
+            // exactly matching the CPU renderer's first-input-wins rule.
+            atomicMin(&transparency_buffer[pixel_count + index], global_index);
+        }
     }
 }
 
-fn visit_footprint(surfel: TransformedSurfel, local_index: u32, owner_mode: bool) {
+fn visit_footprint(surfel: TransformedSurfel, local_index: u32, stage: u32) {
     let screen = surfel.screen_depth_scale;
     if (screen.w == 0.0) {
         return;
@@ -80,10 +109,11 @@ fn visit_footprint(surfel: TransformedSurfel, local_index: u32, owner_mode: bool
 
     let depth_key = ordered_float_bits(screen.z);
     let global_index = batch.base_index + local_index;
+    let alpha = clamp(surfel.color.a, 0.0, 1.0);
 
     // Match the CPU reference's crisp one-pixel representation below 0.75 px.
     if (surfel.world_position_radius.w * abs(screen.w) < 0.75) {
-        write_coverage(i32(screen.x - 0.5), i32(screen.y - 0.5), depth_key, global_index, owner_mode);
+        write_coverage(i32(screen.x - 0.5), i32(screen.y - 0.5), depth_key, global_index, alpha, stage);
         return;
     }
 
@@ -125,7 +155,7 @@ fn visit_footprint(surfel: TransformedSurfel, local_index: u32, owner_mode: bool
             }
 
             if (inside) {
-                write_coverage(x, y, depth_key, global_index, owner_mode);
+                write_coverage(x, y, depth_key, global_index, alpha, stage);
             }
         }
     }
@@ -136,7 +166,7 @@ fn depth_main(@builtin(global_invocation_id) id: vec3<u32>) {
     if (id.x >= arrayLength(&surfels)) {
         return;
     }
-    visit_footprint(surfels[id.x], id.x, false);
+    visit_footprint(surfels[id.x], id.x, 0u);
 }
 
 @compute @workgroup_size(64, 1, 1)
@@ -144,5 +174,21 @@ fn owner_main(@builtin(global_invocation_id) id: vec3<u32>) {
     if (id.x >= arrayLength(&surfels)) {
         return;
     }
-    visit_footprint(surfels[id.x], id.x, true);
+    visit_footprint(surfels[id.x], id.x, 1u);
+}
+
+@compute @workgroup_size(64, 1, 1)
+fn transparent_depth_main(@builtin(global_invocation_id) id: vec3<u32>) {
+    if (id.x >= arrayLength(&surfels)) {
+        return;
+    }
+    visit_footprint(surfels[id.x], id.x, 2u);
+}
+
+@compute @workgroup_size(64, 1, 1)
+fn transparent_owner_main(@builtin(global_invocation_id) id: vec3<u32>) {
+    if (id.x >= arrayLength(&surfels)) {
+        return;
+    }
+    visit_footprint(surfels[id.x], id.x, 3u);
 }
