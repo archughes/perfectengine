@@ -119,6 +119,23 @@ impl PreparedSurfel {
     }
 }
 
+fn replace_prepared_surfels(
+    prepared: &mut Vec<PreparedSurfel>,
+    has_translucent_surfels: &mut bool,
+    new_surfels: impl IntoIterator<Item = RenderSurfel>,
+) {
+    // Keep the existing allocation across adaptive frame updates.
+    prepared.clear();
+    let mut has_translucent = false;
+    for surfel in new_surfels {
+        if let Some(surfel) = PreparedSurfel::from_render_surfel(surfel) {
+            has_translucent |= prepared_surfel_is_translucent(&surfel);
+            prepared.push(surfel);
+        }
+    }
+    *has_translucent_surfels = has_translucent;
+}
+
 pub struct SurfelRenderer<'a> {
     canvas: sdl2::render::Canvas<sdl2::video::Window>,
     #[allow(dead_code)]
@@ -322,11 +339,11 @@ impl Renderer<'_> for SurfelRenderer<'_> {
     }
 
     fn replace_surfels(&mut self, new_surfels: Vec<RenderSurfel>) {
-        self.surfels = new_surfels
-            .into_iter()
-            .filter_map(PreparedSurfel::from_render_surfel)
-            .collect();
-        self.has_translucent_surfels = self.surfels.iter().any(prepared_surfel_is_translucent);
+        replace_prepared_surfels(
+            &mut self.surfels,
+            &mut self.has_translucent_surfels,
+            new_surfels,
+        );
     }
 
     fn set_hud(&mut self, hud: HudState) {
@@ -780,6 +797,35 @@ mod tests {
 
     fn occupied_pixels(frame: &[u8]) -> usize {
         frame.chunks_exact(4).filter(|pixel| pixel[0] > 0).count()
+    }
+
+    #[test]
+    fn replacing_surfels_reuses_storage_and_refreshes_transparency_state() {
+        let mut prepared = Vec::with_capacity(16);
+        let mut has_translucent = false;
+        replace_prepared_surfels(
+            &mut prepared,
+            &mut has_translucent,
+            vec![
+                surfel(SurfelVec3::new(0.0, 0.0, 1.0), 0.0),
+                RenderSurfel {
+                    color: [0.0, 1.0, 0.0, 0.5],
+                    ..surfel(SurfelVec3::new(0.0, 0.0, 1.0), 0.0)
+                },
+            ],
+        );
+        assert_eq!(prepared.len(), 2);
+        assert!(has_translucent);
+        let original_capacity = prepared.capacity();
+
+        replace_prepared_surfels(
+            &mut prepared,
+            &mut has_translucent,
+            vec![surfel(SurfelVec3::new(0.0, 0.0, 1.0), 0.0)],
+        );
+        assert_eq!(prepared.len(), 1);
+        assert!(prepared.capacity() >= original_capacity);
+        assert!(!has_translucent);
     }
 
     #[test]
