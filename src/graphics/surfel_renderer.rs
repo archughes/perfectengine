@@ -1019,7 +1019,7 @@ mod tests {
         render_surfel_frame, shade_surfel,
     };
     use crate::graphics::operations::Operations;
-    use crate::types::{light::Light, view_state::ViewState};
+    use crate::types::{light::{Light, LightingModel}, view_state::ViewState};
 
     fn view_state() -> ViewState {
         ViewState {
@@ -1088,6 +1088,34 @@ mod tests {
         assert_eq!(frame.material_ids(), vec![material_id]);
         assert!((prepared.normal.dot(prepared.tangent)).abs() < 1.0e-6);
         assert!((prepared.normal.dot(prepared.bitangent)).abs() < 1.0e-6);
+    }
+
+    #[test]
+    fn cpu_reference_selects_ggx_without_changing_legacy_default() {
+        use super::ResolvedMaterialSurfel;
+        use crate::types::material::MaterialId;
+
+        let material = ResolvedMaterialSurfel {
+            material_id: MaterialId(1),
+            position: SurfelVec3::new(0.0, 0.0, 0.0),
+            normal: SurfelVec3::new(0.0, 0.0, 1.0),
+            radius: 2.0,
+            base_color: [0.8, 0.2, 0.1],
+            opacity: 1.0,
+            roughness: 0.5,
+            metallic: 0.2,
+            specular: 1.0,
+        };
+        let mut frame = SurfelFrameRenderer::new_materials(&[material], 16, 16, true);
+        let legacy = frame.render(&view_state(), &light()).to_vec();
+        frame.set_lighting_model(LightingModel::Ggx);
+        let ggx = frame.render(&view_state(), &light()).to_vec();
+
+        let center = (8 * 16 + 8) * 4;
+        assert!(legacy[center] > 0);
+        assert!(ggx[center] > 0);
+        assert_ne!(legacy[center..center + 4], ggx[center..center + 4]);
+        assert!(ggx[center + 3] < legacy[center + 3]);
     }
 
     #[test]
