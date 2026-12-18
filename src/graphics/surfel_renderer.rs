@@ -420,6 +420,7 @@ impl SurfelFrameRenderer {
             surfels,
             has_translucent_surfels,
             normal_lighting,
+            lighting_model: LightingModel::Legacy,
             canvas_width,
             canvas_height,
             depth_buffer: vec![f32::NEG_INFINITY; pixel_count],
