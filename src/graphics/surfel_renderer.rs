@@ -516,6 +516,22 @@ impl Renderer<'_> for SurfelRenderer<'_> {
         self.surfels.extend(prepared);
     }
 
+    fn load_material_surfels(
+        &mut self,
+        new_surfels: Vec<MaterialRenderSurfel>,
+        materials: crate::types::material::MaterialTable,
+    ) {
+        let prepared: Vec<PreparedSurfel> = resolve_material_surfel_records(
+            new_surfels,
+            &materials,
+        ).into_iter()
+            .filter_map(PreparedSurfel::from_resolved_material_surfel)
+            .collect();
+        self.has_translucent_surfels |=
+            prepared.iter().any(prepared_surfel_is_translucent);
+        self.surfels.extend(prepared);
+    }
+
     fn replace_surfels(&mut self, new_surfels: Vec<RenderSurfel>) {
         replace_prepared_surfels(
             &mut self.surfels,
