@@ -254,6 +254,7 @@ pub enum VisibilityError {
     InvalidSelectionConfig,
     InvalidView,
     InvalidSurfel { index: usize },
+    SourceCountMismatch { expected: usize, actual: usize },
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -350,20 +351,7 @@ impl SurfelClusterTree {
         if config.leaf_capacity < 2 || config.max_depth > 32 {
             return Err(VisibilityError::InvalidBuildConfig);
         }
-        for (index, surfel) in surfels.iter().enumerate() {
-            if !surfel.position.x.is_finite()
-                || !surfel.position.y.is_finite()
-                || !surfel.position.z.is_finite()
-                || !surfel.normal.x.is_finite()
-                || !surfel.normal.y.is_finite()
-                || !surfel.normal.z.is_finite()
-                || surfel.normal.normalized().is_none()
-                || !surfel.radius.is_finite()
-                || surfel.radius <= 0.0
-            {
-                return Err(VisibilityError::InvalidSurfel { index });
-            }
-        }
+        validate_source_surfels(surfels)?;
 
         let source_surfels = surfels.to_vec();
         let mut tree = Self {
@@ -383,6 +371,44 @@ impl SurfelClusterTree {
 
     pub fn cluster_count(&self) -> usize {
         self.nodes.len()
+    }
+
+    /// Replaces the source snapshot and recomputes every node's conservative metadata
+    /// without rebuilding or re-sorting the hierarchy.
+    ///
+    /// The source count must remain unchanged. The existing spatial partition is retained,
+    /// so this is appropriate for coherent deformation and rigid per-surfel edits; callers
+    /// should rebuild the tree after topology changes or large deformations that make the
+    /// original partition spatially unrepresentative. Invalid input leaves the tree intact.
+    pub fn refit(&mut self, surfels: &[Surfel]) -> Result<(), VisibilityError> {
+        let expected = self.source_surfels.len();
+        if surfels.len() != expected {
+            return Err(VisibilityError::SourceCountMismatch {
+                expected,
+                actual: surfels.len(),
+            });
+        }
+        validate_source_surfels(surfels)?;
+
+        self.source_surfels.copy_from_slice(surfels);
+        for node_index in (0..self.nodes.len()).rev() {
+            let node = self.nodes[node_index];
+            let start = node.source_start;
+            let end = start + node.source_count;
+            let metadata = cluster_metadata(
+                &self.source_surfels,
+                &self.ordered_source_indices[start..end],
+            );
+            let node = &mut self.nodes[node_index];
+            node.representative = metadata.representative;
+            node.support_radius = metadata.support_radius;
+            node.normal_cone_cos = metadata.normal_cone_cos;
+            node.uniform_material = metadata.uniform_material;
+            node.first_source_index = metadata.first_source_index;
+            node.bounds_minimum = metadata.minimum;
+            node.bounds_maximum = metadata.maximum;
+        }
+        Ok(())
     }
 
     pub fn select(
@@ -692,6 +718,24 @@ fn record_rejection(stats: &mut DepthRejectionStats, reason: RejectionReason) {
             stats.invalid_representative_normal += 1;
         }
     }
+}
+
+fn validate_source_surfels(surfels: &[Surfel]) -> Result<(), VisibilityError> {
+    for (index, surfel) in surfels.iter().enumerate() {
+        if !surfel.position.x.is_finite()
+            || !surfel.position.y.is_finite()
+            || !surfel.position.z.is_finite()
+            || !surfel.normal.x.is_finite()
+            || !surfel.normal.y.is_finite()
+            || !surfel.normal.z.is_finite()
+            || surfel.normal.normalized().is_none()
+            || !surfel.radius.is_finite()
+            || surfel.radius <= 0.0
+        {
+            return Err(VisibilityError::InvalidSurfel { index });
+        }
+    }
+    Ok(())
 }
 
 struct ClusterMetadata {
