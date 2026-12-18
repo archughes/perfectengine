@@ -647,98 +647,99 @@ impl GpuSurfelFrameRenderer {
         }
 
         // Opaque-only production frames bypass the three transparency passes.
-        // Profiled qualification still records empty-stage timings as baselines.
+        // Profiled qualification records the empty stages so timestamp indices remain stable.
         if self.has_translucent_surfels || profiler.is_some() {
-            // Select the nearest translucent surface that is in front of the
-            // nearest opaque surface. This remains order-independent in dispatch.
+            // Find the nearest translucent surface in front of the nearest opaque surface.
             if self.group_batch_dispatches || self.batches.is_empty() {
-            let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
-                label: Some("Rasterize Native Transparent Depth"),
-                timestamp_writes: compute_pass_timestamp_writes(profiler, Some(10), Some(11)),
-            });
-            if self.has_translucent_surfels {
-                pass.set_pipeline(&self.pipelines.transparent_depth);
-                for batch in &self.batches {
-                    pass.set_bind_group(0, &batch.transparent_depth_bind_group, &[]);
-                    pass.dispatch_workgroups(workgroups_for(batch.surfel_count), 1, 1);
-                }
-            }
-        } else {
-            let batch_count = self.batches.len();
-            for (index, batch) in self.batches.iter().enumerate() {
-                let beginning = if index == 0 { Some(10) } else { None };
-                let end = if index + 1 == batch_count { Some(11) } else { None };
                 let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
                     label: Some("Rasterize Native Transparent Depth"),
-                    timestamp_writes: compute_pass_timestamp_writes(profiler, beginning, end),
+                    timestamp_writes: compute_pass_timestamp_writes(profiler, Some(10), Some(11)),
                 });
                 if self.has_translucent_surfels {
                     pass.set_pipeline(&self.pipelines.transparent_depth);
-                    pass.set_bind_group(0, &batch.transparent_depth_bind_group, &[]);
-                    pass.dispatch_workgroups(workgroups_for(batch.surfel_count), 1, 1);
+                    for batch in &self.batches {
+                        pass.set_bind_group(0, &batch.transparent_depth_bind_group, &[]);
+                        pass.dispatch_workgroups(workgroups_for(batch.surfel_count), 1, 1);
+                    }
+                }
+            } else {
+                let batch_count = self.batches.len();
+                for (index, batch) in self.batches.iter().enumerate() {
+                    let beginning = if index == 0 { Some(10) } else { None };
+                    let end = if index + 1 == batch_count { Some(11) } else { None };
+                    let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
+                        label: Some("Rasterize Native Transparent Depth"),
+                        timestamp_writes: compute_pass_timestamp_writes(profiler, beginning, end),
+                    });
+                    if self.has_translucent_surfels {
+                        pass.set_pipeline(&self.pipelines.transparent_depth);
+                        pass.set_bind_group(0, &batch.transparent_depth_bind_group, &[]);
+                        pass.dispatch_workgroups(workgroups_for(batch.surfel_count), 1, 1);
+                    }
                 }
             }
-        }
 
-        if self.group_batch_dispatches || self.batches.is_empty() {
-            let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
-                label: Some("Resolve Native Transparent Ownership"),
-                timestamp_writes: compute_pass_timestamp_writes(profiler, Some(12), Some(13)),
-            });
-            if self.has_translucent_surfels {
-                pass.set_pipeline(&self.pipelines.transparent_owner);
-                for batch in &self.batches {
-                    pass.set_bind_group(0, &batch.transparent_owner_bind_group, &[]);
-                    pass.dispatch_workgroups(workgroups_for(batch.surfel_count), 1, 1);
-                }
-            }
-        } else {
-            let batch_count = self.batches.len();
-            for (index, batch) in self.batches.iter().enumerate() {
-                let beginning = if index == 0 { Some(12) } else { None };
-                let end = if index + 1 == batch_count { Some(13) } else { None };
+            // Resolve exact-depth transparent ties to the earliest global surfel index.
+            if self.group_batch_dispatches || self.batches.is_empty() {
                 let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
                     label: Some("Resolve Native Transparent Ownership"),
-                    timestamp_writes: compute_pass_timestamp_writes(profiler, beginning, end),
+                    timestamp_writes: compute_pass_timestamp_writes(profiler, Some(12), Some(13)),
                 });
                 if self.has_translucent_surfels {
                     pass.set_pipeline(&self.pipelines.transparent_owner);
-                    pass.set_bind_group(0, &batch.transparent_owner_bind_group, &[]);
-                    pass.dispatch_workgroups(workgroups_for(batch.surfel_count), 1, 1);
+                    for batch in &self.batches {
+                        pass.set_bind_group(0, &batch.transparent_owner_bind_group, &[]);
+                        pass.dispatch_workgroups(workgroups_for(batch.surfel_count), 1, 1);
+                    }
+                }
+            } else {
+                let batch_count = self.batches.len();
+                for (index, batch) in self.batches.iter().enumerate() {
+                    let beginning = if index == 0 { Some(12) } else { None };
+                    let end = if index + 1 == batch_count { Some(13) } else { None };
+                    let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
+                        label: Some("Resolve Native Transparent Ownership"),
+                        timestamp_writes: compute_pass_timestamp_writes(profiler, beginning, end),
+                    });
+                    if self.has_translucent_surfels {
+                        pass.set_pipeline(&self.pipelines.transparent_owner);
+                        pass.set_bind_group(0, &batch.transparent_owner_bind_group, &[]);
+                        pass.dispatch_workgroups(workgroups_for(batch.surfel_count), 1, 1);
+                    }
                 }
             }
-        }
 
-        if self.group_batch_dispatches || self.batches.is_empty() {
-            let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
-                label: Some("Blend Native Transparent Pixels"),
-                timestamp_writes: compute_pass_timestamp_writes(profiler, Some(14), Some(15)),
-            });
-            if self.has_translucent_surfels {
-                pass.set_pipeline(&self.pipelines.transparent_resolve);
-                for batch in &self.batches {
-                    pass.set_bind_group(0, &batch.transparent_resolve_bind_group, &[]);
-                    pass.dispatch_workgroups(workgroups_for(batch.surfel_count), 1, 1);
-                }
-            }
-        } else {
-            let batch_count = self.batches.len();
-            for (index, batch) in self.batches.iter().enumerate() {
-                let beginning = if index == 0 { Some(14) } else { None };
-                let end = if index + 1 == batch_count { Some(15) } else { None };
+            // Composite the selected single translucent layer over opaque/background pixels.
+            if self.group_batch_dispatches || self.batches.is_empty() {
                 let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
                     label: Some("Blend Native Transparent Pixels"),
-                    timestamp_writes: compute_pass_timestamp_writes(profiler, beginning, end),
+                    timestamp_writes: compute_pass_timestamp_writes(profiler, Some(14), Some(15)),
                 });
                 if self.has_translucent_surfels {
                     pass.set_pipeline(&self.pipelines.transparent_resolve);
-                    pass.set_bind_group(0, &batch.transparent_resolve_bind_group, &[]);
-                    pass.dispatch_workgroups(workgroups_for(batch.surfel_count), 1, 1);
+                    for batch in &self.batches {
+                        pass.set_bind_group(0, &batch.transparent_resolve_bind_group, &[]);
+                        pass.dispatch_workgroups(workgroups_for(batch.surfel_count), 1, 1);
+                    }
+                }
+            } else {
+                let batch_count = self.batches.len();
+                for (index, batch) in self.batches.iter().enumerate() {
+                    let beginning = if index == 0 { Some(14) } else { None };
+                    let end = if index + 1 == batch_count { Some(15) } else { None };
+                    let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
+                        label: Some("Blend Native Transparent Pixels"),
+                        timestamp_writes: compute_pass_timestamp_writes(profiler, beginning, end),
+                    });
+                    if self.has_translucent_surfels {
+                        pass.set_pipeline(&self.pipelines.transparent_resolve);
+                        pass.set_bind_group(0, &batch.transparent_resolve_bind_group, &[]);
+                        pass.dispatch_workgroups(workgroups_for(batch.surfel_count), 1, 1);
+                    }
                 }
             }
         }
 
-        }
         if let Some(profiler) = profiler {
             encoder.resolve_query_set(
                 &profiler.query_set,
