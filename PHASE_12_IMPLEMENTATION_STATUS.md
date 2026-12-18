@@ -976,10 +976,36 @@ Corrections:
 - Restored `SurfelFrameRenderer::surfel_count` and made the off-screen renderer type plus its `new` / `render` methods public, matching its documented role as a benchmark and image-quality fixture API.
 - Kept the application, benchmark, and production renderer behavior unchanged.
 
-These are source-level fixes only. The complete Windows test/build has not yet been rerun, so compilation and warning status remain unverified. The next validation is:
+User-reported Windows validation after these API visibility corrections: **all targets green, release build green, no warnings**. This confirms the shared library target and benchmark API boundaries compile cleanly at commit `9d53526`. The subsequent adaptive-selection change documented below is a new unvalidated change and still needs Windows tests.
+
+## Adaptive collapse gate now measures proxy coverage error
+
+Replaced the cluster-wide projected support-diameter acceptance test with an image-space error bound that matches the actual twelve-source-proxy representation.
+
+The former gate rejected a cluster because its *entire support sphere* was wider than a threshold. That measures total patch size, not how much visible source coverage is lost when twelve source surfels represent the patch. It prevented dense but broad patches from collapsing even when the selected source representatives were close to every original source footprint.
+
+The new gate:
+- Builds the same deterministic 4-by-3 quantile representatives that will actually be rendered.
+- Assigns every source surfel to its representative in the same quantile bin and measures the maximum screen-space gap between their projected disk footprints. Subpixel samples use a 0.5 px effective radius to reflect the renderer's one-pixel crisp-splat path.
+- Uses the maximum assigned gap as a conservative upper bound: the globally nearest representative can only be closer. Each representative remains an actual source surfel, so the reduced output cannot introduce a disk that was not already in the source geometry.
+- Keeps the support sphere for conservative visibility culling. Material uniformity, normal-cone coherence, depth span, silhouette protection, and the thirteen-source minimum remain unchanged.
+
+The setting is now named `maximum_proxy_coverage_error_pixels` / `MaximumProxyCoverageErrorPixels`. The old PowerShell `-TargetPixels` parameter remains an alias for compatibility. Startup and benchmark diagnostics now report proxy-coverage error instead of projected patch diameter.
+
+The benchmark's fixed-density baseline now sets `enable_cluster_collapse: false` explicitly, so even coincident source surfels cannot be accidentally collapsed in the reference result.
+
+Regression tests cover:
+- A broad, dense planar patch that exceeds the old total support-diameter threshold but has a small proxy coverage error and may safely collapse.
+- An isolated source-footprint gap that exceeds the error budget and prevents collapse.
+- Explicit fixed-density mode preserving all source surfels even when the same cluster would otherwise qualify for collapse.
+
+**This algorithmic change is committed but not yet Windows-validated.** The next run should be:
 
 ```powershell
 git pull --ff-only
 cargo test --all-targets
 cargo build --release
+cargo run --release -- renderer=surfel-adaptive-cpu surfel-demo
 ```
+
+Check the Field Demo's input/output counts, per-depth proxy-coverage errors, and image appearance. A nonzero reduction is not a pass by itself; compare for missing patches, boundary erosion, and orbit popping before treating this as a useful adaptive result.
