@@ -382,6 +382,25 @@ impl SurfelClusterTree {
         view: VisibilityView,
         config: SelectionConfig,
     ) -> Result<SelectionResult, VisibilityError> {
+        self.select_internal(view, config, false)
+    }
+
+    /// Runs the same selector while collecting per-depth first-failure diagnostics.
+    /// Keep this separate from timed selection benchmarks.
+    pub fn select_with_diagnostics(
+        &self,
+        view: VisibilityView,
+        config: SelectionConfig,
+    ) -> Result<SelectionResult, VisibilityError> {
+        self.select_internal(view, config, true)
+    }
+
+    fn select_internal(
+        &self,
+        view: VisibilityView,
+        config: SelectionConfig,
+        collect_diagnostics: bool,
+    ) -> Result<SelectionResult, VisibilityError> {
         if !view.is_valid() {
             return Err(VisibilityError::InvalidView);
         }
@@ -402,7 +421,14 @@ impl SurfelClusterTree {
             ..VisibilityStats::default()
         };
         let mut selected = Vec::with_capacity(self.source_surfels.len());
-        self.select_node(self.root, view, config, &mut stats, &mut selected);
+        self.select_node(
+            self.root,
+            view,
+            config,
+            collect_diagnostics,
+            &mut stats,
+            &mut selected,
+        );
         selected.sort_by_key(|(source_index, _)| *source_index);
         let surfels: Vec<Surfel> = selected.into_iter().map(|(_, surfel)| surfel).collect();
         stats.output_surfels = surfels.len();
@@ -528,6 +554,7 @@ impl SurfelClusterTree {
         node_index: usize,
         view: VisibilityView,
         config: SelectionConfig,
+        collect_diagnostics: bool,
         stats: &mut VisibilityStats,
         selected: &mut Vec<(usize, Surfel)>,
     ) {
@@ -537,17 +564,23 @@ impl SurfelClusterTree {
         if !view.sphere_is_visible(node.representative.position, node.support_radius) {
             stats.culled_clusters += 1;
             stats.culled_surfels += node.source_count;
-            rejection_stats_for_depth(&mut stats.rejections_by_depth, node.depth).culled += 1;
+            if collect_diagnostics {
+                rejection_stats_for_depth(&mut stats.rejections_by_depth, node.depth).culled += 1;
+            }
             return;
         }
 
         let rejection = view.cluster_rejection_reason(&node, config);
-        let depth_stats = rejection_stats_for_depth(&mut stats.rejections_by_depth, node.depth);
-        depth_stats.visited += 1;
-        if let Some(reason) = rejection {
-            record_rejection(depth_stats, reason);
-        } else {
-            depth_stats.accepted += 1;
+        if collect_diagnostics {
+            let depth_stats = rejection_stats_for_depth(&mut stats.rejections_by_depth, node.depth);
+            depth_stats.visited += 1;
+            if let Some(reason) = rejection {
+                record_rejection(depth_stats, reason);
+            } else {
+                depth_stats.accepted += 1;
+            }
+        }
+        if rejection.is_none() {
             self.append_cluster_representatives(node, view, selected);
             stats.collapsed_clusters += 1;
             stats.represented_surfels += node.source_count;
@@ -556,8 +589,8 @@ impl SurfelClusterTree {
 
         match (node.left, node.right) {
             (Some(left), Some(right)) => {
-                self.select_node(left, view, config, stats, selected);
-                self.select_node(right, view, config, stats, selected);
+                self.select_node(left, view, config, collect_diagnostics, stats, selected);
+                self.select_node(right, view, config, collect_diagnostics, stats, selected);
             }
             _ => {
                 for order_index in node.source_start..node.source_start + node.source_count {
@@ -799,7 +832,7 @@ mod tests {
             })
             .collect();
         let tree = SurfelClusterTree::build(&source, build_config(8)).unwrap();
-        let result = tree.select(view(), SelectionConfig::default()).unwrap();
+        let result = tree.select_with_diagnostics(view(), SelectionConfig::default()).unwrap();
 
         assert_eq!(result.stats.visited_clusters, 1);
         assert_eq!(result.stats.collapsed_clusters, 0);
