@@ -104,6 +104,7 @@ pub fn interactive_fixture_names() -> &'static [&'static str] {
         "Teapot",
         "Cube",
         "Field Demo",
+        "Transparency: Single Layer",
         "Sphere",
         "Rounded Box",
         "Capsule",
@@ -122,7 +123,7 @@ pub fn interactive_fixture_names() -> &'static [&'static str] {
         "Independent Overlap Layers",
         "Procedural Object Scene",
         "Coplanar Depth Tie",
-        "Translucent Single Layer",
+        "Transparency: Single Layer",
         "Scale Sweep",
         "Closed Cavity Shell",
         "Enclosed Channel",
@@ -178,7 +179,7 @@ pub fn build_interactive_fixture(name: &str) -> Result<Vec<Surfel>, String> {
         "Enclosed Channel" => {
             sample_scaled_interactive_field(enclosed_channel_field()?, 100.0, 2.0)
         }
-        "Coplanar Depth Tie" | "Translucent Single Layer" => {
+        "Coplanar Depth Tie" | "Transparency: Single Layer" => {
             Err(format!("{name} is a renderer-authored fixture"))
         }
         _ => Err(format!("Unknown interactive fixture: {name}")),
@@ -607,7 +608,11 @@ mod tests {
         assert_eq!(sorted.len(), catalogue.len());
         assert!(catalogue.contains(&"Default Scene (Teapot + Cube)"));
         assert!(catalogue.contains(&"Coplanar Depth Tie"));
-        assert!(catalogue.contains(&"Translucent Single Layer"));
+        assert!(catalogue.contains(&"Transparency: Single Layer"));
+        assert!(
+            catalogue.iter().position(|name| *name == "Transparency: Single Layer").unwrap() < 12,
+            "the transparency fixture must remain on the dropdown's first page"
+        );
         assert!(catalogue.contains(&"Closed Cavity Shell"));
         assert!(catalogue.contains(&"Enclosed Channel"));
         assert!(catalogue.contains(&"Benchmark: Synthetic Cube"));
