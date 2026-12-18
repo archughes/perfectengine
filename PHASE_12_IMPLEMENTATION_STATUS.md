@@ -1,9 +1,10 @@
 # Phase 12 — Adaptive Surfel Density and Visibility
 
-**Status:** 12A/12B CPU selector prototype and Phase 12C comparison tooling are implemented. The latest completed Windows run passed 79 tests. Four-quadrant proxies improved the first 8 px cube comparison, but the area-equivalent-radius experiment regressed badly: front-view IoU/precision 0.486 and candidate coverage 2.06× the reference. The latest unverified code revision caps each quadrant proxy radius at the maximum original source radius in that subgroup; the conservative support sphere remains separate for culling and cluster acceptance. This new cap requires Windows build/test and image qualification. Native WGPU and end-to-end costs remain unqualified.  
+**Status:** 12A/12B CPU selector prototype and Phase 12C comparison tooling are implemented. The latest user-reported Windows run passed 79 tests and qualified the maximum-source-radius quadrant proxies on Synthetic Cube at 8 px. Front-view image agreement improved to 0.964 IoU with 0.966 recall and 0.998 precision, but reduction remains limited to one orientation and aggregate query-time improvement is only about 1.2%. This is promising image fidelity, not yet a useful performance result or a production qualification. Native WGPU and end-to-end costs remain unqualified.
 **Branch:** phase/12-adaptive-surfel-density-visibility  
 **Parent commit:** fc9ea6b9c92cb28cd178ce64bab7f5257b15a266  
-**Current branch head at this update:** e41807b27b74839570eddd1ce4c1e7209e01956d
+**Latest code revision tested:** 4204064320a97991191df719b65dd6846dd4e612  \
+**Documentation updates:** follow this validation record.
 
 ## Implemented in the prototype
 
@@ -108,9 +109,25 @@ This user-reported Windows benchmark ran after the area-equivalent proxy-radius 
 
 Interpretation: the area-equivalent `sqrt(sum(radius²))` formula over-counts overlapping source disk areas; it is not an estimate of their union. It worsened the image result relative to the previous subgroup-support-radius proxy. Reject this radius formula.
 
-### Latest unverified radius experiment
+### Latest tested radius cap — Synthetic Cube, 8-pixel threshold
 
-The current branch revision replaces the area-equivalent sum with the maximum original source radius in each quadrant subgroup. This guarantees a representative disk is no larger than the largest source disk it represents. It is an intentionally conservative test and may under-cover the subgroup. The cluster-wide support radius remains the separate bound for culling and cluster acceptance. This change has not yet been Windows-compiled or image-qualified.
+This is the latest user-reported Windows run, after the maximum-source-radius-per-quadrant change.
+
+- `cargo test --all-targets`: **79 passed, 0 failed**.
+- The release `phase12-visibility-benchmark` executable compiled and ran successfully.
+- Fixture construction: 2.914 ms. Source: 100,000 surfels (3.2 MB source-record estimate); 8,191 hierarchy nodes; hierarchy construction: 182.866 ms.
+- Front view: 78,890 adaptive outputs (21.11% reduction), with 1,034 collapsed clusters representing 25,246 source surfels.
+- Both front-lighting comparisons reported mask IoU **0.963933**, reference recall **0.966068**, candidate precision **0.997712**, contour p95 **0 px**, max byte error **255**, and 8,304 candidate pixels versus 8,576 reference pixels.
+  - Front-key: mean byte error 0.051830, mean shading byte error 0.020599, 1,731 differing bytes.
+  - Front-side: mean byte error 0.051548, mean shading byte error 0.008449, 1,427 differing bytes.
+- The three-quarter, grazing, and rotated views retained all 100,000 surfels (0% reduction) and produced exact CPU image comparisons under both lights: IoU/recall/precision 1.0, contour p95 0 px, and zero byte/shading differences.
+- Across four views: 400,000 visible source samples and 378,890 adaptive outputs, for **5.28% aggregate selected-count reduction**.
+- Aggregate selector query time: **176.358 ms fixed vs. 174.234 ms adaptive** (about 1.2% lower). Per-view results were mixed: front 39.396/39.399 ms, three-quarter 39.720/43.696 ms, grazing 47.749/49.055 ms, rotated 49.494/42.084 ms. Hierarchy build time is additional.
+- The 32-step membership orbit reported maximum adjacent count delta **21,121** and maximum Jaccard churn **28.14%**. Selection alternates between roughly 78.9k and 100k outputs at threshold crossings. No temporal image comparison was run.
+
+Interpretation: maximum-source-radius proxies reverse most of the area-sum regression. Compared with the area-equivalent-radius run, front-view IoU rises from 0.485535 to 0.963933, and candidate coverage falls from 17,663 to 8,304 pixels (the fixed reference has 8,576). The new result has high precision and no measured contour displacement, but recall is 0.966, so some reference mask pixels are still absent. The max byte error remains 255 despite very low mean errors; this outlier should not be hidden by the averages. Treat this as a promising image-quality improvement, not as a formally passing quality gate until project tolerances for recall and byte outliers are explicit.
+
+The selector still reduces count only in the front view. Aggregate query time improves by only about 1.2%, while per-view timing is mixed and hierarchy construction adds 182.866 ms. This is not a demonstrated performance win. The orbit's 28.14% membership churn remains a camera-threshold diagnostic, not proof of perceptual popping; do not add hysteresis solely from it.
 
 ## Not yet qualified
 
@@ -123,19 +140,13 @@ The current branch revision replaces the area-equivalent sum with the maximum or
 
 ## Next targeted qualification
 
-The latest branch revision changes only the rendered proxy radius:
-- For each screen-space quadrant subgroup, `representative.radius = max(source_surfel.radius)`.
-- The full cluster `support_radius` remains the culling and projected-size acceptance envelope. It is not used as the render disk radius.
-- This deliberately avoids summing overlapping disk areas. It may under-cover spatially extended subgroups, so image comparison is required.
+The maximum-source-radius quadrant revision has now passed the focused Synthetic Cube 8 px Windows test and CPU image comparison. Do not repeat that exact run unless the implementation changes.
 
-Windows validation:
+Next:
+1. Establish explicit image acceptance tolerances for mask recall, precision/IoU, contour displacement, and rare max-byte outliers. The current run is strong but not automatically a pass: recall is 0.966 and max byte error is 255.
+2. Run the same comparison on representative geometry-backed Phase 11 fixtures and other synthetic profiles. Confirm the benefit is not specific to the planar front view of Synthetic Cube.
+3. Only after the image-quality gate is explicit and accepted, run a focused temporal image comparison to determine whether the large selector-membership transitions create visible popping.
+4. Measure hierarchy build/update, memory overhead, GPU upload/rebuild, native WGPU stages, and end-to-end presentation. Current query-only timing is effectively neutral and excludes hierarchy build.
+5. Keep fixed-density as the production renderer and fallback. Do not connect the selector to production until quality and end-to-end utility are demonstrated.
 
-```powershell
-git pull --ff-only
-cargo test --all-targets
-.\scripts\benchmark-phase12-visibility.ps1 -Fixture "Benchmark: Synthetic Cube" -TargetPixels 8 -RenderComparison
-```
-
-Review all eight image comparisons, particularly recall, precision, IoU, contour p95, byte error, and candidate pixel count. Also check whether front-view selected count remains reduced and whether any other view begins to reduce. If max-source-radius proxies under-cover, do not simply enlarge them by summing areas; use a raster-footprint/overlap-aware estimate or retain source surfels.
-
-Temporal image comparison remains deferred until image quality is acceptable. Full fixture matrix, native WGPU selection/upload/render costs, memory accounting, and end-to-end performance remain pending.
+The area-equivalent `sqrt(sum(radius²))` formula remains rejected. For each quadrant proxy, the current rendered radius is `max(source_surfel.radius)`; the complete cluster support radius remains separate and is used only for culling and cluster acceptance. Do not replace this with an unbounded radius sum.
