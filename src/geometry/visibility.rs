@@ -532,10 +532,10 @@ impl SurfelClusterTree {
     }
 
     /// Selects up to twelve real source surfels from deterministic 4-by-3
-    /// screen-space quantile bins and measures the worst source-footprint gap
-    /// to the nearest selected representative. Since each proxy is itself a
-    /// source surfel, selection cannot introduce a disk absent from the source
-    /// union; the returned error measures only lost source coverage.
+    /// raster-space quantile bins and measures a conservative upper bound on
+    /// the distance from each source footprint to its assigned representative's
+    /// guaranteed center pixel. Each proxy is itself a source surfel, so selection
+    /// cannot introduce a disk absent from the source union.
     fn cluster_representatives_and_error(
         &self,
         node: ClusterNode,
@@ -636,8 +636,8 @@ impl SurfelClusterTree {
                 representatives.push((best.0, self.source_surfels[best.0]));
 
                 // Each source sample is assigned to exactly one selected bin
-                // representative. Measuring this assigned gap is conservative:
-                // the nearest of all representatives can only be closer.
+                // representative. Its center pixel is guaranteed to be rendered;
+                // the source radius bounds the sample's other covered pixel centers.
                 for source in group {
                     let source_radius_pixels =
                         self.source_surfels[source.0].radius * projection_scale;
