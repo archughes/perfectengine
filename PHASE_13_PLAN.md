@@ -76,22 +76,22 @@ Each effect must have its own opt-in switch, reference fixture, quality metric, 
 
 ## 13A source-flow map and current checkpoint
 
-The existing material/color path is now mapped as follows:
+The material-aware source path is now:
 
 1. Geometry creation assigns raw u32 material IDs to geometry Surfels in the implicit-field samplers and procedural fixtures.
-2. The demo palette is the canonical conversion point. Its stable IDs 1–4 now resolve through an append-only MaterialTable; ID zero is the preserved pale default fallback. The legacy material_color adapter still returns RGBA for old callers.
-3. Geometry-to-renderer conversions occur in main.rs field_scene_surfels and geometry_surfels_to_render, and in adaptive_surfel_renderer.rs procedural-scene fallback preparation. Each currently converts material_id to RGBA and constructs the unchanged public RenderSurfel.
-4. Renderer-authored fixtures, smoke data, and Pixel adapters also construct RenderSurfel directly from RGBA. These remain legacy/default-material inputs.
-5. CPU PreparedSurfel stores RGBA; shade_surfel consumes it directly. GPU GpuSurfel packs RGBA in its fifth vec4; the transform shader copies it into TransformedSurfel.color. Opaque and transparent resolve shaders both shade that color directly.
-6. The Rust Uniforms record is 23 contiguous f32 values. The transform, raster, resolve, transparency-resolve, and clear WESL modules duplicate its declaration; current GPU surfel records are five vec4 lanes (80 bytes), transformed records six vec4 lanes (96 bytes).
+2. The demo palette is the canonical conversion point. Its stable IDs 1–4 resolve through an append-only MaterialTable; ID zero is the configured pale fallback. Unknown IDs resolve to that fallback.
+3. `main.rs` passes `MaterialRenderSurfel` records and the shared table through `Renderer::load_material_surfels`. The CPU oriented-surfel renderer and native WGPU renderer override this method; other renderers use the documented legacy RGBA adapter.
+4. CPU preparation stores stable MaterialId, base color/opacity, roughness, metallic, and specular in PreparedSurfel. `SurfelFrameRenderer::new_materials` exposes the same preparation path for deterministic off-screen qualification. The current CPU lighting equation still uses only base color and opacity.
+5. Native GPU input records carry a u32 material index in a dedicated vec4 lane. One shared MaterialTable storage buffer is bound to opaque and transparent resolve passes. The transform stage carries the ID into TransformedSurfel; both resolve shaders fetch base color and opacity from the table. Legacy RenderSurfel records use the reserved `0xffffffff` sentinel and continue shading their packed RGBA directly.
+6. Rust GPU input records are six vec4 lanes (96 bytes); transformed records are seven vec4 lanes (112 bytes). The Rust Material record remains two vec4 lanes (32 bytes). The transform, raster, opaque resolve, and transparency resolve WESL declarations are synchronized with those layouts.
 
-**Implemented checkpoint:** MaterialId, validated Material, append-only MaterialTable, legacy RGBA conversion, a canonical procedural demo table, and finite/range validation for Light. `MaterialRenderSurfel` now carries stable IDs alongside geometry, and `resolve_material_surfel_records` resolves them into `ResolvedMaterialSurfel` records retaining base color, opacity, roughness, metallic, and specular. The old `resolve_material_surfels` remains a compatibility adapter to RGBA. Tests cover parameter rejection, compatibility conversion, stable IDs/fallback, retained material parameters, material storage alignment/offsets, and the light layout. Existing RenderSurfel and GPU layouts remain untouched.
+**Implemented checkpoint:** validated Material/MaterialId/MaterialTable and Light contracts; canonical demo palette; stable-ID transport through scene adapters; material-aware CPU preparation; shared GPU material storage and lookup in opaque/transparent resolve; explicit legacy RGBA sentinel; and tests for validation, fallback, retained CPU parameters, GPU ID packing, and storage layouts. Existing RenderSurfel APIs and legacy lighting equations remain unchanged.
 
-**Remaining 13A integration:** procedural geometry adapters still call the RGBA compatibility resolver, so the new resolved records are not yet consumed by CPU preparation or native WGPU packing. Route those records through material-aware CPU preparation and a shared GPU material-table storage binding, with synchronized Rust/WESL layout and fallback tests. Only after that transport is complete should the BRDF interface be introduced. No lighting equations, render defaults, coverage, depth, or transparency behavior have changed.
+**Remaining 13A work:** adversarial review of the full transport and binding path, including shader validation and Windows build/test evidence. The current GPU shader fetches material base color and opacity; roughness, metallic, and specular are stored in the shared table but intentionally unused until 13B. No BRDF or visual shading change has been made.
 
 ## Next implementation task
 
-Integrate `ResolvedMaterialSurfel` into the CPU reference (completed) and native WGPU packing (remaining). Prefer one shared GPU MaterialTable storage buffer plus stable per-surfel material IDs over duplicating material parameters per surfel. Keep `RenderSurfel` and its legacy RGBA conversion as a separate compatibility path.
+Complete the adversarial 13A review and local validation. Then define the BRDF interface while retaining the legacy lighting path; do not start anisotropy or optional effects before isotropic CPU/WGPU parity is established.
 
 ## Phase 13A implementation contract
 
