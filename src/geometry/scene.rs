@@ -152,7 +152,7 @@ impl ProceduralScene {
             .into_iter()
             .map(|object| SceneNode::with_geometry(object, SceneTransform::IDENTITY))
             .collect();
-        Self { roots, visibility_cache: None }
+        Self { roots, visibility_cache: None, visibility_build_revision: 0 }
     }
 
     pub fn add_object(&mut self, object: ProceduralGeometry) {
