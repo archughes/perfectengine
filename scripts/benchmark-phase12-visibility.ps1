@@ -9,7 +9,8 @@ param(
     [double]$TargetError = 0.15,
     [double]$ProjectionScale = 0.0,
     [double]$TargetPixels = 2.0,
-    [double]$MaximumDepthSpan = 0.005
+    [double]$MaximumDepthSpan = 0.005,
+    [double]$MinimumNormalCosine = 0.985
 )
 
 $ErrorActionPreference = "Stop"
@@ -30,6 +31,9 @@ if ($ProjectionScale -lt 0) {
 if ($MaximumDepthSpan -le 0) {
     throw "MaximumDepthSpan must be finite and positive."
 }
+if ($MinimumNormalCosine -le 0 -or $MinimumNormalCosine -gt 1) {
+    throw "MinimumNormalCosine must be greater than 0 and at most 1."
+}
 
 Write-Host "== Phase 12: Rust test suite =="
 cargo test --all-targets
@@ -41,7 +45,8 @@ Write-Host "== Phase 12: adaptive visibility and orbit benchmark =="
 $benchmarkArgs = @(
     "--target-error", "$TargetError",
     "--target-pixels", "$TargetPixels",
-    "--maximum-depth-span", "$MaximumDepthSpan"
+    "--maximum-depth-span", "$MaximumDepthSpan",
+    "--minimum-normal-cosine", "$MinimumNormalCosine"
 )
 
 if ($ProjectionScale -gt 0) {
