@@ -2,7 +2,7 @@
 //!
 //! The model uses linear RGB. Perceptual roughness is clamped to 0.045 and
 //! squared to obtain the GGX alpha parameter. Smith masking-shadowing uses
-//! the separable height-correlated GGX G1 approximation; Fresnel uses Schlick.
+//! separable GGX G1 terms; Fresnel uses Schlick.
 //! Diffuse energy is reduced by both metallic and Fresnel reflectance.
 //!
 //! The engine's existing point-light intensity convention is intentionally
