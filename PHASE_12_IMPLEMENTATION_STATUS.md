@@ -1,6 +1,6 @@
 # Phase 12 — Adaptive Surfel Density and Visibility
 
-**Status:** 12A/12B CPU selector prototype and Phase 12C comparison tooling are implemented. Windows validation reports 78 tests passed on the prior implementation. Thin Limit Slab and Synthetic Cube at 4 px both preserve exact fixed-density CPU images by retaining all samples, but demonstrate no meaningful reduction. Synthetic Cube at 8 px and 16 px still fails image quality because a single cluster-wide disk over-expands coverage. A new unverified prototype now replaces a collapsed cluster with up to four screen-space quadrant representatives, each with its own subgroup support radius; clusters with fewer than five sources remain full density. This is not yet Windows-compiled or benchmark-qualified. Native WGPU and end-to-end costs remain unqualified.  
+**Status:** 12A/12B CPU selector prototype and Phase 12C comparison tooling are implemented. The latest user-reported Windows run passed 79 tests and benchmarked the four-quadrant representative prototype at 8 px. It improved Synthetic Cube front-view image fidelity (IoU 0.842, contour p95 1 px) while reducing front-view samples 21.11%, but still over-covered the reference by about 19%; the other three views had no reduction. A follow-up code change now uses subgroup area-equivalent proxy radii rather than subgroup circumscribed support radii. That change is not yet Windows-verified. Native WGPU and end-to-end costs remain unqualified.  
 **Branch:** phase/12-adaptive-surfel-density-visibility  
 **Parent commit:** fc9ea6b9c92cb28cd178ce64bab7f5257b15a266  
 **Current branch head at this update:** e41807b27b74839570eddd1ce4c1e7209e01956d
@@ -81,6 +81,19 @@ Interpretation: 8 px is less damaging than 16 px but still expands front-view ra
 
 Interpretation: 4 px is image-safe only because it causes no reduction. Threshold-only tuning is exhausted for this fixture: 8/16 px reduce counts but fail image quality, while 4 px preserves quality without reducing density.
 
+### Synthetic Cube — four-quadrant representatives, 8-pixel threshold
+
+This is the user-reported Windows result for the four-quadrant prototype before the latest area-equivalent-radius change.
+
+- Source: 100,000 surfels; 8,191 hierarchy nodes; hierarchy build 181.633 ms.
+- Front view: 78,890 outputs (21.11% reduction), with 1,034 collapsed clusters representing 25,246 source surfels.
+- Front-view CPU image comparison improved substantially over single-disk collapse but still fails a strict fidelity gate: IoU 0.842353, recall 1.0, precision 0.842353, contour p95 1.000 px, max byte error 255, mean absolute byte error 0.266763. Candidate coverage was 10,181 pixels versus 8,576 fixed-density pixels (about 18.7% excess).
+- Three-quarter, grazing, and rotated views retained all 100,000 surfels and produced exact CPU images; no reduction occurs in those views.
+- Across four views: 5.28% aggregate count reduction. Aggregate selector query time was 189.672 ms fixed versus 183.291 ms adaptive (about 3.4% lower), with hierarchy construction additional.
+- The 32-step membership orbit showed maximum adjacent count delta 21,121 and Jaccard churn 28.23%. No temporal image comparison was run.
+
+Interpretation: four spatially distributed representatives improve on a single cluster-wide disk, but the front-view candidate still covers about 19% more pixels than fixed density. Reduction is limited to one camera orientation and does not yet justify temporal qualification or production use.
+
 ## Not yet qualified
 
 - Single-disk Synthetic Cube collapse at 16 px and 8 px over-expands coverage; 4 px retains all samples and produces no reduction. Threshold-only tuning is therefore not a solution. A four-way screen-space proxy prototype has been pushed but is not yet compiled or qualified.
@@ -92,9 +105,13 @@ Interpretation: 4 px is image-safe only because it causes no reduction. Threshol
 
 ## Next targeted qualification
 
-The new four-representative-per-cluster prototype is now on the branch. It partitions accepted source clusters into screen-space quadrants and builds one smaller, subgroup-specific support disk per nonempty quadrant. The full cluster support sphere remains the culling bound. Clusters with fewer than five source surfels remain unchanged.
+The latest code revision changes only the rendered radius of each quadrant proxy. For each subgroup, the proxy radius is now:
 
-First validate compilation and the focused 8-pixel workload:
+`sqrt(sum(source_radius²))`
+
+using f64 accumulation and clamping to finite f32. This approximates the aggregate area of the source disks, while the full cluster support sphere and subgroup support envelope remain separate geometric bounds for culling and acceptance. This is an approximation; it may under- or over-cover overlapping source disks, so it must be measured rather than assumed correct.
+
+First validate and rerun the same 8-pixel workload:
 
 ```powershell
 git pull --ff-only
@@ -102,6 +119,6 @@ cargo test --all-targets
 .\scripts\benchmark-phase12-visibility.ps1 -Fixture "Benchmark: Synthetic Cube" -TargetPixels 8 -RenderComparison
 ```
 
-If this improves image coverage, repeat at 16 px to examine the quality/reduction curve. If the image still fails, do not add hysteresis or tune the threshold further; the next redesign should use projected footprint coverage (or retain source samples) rather than support-sphere proxies. Run temporal comparison only after an image-quality result is acceptable.
+Compare IoU, precision, contour p95, max byte error, candidate pixel coverage, selected count, and query cost with the preceding four-quadrant result. If it improves fidelity while retaining useful reduction, repeat at 16 px to characterize the tradeoff. Run temporal image comparison only after the image comparison passes the project-approved quality gate.
 
-The full `-AllFixtures -RenderComparison` sweep, native WGPU selection/upload/render costs, memory accounting, and end-to-end performance remain pending.
+If the area-equivalent proxy still fails, investigate raster-footprint-aware multiple representatives or decline cluster collapse. The full fixture matrix, native WGPU selection/upload/render costs, memory accounting, and end-to-end performance remain pending.
