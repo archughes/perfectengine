@@ -1584,11 +1584,12 @@ mod tests {
         BatchParams, ClearParams, GPU_SURFEL_STRIDE, MAX_BATCH_WORKGROUPS,
         TRANSFORMED_SURFEL_STRIDE, WORKGROUP_SIZE,
     };
-    use crate::graphics::surfel_renderer::{RenderSurfel, SurfelVec3};
+    use crate::graphics::surfel_renderer::{RenderSurfel, ResolvedMaterialSurfel, SurfelVec3};
+    use crate::types::material::{Material, MaterialId, MaterialTable};
     use std::mem::{align_of, offset_of, size_of};
 
     #[test]
-    fn gpu_surfel_layout_matches_five_wgsl_vec4_fields() {
+    fn gpu_surfel_layout_matches_material_id_vec4_layout() {
         assert_eq!(size_of::<GpuSurfel>(), GPU_SURFEL_STRIDE);
         assert_eq!(align_of::<GpuSurfel>(), 16);
         assert_eq!(offset_of!(GpuSurfel, position_radius), 0);
@@ -1608,6 +1609,34 @@ mod tests {
         assert_eq!(TRANSFORMED_SURFEL_STRIDE % 16, 0);
         assert_eq!(size_of::<crate::types::uniforms::Uniforms>(), 23 * size_of::<f32>());
         assert_eq!(offset_of!(crate::types::uniforms::Uniforms, z_offset), 22 * size_of::<f32>());
+    }
+
+    #[test]
+    fn gpu_material_surfel_uses_stable_table_ids_and_default_fallback() {
+        let mut materials = MaterialTable::new();
+        let material = Material::new([0.2, 0.4, 0.8], 0.6, 0.3, 0.7, 0.04).unwrap();
+        let material_id = materials.insert(material).unwrap();
+        let resolved = ResolvedMaterialSurfel {
+            material_id,
+            position: SurfelVec3::new(1.0, 2.0, 3.0),
+            normal: SurfelVec3::new(0.0, 0.0, 1.0),
+            radius: 0.5,
+            base_color: [0.2, 0.4, 0.8],
+            opacity: 0.6,
+            roughness: 0.3,
+            metallic: 0.7,
+            specular: 0.04,
+        };
+        let gpu = GpuSurfel::from_resolved_material_surfel(resolved, &materials).unwrap();
+        assert_eq!(gpu.material_id, [material_id.0, 0, 0, 0]);
+        assert_eq!(gpu.color, [0.2, 0.4, 0.8, 0.6]);
+
+        let unknown = ResolvedMaterialSurfel {
+            material_id: MaterialId(u32::MAX),
+            ..resolved
+        };
+        let fallback = GpuSurfel::from_resolved_material_surfel(unknown, &materials).unwrap();
+        assert_eq!(fallback.material_id, [0, 0, 0, 0]);
     }
 
     #[test]
