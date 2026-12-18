@@ -8,7 +8,7 @@
 
 The Phase 9 numerical performance gate passed on the target GTX 650. The hidden-window comparison met the predeclared native-versus-legacy requirement on high-overlap, 350,000 samples, 1280x720, and no other core configuration exceeded the 5% regression limit. Exact paired percentages and per-run timings are retained in the local `results/phase9/REPORT.md`.
 
-That is enough to expose the native renderer as a supported selectable path on this tested adapter. It is not enough to promote it silently to the default yet: the Phase 8 PNG set has not received the planned manual visual review, and the Phase 10 interactive smoke suite has not yet been run against the integrated application branch. Keeping the original default is therefore the current go/no-go result.
+That is enough to expose the native renderer as a supported selectable path on this tested adapter. The Phase 10 Windows target qualification has since passed: all-target tests, release build, four renderer modes, resize, clean shutdown, and both forced GPU-to-CPU fallback mappings succeeded on the GTX 650/Vulkan adapter. This automated four-frame smoke does not exercise mouse camera or light controls. The Phase 8/9 PNG set also has not received the planned manual visual review. Keeping the original default is therefore still the current go/no-go result.
 
 ## Renderer modes
 
@@ -46,7 +46,7 @@ At 350,000 surfels across six batches, grouped passes produced byte-identical ou
 
 ### Supported hardware
 
-The completed numerical qualification used one identified adapter: NVIDIA GeForce GTX 650 over Vulkan, driver 475.14, with timestamp queries available. This does not establish support or performance on every Vulkan adapter or driver. The Phase 10 smoke suite is intended to verify all four integrated application modes on the user's target machine.
+The completed numerical and application qualification used one identified adapter: NVIDIA GeForce GTX 650 over Vulkan, driver 475.14, with timestamp queries available. The Phase 10 suite passed all-target tests, release build, four integrated renderer-mode smoke runs, resize, clean shutdown, and both forced CPU-fallback mappings; both GPU modes initialized natively without fallback. This does not establish support or performance on every Vulkan adapter or driver.
 
 ## Fallback behavior
 
@@ -61,8 +61,7 @@ WGPU initialization now has a fallible path. If adapter selection, device creati
 
 ## Outstanding validation
 
-1. Run `scripts/qualify-phase10.ps1` on the Windows target. It runs all-target tests, builds the app, launches all four renderer modes using a small deterministic scene, checks frame rendering and resize, and then separately forces each GPU-to-CPU fallback mapping to confirm it selects the correct CPU renderer.
-2. Review the Phase 8/9 PNG captures manually. They remain in the local `results/phase9/quality` tree and were not committed.
-3. Confirm mouse camera/light interaction and ordinary interactive resize behavior in the integrated application.
+1. Review the Phase 8/9 PNG captures manually. They remain in the local `results/phase9/quality` tree and were not committed.
+2. Confirm mouse camera/light interaction and ordinary interactive resize behavior in the integrated application. The automated four-frame smoke confirms renderer startup, rendering, resize, and shutdown but does not exercise these controls.
 
 Until those checks are complete, keep the legacy renderer as default. The legacy CPU and GPU implementations remain available as selectable paths and fallback implementations. No numerical threshold has been relaxed and no unsupported cross-adapter speed or quality claim is made.
