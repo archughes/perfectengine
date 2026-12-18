@@ -348,10 +348,17 @@ fn render_prepared_surfel_frame_into(
     assert_eq!(transparent_depth_buffer.len(), pixel_count);
     assert_eq!(transparent_owner_buffer.len(), pixel_count);
 
+    let has_translucent_surfels = surfels.iter().any(|surfel| {
+        let alpha = surfel.color[3].clamp(0.0, 1.0);
+        alpha > 0.0 && alpha < 1.0
+    });
+
     depth_buffer.fill(f32::NEG_INFINITY);
     color_buffer.fill([0; 4]);
-    transparent_depth_buffer.fill(f32::NEG_INFINITY);
-    transparent_owner_buffer.fill(u32::MAX);
+    if has_translucent_surfels {
+        transparent_depth_buffer.fill(f32::NEG_INFINITY);
+        transparent_owner_buffer.fill(u32::MAX);
+    }
 
     let object_angles = SurfelVec3::new(view_state.angle_x, view_state.angle_y, view_state.angle_z);
     let camera_angles = SurfelVec3::new(
@@ -371,10 +378,6 @@ fn render_prepared_surfel_frame_into(
     // Opaque surfaces establish the depth buffer first. Fractional-alpha
     // surfaces are evaluated in a second pass so input order cannot let a
     // transparent sample bypass an opaque surface that appears later.
-    let has_translucent_surfels = surfels.iter().any(|surfel| {
-        let alpha = surfel.color[3].clamp(0.0, 1.0);
-        alpha > 0.0 && alpha < 1.0
-    });
     let pass_count = if has_translucent_surfels { 2 } else { 1 };
     for pass_index in 0..pass_count {
         let transparent_pass = pass_index == 1;
