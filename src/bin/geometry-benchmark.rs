@@ -3235,6 +3235,8 @@ mod tests {
         reference_surface_points, run_field_query_case, run_sampled_sdf_case,
         independent_overlap_layer_surfels, procedural_object_scene_surfels,
         coplanar_depth_tie_surfels, translucent_material_surfels,
+        closed_cavity_field, closed_cavity_surfels,
+        enclosed_channel_field, enclosed_channel_surfels, scale_sweep_surfels,
         run_cache_update_comparison, normal_error_metrics, cpu_bytes_to_rgba,
         surfel_bytes_to_rgba, mean_shading_byte_error, cpu_bytes_to_surfel_order,
         symmetric_contour_distance, analytic_fixture_normal,
