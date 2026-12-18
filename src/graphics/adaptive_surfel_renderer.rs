@@ -84,6 +84,10 @@ impl<'a> AdaptiveSurfelRenderer<'a> {
 
 impl Renderer<'_> for AdaptiveSurfelRenderer<'_> {
     fn render(&mut self, view_state: &ViewState, light: &Light) {
+        // Collect detailed gate diagnostics only for the first selection after a
+        // scene change. The selector still runs once; normal frame selection avoids
+        // the diagnostic counters and their per-depth storage.
+        let collect_diagnostics = !self.reported_scene;
         let (visible_surfels, stats, cluster_count) =
             if let Some(runtime) = self.procedural_scene.as_mut() {
                 select_procedural_scene(
@@ -92,12 +96,14 @@ impl Renderer<'_> for AdaptiveSurfelRenderer<'_> {
                     self.viewport_width,
                     self.viewport_height,
                     self.selector.selection_config,
+                    collect_diagnostics,
                 )
             } else {
                 self.selector.select(
                     view_state,
                     self.viewport_width,
                     self.viewport_height,
+                    collect_diagnostics,
                 )
             };
 
@@ -110,6 +116,15 @@ impl Renderer<'_> for AdaptiveSurfelRenderer<'_> {
                 stats.collapsed_clusters,
                 stats.culled_clusters,
             );
+            let config = self.selector.selection_config;
+            println!(
+                "ADAPTIVE CPU GATES: diameter <= {:.2}px; normal-cone cosine >= {:.3}; depth span <= {:.3}; silhouette guard cosine = {:.3}.",
+                config.target_projected_diameter_pixels,
+                config.minimum_normal_cosine,
+                config.maximum_depth_span_world_units,
+                config.silhouette_guard_cosine,
+            );
+            print_rejection_diagnostics(&stats);
             self.reported_scene = true;
         }
 
@@ -226,6 +241,7 @@ fn select_procedural_scene(
     viewport_width: u32,
     viewport_height: u32,
     selection_config: SelectionConfig,
+    collect_diagnostics: bool,
 ) -> (Vec<RenderSurfel>, VisibilityStats, usize) {
     let fallback_surfels = runtime.fallback_surfels.clone();
     let fallback = || {
@@ -268,7 +284,12 @@ fn select_procedural_scene(
             Ok(None) | Err(_) => return fallback(),
         };
         let cluster_count = tree.cluster_count();
-        let selection = match tree.select(view, selection_config) {
+        let selection = if collect_diagnostics {
+            tree.select_with_diagnostics(view, selection_config)
+        } else {
+            tree.select(view, selection_config)
+        };
+        let selection = match selection {
             Ok(selection) => selection,
             Err(_) => return fallback(),
         };
@@ -364,6 +385,7 @@ impl AdaptiveSurfelSelector {
         view_state: &ViewState,
         viewport_width: u32,
         viewport_height: u32,
+        collect_diagnostics: bool,
     ) -> (Vec<RenderSurfel>, VisibilityStats, usize) {
         let input_count = self.source_surfels.len();
         let cluster_count = self.cluster_count();
@@ -397,7 +419,12 @@ impl AdaptiveSurfelSelector {
             viewport_height,
         );
 
-        let Ok(selection) = tree.select(view, self.selection_config) else {
+        let selection = if collect_diagnostics {
+            tree.select_with_diagnostics(view, self.selection_config)
+        } else {
+            tree.select(view, self.selection_config)
+        };
+        let Ok(selection) = selection else {
             return fallback();
         };
 
@@ -419,6 +446,41 @@ impl AdaptiveSurfelSelector {
         }
 
         (selected, selection.stats, cluster_count)
+    }
+}
+
+fn print_rejection_diagnostics(stats: &VisibilityStats) {
+    for depth in &stats.rejections_by_depth {
+        if depth.visited == 0 && depth.culled == 0 {
+            continue;
+        }
+        if depth.visited == 0 {
+            println!(
+                "  depth {}: visited=0; culled={}.",
+                depth.depth,
+                depth.culled,
+            );
+            continue;
+        }
+
+        println!(
+            "  depth {}: visited={}; accepted={}; culled={}; rejected[depth-span={}, too-few-sources={}, material={}, normal-cone={}, projected-diameter={}, silhouette={}, invalid-normal={}]; max[projected-diameter={:.2}px, depth-span={:.4}, normal-cone-cos={:.4}..{:.4}].",
+            depth.depth,
+            depth.visited,
+            depth.accepted,
+            depth.culled,
+            depth.depth_span,
+            depth.too_few_sources,
+            depth.material_mismatch,
+            depth.normal_cone,
+            depth.projected_diameter,
+            depth.silhouette,
+            depth.invalid_representative_normal,
+            depth.maximum_projected_diameter_pixels,
+            depth.maximum_depth_span_world_units,
+            depth.minimum_normal_cone_cosine,
+            depth.maximum_normal_cone_cosine,
+        );
     }
 }
 
@@ -494,7 +556,7 @@ mod tests {
         selector.selection_config.maximum_depth_span_world_units = 100.0;
         selector.set_source(&source);
 
-        let (selected, stats, nodes) = selector.select(&view_state(), 64, 64);
+        let (selected, stats, nodes) = selector.select(&view_state(), 64, 64, false);
         assert_eq!(stats.input_surfels, 16);
         assert!(nodes > 0);
         assert_eq!(stats.collapsed_clusters, 1);
@@ -517,7 +579,7 @@ mod tests {
             .collect::<Vec<_>>();
         let mut selector = AdaptiveSurfelSelector::new();
         selector.set_source(&source);
-        let (selected, stats, _) = selector.select(&view_state(), 64, 64);
+        let (selected, stats, _) = selector.select(&view_state(), 64, 64, false);
         assert_eq!(stats.collapsed_clusters, 0);
         assert_eq!(selected, source);
     }
@@ -566,6 +628,7 @@ mod tests {
             64,
             64,
             fixed_density,
+            false,
         );
         assert!(nodes > 0);
         assert_eq!(stats.input_surfels, source_count);
@@ -593,6 +656,7 @@ mod tests {
             64,
             64,
             fixed_density,
+            false,
         );
         assert!(moved_nodes > 0);
         assert_eq!(moved_stats.input_surfels, moved_source_count);
@@ -622,7 +686,7 @@ mod tests {
         selector.selection_config.maximum_depth_span_world_units = 100.0;
         selector.set_source(&source);
 
-        let (selected, stats, _) = selector.select(&view_state(), 64, 64);
+        let (selected, stats, _) = selector.select(&view_state(), 64, 64, false);
         assert_eq!(stats.collapsed_clusters, 0);
         assert_eq!(selected.len(), source.len());
         assert!(selected.iter().any(|surfel| surfel.color[0] > surfel.color[2]));
