@@ -256,7 +256,7 @@ pub enum VisibilityError {
     InvalidSurfel { index: usize },
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct DepthRejectionStats {
     pub depth: u8,
     pub visited: usize,
@@ -269,6 +269,12 @@ pub struct DepthRejectionStats {
     pub projected_diameter: usize,
     pub silhouette: usize,
     pub invalid_representative_normal: usize,
+    /// Maximum measured view-space AABB depth span among visible nodes at this depth.
+    pub maximum_depth_span_world_units: f32,
+    /// Maximum conservative support diameter among visible nodes at this depth.
+    pub maximum_projected_diameter_pixels: f32,
+    /// Minimum normal-cone cosine among visible nodes at this depth.
+    pub minimum_normal_cone_cosine: f32,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -282,7 +288,7 @@ enum RejectionReason {
     InvalidRepresentativeNormal,
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct VisibilityStats {
     pub input_surfels: usize,
     pub output_surfels: usize,
@@ -574,6 +580,15 @@ impl SurfelClusterTree {
         if collect_diagnostics {
             let depth_stats = rejection_stats_for_depth(&mut stats.rejections_by_depth, node.depth);
             depth_stats.visited += 1;
+            depth_stats.maximum_depth_span_world_units = depth_stats
+                .maximum_depth_span_world_units
+                .max(view.cluster_depth_span(&node));
+            depth_stats.maximum_projected_diameter_pixels = depth_stats
+                .maximum_projected_diameter_pixels
+                .max(2.0 * node.support_radius * view.projection_scale.abs());
+            depth_stats.minimum_normal_cone_cosine = depth_stats
+                .minimum_normal_cone_cosine
+                .min(node.normal_cone_cos);
             if let Some(reason) = rejection {
                 record_rejection(depth_stats, reason);
             } else {
@@ -614,6 +629,7 @@ fn rejection_stats_for_depth(
     while stats.len() <= depth as usize {
         stats.push(DepthRejectionStats {
             depth: stats.len() as u8,
+            minimum_normal_cone_cosine: 1.0,
             ..DepthRejectionStats::default()
         });
     }
@@ -848,6 +864,10 @@ mod tests {
         assert_eq!(root.normal_cone, 0);
         assert_eq!(root.projected_diameter, 0);
         assert_eq!(root.silhouette, 0);
+        assert!(root.maximum_depth_span_world_units.is_finite());
+        assert!(root.maximum_depth_span_world_units > 0.0);
+        assert!(root.maximum_projected_diameter_pixels > 0.0);
+        assert!(root.minimum_normal_cone_cosine <= 1.0);
     }
 
     #[test]
