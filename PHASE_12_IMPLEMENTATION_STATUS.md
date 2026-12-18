@@ -1,6 +1,6 @@
 # Phase 12 — Adaptive Surfel Density and Visibility
 
-**Status:** The focused Synthetic Cube radius-cap experiment passed 80 Windows tests and showed good front-view CPU image agreement. A subsequent eight-fixture representative batch also passed all 80 tests and all 64 image comparisons were exact, but adaptive selection collapsed or culled no clusters in any of those fixtures. This confirms conservative retention but exposes that useful reduction is currently restricted to the synthetic planar Cube. A new benchmark-only maximum-depth-span override has been added for controlled diagnosis; that code update has not yet been Windows-compiled. Native WGPU and end-to-end costs remain unqualified.
+**Status:** The focused Synthetic Cube radius-cap experiment passed 79 tests and showed good front-view CPU image agreement. Eight representative fixtures then passed all 80 Phase 12 tests and all 64 image comparisons, but had zero reduction. A Large Splats diagnostic at 24 px / 0.5 depth span also retained all 100,000 samples and ran slower than fixed query. This shows relaxing depth alone is insufficient. The benchmark now has an additional unverified normal-cone override (default 0.985) to isolate that gate; production defaults remain unchanged. Native WGPU and end-to-end costs remain unqualified.
 **Branch:** phase/12-adaptive-surfel-density-visibility  
 **Parent commit:** fc9ea6b9c92cb28cd178ce64bab7f5257b15a266  
 **Latest code revision tested:** 4204064320a97991191df719b65dd6846dd4e612  \
@@ -176,6 +176,40 @@ Focused diagnostic runs after pulling the latest branch:
 
 These are deliberately diagnostic, not proposed production settings. Reject a relaxed setting if it creates unacceptable mask recall/precision, contour displacement, alpha coverage, or shared-pixel RGB error. If neither run collapses clusters, the next variables to isolate are normal-cone coherence and projected support diameter; do not change several gates at once.
 
+## Large Splats — relaxed depth span, 24 px / 0.5 world units
+
+Latest user-reported Windows validation:
+- Test executables: main app **103 passed**, general benchmark **53 passed**, Phase 12 benchmark **80 passed**; **236 test executions passed, 0 failed**.
+- Release Phase 12 benchmark ran successfully.
+- Source: 100,000 surfels (3.2 MB source-record estimate), 8,191 hierarchy nodes.
+- Hierarchy build: **301.911 ms**.
+- All four camera views retained all 100,000 visible source surfels; no clusters collapsed or were culled.
+- All eight CPU fixed/adaptive comparisons were exact: IoU/recall/precision 1.0, contour p95 0 px, max alpha error 0, max shared-pixel RGB error 0, and max aggregate byte error 0.
+- Orbit selection remained at 100,000 for all 32 steps with zero count delta and zero Jaccard churn.
+- Aggregate query: **295.475 ms fixed vs. 304.273 ms adaptive** (adaptive about 3.0% slower), before hierarchy construction.
+- Per-view query (fixed/adaptive ms): front 106.671/136.585; three-quarter 72.931/53.246; grazing 57.904/63.675; rotated 57.969/50.767.
+
+Interpretation: increasing the depth-span limit from 0.005 to 0.5 and projected threshold to 24 px still did not enable one collapse on this large-footprint spherical workload. The strict default depth-span gate is therefore not the only obstacle. The unchanged normal-cone threshold (0.985), silhouette guard, and support-diameter test remain potential blockers. Because output stayed full density, exact images are again a retention result rather than proxy quality evidence. Adaptive query was slower and hierarchy construction was an additional 301.911 ms; this setting has no performance utility.
+
+## Benchmark-only normal-cone experiment control
+
+The benchmark now exposes:
+- PowerShell: `-MinimumNormalCosine`, default `0.985`.
+- Rust benchmark: `--minimum-normal-cosine`, default `0.985`.
+- The option overrides only the adaptive benchmark's `SelectionConfig`. The shared default, production renderer path, fixed-density baseline, and silhouette guard are unchanged.
+- This update has not yet been Windows-compiled or tested.
+
+Next isolated tests:
+```powershell
+# Depth-only test on a curved surface, keep the default normal cone.
+.\scripts\benchmark-phase12-visibility.ps1 -Fixture "Sphere" -TargetPixels 8 -MaximumDepthSpan 0.25 -MinimumNormalCosine 0.985 -RenderComparison
+
+# Normal-cone test on the large-footprint workload, retain the already-tested relaxed depth span.
+.\scripts\benchmark-phase12-visibility.ps1 -Fixture "Benchmark: Large Splats" -TargetPixels 24 -MaximumDepthSpan 0.5 -MinimumNormalCosine 0.90 -RenderComparison
+```
+
+A 0.90 normal cosine is deliberately permissive and diagnostic only (about a 26-degree cone half-angle). The silhouette guard remains active, but image metrics must still be checked carefully. Do not make either experiment value a default based on sample-count reduction alone.
+
 ## Not yet qualified
 
 - Single-disk Synthetic Cube collapse at 16 px and 8 px over-expands coverage; 4 px retains all samples and produces no reduction. Threshold-only tuning is therefore not a solution. A four-way screen-space proxy prototype has been pushed but is not yet compiled or qualified.
@@ -187,7 +221,7 @@ These are deliberately diagnostic, not proposed production settings. Reject a re
 
 ## Next targeted qualification
 
-The maximum-source-radius quadrant revision has passed the focused Synthetic Cube 8 px Windows test and CPU image comparison. The newest comparison-metric and fixture-batch tooling changes are unverified on Windows.
+The maximum-source-radius quadrant revision and separated image metrics have passed Windows tests. The newest benchmark-only normal-cone override is not yet Windows-compiled or tested.
 
 The comparison output now distinguishes:
 - `max_alpha_error`: largest difference in the leading alpha/coverage byte across all pixels.
@@ -196,20 +230,12 @@ The comparison output now distinguishes:
 
 This is needed because the renderer's stored pixel layout is `[alpha, red, green, blue]`; a max byte error of 255 can be caused by a coverage mismatch and must not automatically be described as a shading outlier.
 
-The PowerShell script now accepts `-Fixtures` to build and compare a selected fixture batch in one test/build invocation. The next representative set covers curved and sharp surfaces, thin geometry, material/depth overlap, internal cavities/channels, and large surfel footprints:
+The PowerShell script accepts `-Fixtures` for selected fixture batches and `-MinimumNormalCosine` for a benchmark-only normal-cone override. The representative eight-fixture batch has now completed, with no reductions. The next experiment isolates depth on Sphere and normal coherence on Large Splats:
 
 ```powershell
 git pull --ff-only
-.\scripts\benchmark-phase12-visibility.ps1 -Fixtures @(
-    "Sphere",
-    "Hard Edge Box",
-    "Thin Cross",
-    "Overlap Lobes",
-    "Depth Scale",
-    "Closed Cavity Shell",
-    "Enclosed Channel",
-    "Benchmark: Large Splats"
-) -TargetPixels 8 -RenderComparison
+.\scripts\benchmark-phase12-visibility.ps1 -Fixture "Sphere" -TargetPixels 8 -MaximumDepthSpan 0.25 -MinimumNormalCosine 0.985 -RenderComparison
+.\scripts\benchmark-phase12-visibility.ps1 -Fixture "Benchmark: Large Splats" -TargetPixels 24 -MaximumDepthSpan 0.5 -MinimumNormalCosine 0.90 -RenderComparison
 ```
 
-Review the output fixture-by-fixture. The important questions are whether the selector reduces counts on curved and complex geometry, whether recall/precision remain acceptable, whether alpha and RGB maxima tell different stories, and whether aggregate query savings justify hierarchy build costs. Do not run temporal comparison until image quality is evaluated on these representative fixtures. Keep fixed-density as the production renderer and fallback.
+The first command isolates depth span on a curved fixture with default normal coherence. The second isolates normal-cone coherence on Large Splats after depth span has already been relaxed. Review sample reduction, all eight image comparisons, alpha/RGB maxima, and hierarchy/query costs. Do not run temporal comparison until useful reduction occurs with acceptable image fidelity. Keep fixed-density as the production renderer and fallback.
