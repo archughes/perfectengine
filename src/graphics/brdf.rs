@@ -183,8 +183,8 @@ mod tests {
 
     #[test]
     fn metallic_material_suppresses_energy_conserving_diffuse_response() {
-        let dielectric = evaluate(0.65, 0.0, 1.0);
-        let metallic = evaluate(0.65, 1.0, 1.0);
+        let dielectric = evaluate(1.0, 0.0, 1.0);
+        let metallic = evaluate(1.0, 1.0, 1.0);
         assert!(metallic[1] < dielectric[1]);
     }
 
