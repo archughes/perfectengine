@@ -754,8 +754,9 @@ fn shade_surfel(
 #[cfg(test)]
 mod tests {
     use super::{
-        PreparedSurfel, RenderSurfel, Rotation3, SurfelFrameRenderer, SurfelVec3,
-        render_prepared_surfel_frame_into, render_surfel_frame, shade_surfel,
+        replace_prepared_surfels, PreparedSurfel, RenderSurfel, Rotation3,
+        SurfelFrameRenderer, SurfelVec3, render_prepared_surfel_frame_into,
+        render_surfel_frame, shade_surfel,
     };
     use crate::graphics::operations::Operations;
     use crate::types::{light::Light, view_state::ViewState};
