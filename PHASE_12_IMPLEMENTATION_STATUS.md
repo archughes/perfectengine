@@ -1,6 +1,6 @@
 # Phase 12 — Adaptive Surfel Density and Visibility
 
-**Status:** The focused Synthetic Cube radius-cap experiment passed 79 tests and showed good front-view CPU image agreement. Eight representative fixtures then passed all 80 Phase 12 tests and all 64 image comparisons, but had zero reduction. A Large Splats diagnostic at 24 px / 0.5 depth span also retained all 100,000 samples and ran slower than fixed query. This shows relaxing depth alone is insufficient. The benchmark now has an additional unverified normal-cone override (default 0.985) to isolate that gate; production defaults remain unchanged. Native WGPU and end-to-end costs remain unqualified.
+**Status:** The max-source-radius quadrant proxy has promising but incomplete Synthetic Cube image fidelity, with only 5.28% aggregate reduction and no demonstrated performance win. Geometry-backed fixtures and two Large Splats diagnostics retain full density even after relaxing depth span and, in the second run, normal-cone coherence. The selector has not demonstrated useful general-purpose reduction. Production defaults and renderer remain unchanged; native WGPU and end-to-end costs remain unqualified.
 **Branch:** phase/12-adaptive-surfel-density-visibility  
 **Parent commit:** fc9ea6b9c92cb28cd178ce64bab7f5257b15a266  
 **Latest code revision tested:** 4204064320a97991191df719b65dd6846dd4e612  \
@@ -239,3 +239,32 @@ git pull --ff-only
 ```
 
 The first command isolates depth span on a curved fixture with default normal coherence. The second isolates normal-cone coherence on Large Splats after depth span has already been relaxed. Review sample reduction, all eight image comparisons, alpha/RGB maxima, and hierarchy/query costs. Do not run temporal comparison until useful reduction occurs with acceptable image fidelity. Keep fixed-density as the production renderer and fallback.
+
+
+## Large Splats — relaxed depth and normal-cone diagnostics
+
+Two additional user-reported Windows runs tested the 100,000-surfel Large Splats fixture. Both retained every source surfel in all four camera views; all eight CPU comparisons in each run were exact, and the 32-step orbit remained at 100,000 selections with zero churn.
+
+### Depth relaxed, normal cone at default
+
+- Parameters: target projected support 24 px; maximum depth span 0.5 world units; default minimum normal cosine (0.985).
+- Main app tests: **103 passed**; general benchmark tests: **53 passed**; Phase 12 benchmark tests: **80 passed**. No failures.
+- Hierarchy build: **301.911 ms**.
+- Aggregate query: **295.475 ms fixed vs. 304.273 ms adaptive** (adaptive about 3.0% slower), excluding hierarchy construction.
+- No clusters culled or collapsed; selected count remained 100,000 per view.
+- All eight images were exact: IoU, recall, precision 1.0; zero alpha, shared-pixel RGB, and aggregate byte error.
+
+### Depth and normal cone both relaxed
+
+- Parameters: target projected support 24 px; maximum depth span 0.5 world units; minimum normal cosine **0.90** (benchmark override only).
+- Phase 12 benchmark tests: **80 passed**, 0 failed; release benchmark compiled and ran.
+- Hierarchy build: **618.400 ms**.
+- Aggregate query: **269.996 ms fixed vs. 258.152 ms adaptive** (about 4.4% lower), excluding hierarchy construction. Per-view timings were mixed.
+- Again, no clusters were culled or collapsed; all views retained 100,000 samples.
+- All eight images were exact, and the 32-step orbit showed zero count delta and zero Jaccard churn.
+
+Interpretation: relaxing the normal-cone threshold from 0.985 to 0.90 did not activate collapse on Large Splats. The modest aggregate query-time difference in the second run is not a useful optimization result: selected work is identical, per-view timings vary, and hierarchy construction costs 618.4 ms. The first run was slower even before hierarchy cost. Exact image comparisons only confirm unchanged full-density output.
+
+This rules out depth span and normal coherence as the sole blockers for this fixture. The remaining gates include projected support diameter and silhouette protection, or the hierarchy's cluster geometry may simply be unsuitable for this large-footprint distribution. Do not relax more gates simultaneously. Keep the selector experimental and fixed-density production path unchanged.
+
+Next useful diagnostic: inspect selector rejection counters/reasons per hierarchy depth and view, especially projected support diameter and silhouette rejection. Add instrumentation before further threshold tuning; do not keep sweeping permissive values without evidence about which gate is blocking collapse.
