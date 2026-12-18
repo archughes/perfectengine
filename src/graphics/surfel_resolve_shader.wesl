@@ -31,6 +31,12 @@ struct TransformedSurfel {
     axis_u: vec4<f32>,
     axis_v: vec4<f32>,
     color: vec4<f32>,
+    material_id: vec4<u32>,
+};
+
+struct Material {
+    base_color_opacity: vec4<f32>,
+    surface: vec4<f32>,
 };
 
 struct BatchParams {
@@ -45,6 +51,7 @@ struct BatchParams {
 @group(0) @binding(2) var<storage, read_write> owner_buffer: array<atomic<u32>>;
 @group(0) @binding(3) var<storage, read_write> output_image: array<u32>;
 @group(0) @binding(4) var<uniform> batch: BatchParams;
+@group(0) @binding(5) var<storage, read> materials: array<Material>;
 
 fn shade(surfel: TransformedSurfel) -> u32 {
     let position = surfel.world_position_radius.xyz;
@@ -55,11 +62,18 @@ fn shade(surfel: TransformedSurfel) -> u32 {
     let diffuse = max(dot(normal, to_light) * inverse_distance, 0.0);
     let attenuation = clamp(max(uniforms.intensity, 0.0) * inverse_distance, 0.0, 1.0);
     let brightness = 0.18 + 0.82 * diffuse * attenuation;
-    let rgb = clamp(surfel.color.rgb * brightness, vec3<f32>(0.0), vec3<f32>(1.0));
+    var base_color = surfel.color.rgb;
+    var opacity = surfel.color.a;
+    if (surfel.material_id.x != 0xffffffffu) {
+        let material = materials[surfel.material_id.x];
+        base_color = material.base_color_opacity.rgb;
+        opacity = material.base_color_opacity.a;
+    }
+    let rgb = clamp(base_color * brightness, vec3<f32>(0.0), vec3<f32>(1.0));
     let red = u32(rgb.r * 255.0);
     let green = u32(rgb.g * 255.0);
     let blue = u32(rgb.b * 255.0);
-    let alpha = u32(clamp(surfel.color.a, 0.0, 1.0) * 255.0);
+    let alpha = u32(clamp(opacity, 0.0, 1.0) * 255.0);
     // SDL RGBA8888 on little-endian hosts stores bytes as A,B,G,R.
     return (red << 24u) | (green << 16u) | (blue << 8u) | alpha;
 }
