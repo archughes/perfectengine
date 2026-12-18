@@ -594,6 +594,26 @@ impl GpuSurfelFrameRenderer {
         Ok(renderer)
     }
 
+    /// Constructs a material-aware native frame renderer with GPU stage timestamps
+    /// enabled when the selected adapter supports timestamp queries.
+    pub async fn try_new_profiled_materials(
+        surfels: &[ResolvedMaterialSurfel],
+        materials: &MaterialTable,
+        canvas_width: u32,
+        canvas_height: u32,
+    ) -> Result<Self, String> {
+        let mut renderer = Self::try_new_with_options(
+            &[],
+            canvas_width,
+            canvas_height,
+            true,
+            true,
+        )
+        .await?;
+        renderer.replace_material_surfels(surfels, materials)?;
+        Ok(renderer)
+    }
+
     pub fn surfel_count(&self) -> usize {
         self.surfels.len()
     }
