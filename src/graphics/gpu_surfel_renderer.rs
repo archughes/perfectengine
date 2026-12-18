@@ -504,7 +504,17 @@ impl GpuSurfelFrameRenderer {
         &mut self,
         surfels: &[ResolvedMaterialSurfel],
         materials: &MaterialTable,
-    ) {
+    ) -> Result<(), String> {
+        let material_bytes = materials.as_slice().len()
+            .checked_mul(size_of::<Material>())
+            .ok_or_else(|| "Native surfel material table size overflowed.".to_string())?;
+        let limits = self.device.limits();
+        if material_bytes == 0
+            || material_bytes > limits.max_storage_buffer_binding_size as usize
+            || material_bytes as u64 > limits.max_buffer_size
+        {
+            return Err("Native surfel material table exceeds adapter storage limits.".to_string());
+        }
         self.material_buffer = create_material_buffer(&self.device, materials);
         self.surfels = surfels.iter().copied()
             .filter_map(|surfel| GpuSurfel::from_resolved_material_surfel(surfel, materials))
@@ -514,11 +524,10 @@ impl GpuSurfelFrameRenderer {
             "native GPU surfel index space exceeds u32"
         );
         self.has_translucent_surfels = self.surfels.iter()
-            .any(|surfel| surfel.material_id[0] != u32::MAX
-                && materials.as_slice()[surfel.material_id[0] as usize].opacity() > 0.0
-                && materials.as_slice()[surfel.material_id[0] as usize].opacity() < 1.0);
+            .any(|surfel| surfel.color[3] > 0.0 && surfel.color[3] < 1.0);
         self.write_clear_params();
         self.rebuild_batches();
+        Ok(())
     }
 
     /// Constructs a native frame renderer directly from resolved material records.
@@ -529,7 +538,7 @@ impl GpuSurfelFrameRenderer {
         canvas_height: u32,
     ) -> Result<Self, String> {
         let mut renderer = Self::try_new(&[], canvas_width, canvas_height).await?;
-        renderer.replace_material_surfels(surfels, materials);
+        renderer.replace_material_surfels(surfels, materials)?;
         Ok(renderer)
     }
 
@@ -1048,8 +1057,8 @@ impl GpuSurfelRenderer<'_> {
         &mut self,
         surfels: &[ResolvedMaterialSurfel],
         materials: &MaterialTable,
-    ) {
-        self.frame.replace_material_surfels(surfels, materials);
+    ) -> Result<(), String> {
+        self.frame.replace_material_surfels(surfels, materials)
     }
 
     pub async fn new<'a>(
