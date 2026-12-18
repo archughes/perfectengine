@@ -23,7 +23,7 @@ mod helpers;
 use geometry::{
     cache::{ProceduralGeometry, SurfelCacheState},
     implicit::{FieldProgram, Vec3},
-    scene::ProceduralScene,
+    scene::{ProceduralScene, SceneNode, SceneTransform},
     sampled_sdf::SampledSdf,
     sampling::{Aabb, AdaptiveSurfelSampler, SamplerConfig, SamplingResult, Surfel},
 };
@@ -1451,33 +1451,55 @@ fn independent_overlap_layer_surfels() -> Vec<RenderSurfel> {
 /// revisioned caches, then flattens them in scene insertion order for rendering.
 fn procedural_object_scene_surfels() -> Vec<RenderSurfel> {
     let sphere = FieldProgram::sphere(Vec3::ZERO, 0.52, 1)
-        .expect("production scene sphere construction failed")
-        .transformed(Vec3::new(-0.42, 0.0, 0.0), Vec3::new(0.0, 0.12, 0.0), 1.0)
-        .expect("production scene sphere transform failed");
+        .expect("production scene sphere construction failed");
     let rounded_box = FieldProgram::rounded_box(
         Vec3::ZERO,
         Vec3::new(0.48, 0.37, 0.34),
         0.09,
         2,
     )
-    .expect("production scene box construction failed")
-    .transformed(Vec3::new(0.36, 0.02, 0.08), Vec3::new(0.12, 0.28, 0.06), 0.9)
-    .expect("production scene box transform failed");
+    .expect("production scene box construction failed");
     let capsule = FieldProgram::capsule(
         Vec3::new(-0.34, 0.0, 0.0),
         Vec3::new(0.34, 0.0, 0.0),
         0.21,
         3,
     )
-    .expect("production scene capsule construction failed")
-    .transformed(Vec3::new(0.05, -0.28, 0.32), Vec3::new(0.2, 0.0, 0.31), 0.92)
-    .expect("production scene capsule transform failed");
+    .expect("production scene capsule construction failed");
 
-    let mut scene = ProceduralScene::with_objects([
+    // A transformed parent owns two independently cached geometry children.
+    let mut group = SceneNode::new(SceneTransform::new(
+        Vec3::new(0.10, 0.08, 0.0),
+        Vec3::new(0.0, 0.14, 0.0),
+        1.0,
+    ));
+    group.add_child(SceneNode::with_geometry(
         ProceduralGeometry::new(sphere),
+        SceneTransform::new(
+            Vec3::new(-0.42, 0.0, 0.0),
+            Vec3::new(0.0, 0.12, 0.0),
+            1.0,
+        ),
+    ));
+    group.add_child(SceneNode::with_geometry(
         ProceduralGeometry::new(rounded_box),
-        ProceduralGeometry::new(capsule),
-    ]);
+        SceneTransform::new(
+            Vec3::new(0.36, 0.02, 0.08),
+            Vec3::new(0.12, 0.28, 0.06),
+            0.9,
+        ),
+    ));
+
+    let mut scene = ProceduralScene::new();
+    scene.add_root(group);
+    scene.add_object(
+        ProceduralGeometry::new(capsule.transformed(
+            Vec3::new(0.05, -0.28, 0.32),
+            Vec3::new(0.2, 0.0, 0.31),
+            0.92,
+        ).expect("production scene capsule transform failed")),
+    );
+
     let sampler = AdaptiveSurfelSampler::new(SamplerConfig::for_error(0.15))
         .expect("production scene sampler configuration failed");
     let scene_bounds = bounds(1.5);
