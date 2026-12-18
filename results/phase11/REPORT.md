@@ -1,6 +1,6 @@
 # Phase 11 — Renderer Stabilization and Visual Coverage
 
-**Status:** Expanded qualification implementation is on the Phase 11 branch. The user reports the original 11-fixture automated run and original manual/interactive checks passed. The current 17-fixture extension has not yet been rerun or visually reviewed.
+**Status:** Expanded qualification implementation is on the Phase 11 branch. The user reports the original 11-fixture automated run and original manual/interactive checks passed. The current 18-fixture extension has not yet been rerun or visually reviewed.
 **Branch:** `phase/11-renderer-stabilization`
 **Base:** `048a84b2180fa61785aa39264f3615a743147490`
 
@@ -19,7 +19,7 @@ The existing `geometry-benchmark` fixture selector now includes:
 | Category | Fixtures |
 |---|---|
 | Hard edges | `hard-edge-box`, `narrow-bevel-box` |
-| Thin geometry | `thin-cross`, `thin-strip`, `thin-rod` |
+| Thin geometry | `thin-cross`, `thin-strip`, `thin-limit-slab`, `thin-rod` (0.024-unit slab at 0.15 target error) |
 | Concavity | `concave-notch` (sphere with a capsule-cut notch) |
 | Overlapping solids | `overlap-lobes`, `independent-overlap-layers` (separately sampled, offset spheres) |
 | Depth and scale | `depth-scale`, `small-detail` |
@@ -35,7 +35,7 @@ Analytic single-field fixtures verify an inside origin, 256 deterministic radial
 
 `scripts/qualify-phase11.ps1` now:
 - repeats the Phase 8 comparison pipeline twice by default;
-- repeats all seventeen new fixtures through the same native GPU/CPU renderer comparison;
+- repeats all eighteen new fixtures through the same native GPU/CPU renderer comparison;
 - organizes fixture outputs by category and pass under `results/phase11/quality`;
 - SHA-256 compares PNGs across both passes;
 - runs all-target Rust tests, the release build, all four renderer smoke modes, and both forced fallback mappings;
@@ -55,17 +55,17 @@ Opaque coplanar ownership is deterministic: the earliest input surfel wins. Frac
 - Added a hierarchical procedural scene graph with nested transforms, independently revisioned per-object world caches, stable depth-first flattening, and ancestor-transform invalidation tests.
 - Added direct CPU coplanar-depth ownership tests; the native GPU pipeline resolves exact-depth ties to the lowest stable global input index.
 - Added a deterministic single-translucent-layer rule to CPU and native WGPU renderers, with straight-alpha output, opaque-only fast paths, foreground blending, opaque occlusion, zero-alpha, and a translucent-to-opaque CPU buffer-reuse regression test.
-- Added six new capture fixtures: production object hierarchy, coplanar tie, translucency, 4.2:1 scale sweep, closed cavity, and enclosed channel. The expanded suite now has 17 fixture comparisons / 136 camera-light views.
+- Added seven new capture fixtures: production object hierarchy, coplanar tie, translucency, 4.2:1 scale sweep, closed cavity, enclosed channel, and a near-sampling-limit thin slab. The expanded suite now has 18 fixture comparisons / 144 camera-light views.
 - Source was inspected through GitHub, but no Rust tests/build, PowerShell run, or new GPU capture has been executed in this environment. The current extension remains uncompiled and unqualified.
 
 ## Outstanding evidence
 
 - The user reports the original Phase 8/9 image review and original native/legacy GPU camera/light/resize/minimize/restore/shutdown checks complete.
-- Re-run the expanded 17-fixture suite on Windows/Vulkan/GTX 650/driver 475.14 after the current code changes.
-- Inspect CPU/GPU/difference captures for `procedural-object-scene`, `coplanar-depth-tie`, `translucent-single-layer`, `scale-sweep`, `closed-cavity-shell`, and `enclosed-channel`, including maximum and contour errors.
+- Re-run the expanded 18-fixture suite on Windows/Vulkan/GTX 650/driver 475.14 after the current code changes.
+- Inspect CPU/GPU/difference captures for `procedural-object-scene`, `coplanar-depth-tie`, `translucent-single-layer`, `scale-sweep`, `thin-limit-slab`, `closed-cavity-shell`, and `enclosed-channel`, including maximum and contour errors.
 - Run the updated all-target tests and release build; this report does not claim they have been run against the current branch head.
 - Fix demonstrated defects and document accepted limitations with reproduction scenes.
 
 ## Exit status
 
-**Not complete.** The pre-extension 11-fixture Phase 11 baseline was reported green by the user. The current 17-fixture extension has not yet been compiled, tested, captured, or visually inspected on the target machine.
+**Not complete.** The pre-extension 11-fixture Phase 11 baseline was reported green by the user. The current 18-fixture extension has not yet been compiled, tested, captured, or visually inspected on the target machine.
