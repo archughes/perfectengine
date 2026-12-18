@@ -192,6 +192,13 @@ foreach ($mode in @("legacy-gpu", "surfel-gpu")) {
     Invoke-RendererSmoke $executable $mode $true
 }
 
+Invoke-Checked "python" @(
+    "scripts/summarize_phase11.py",
+    "--quality-root", (Join-Path $OutputRoot "quality/pass-1/phase11-fixtures"),
+    "--output", (Join-Path $OutputRoot "REPORT.md"),
+    "--commit", $commit
+)
+
 $legacyArtifacts = @(
     "results/phase8/REPORT.md",
     "results/phase9/REPORT.md"
