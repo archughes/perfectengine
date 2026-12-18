@@ -760,4 +760,42 @@ mod tests {
         let back_red = back.chunks_exact(4).map(|pixel| pixel[3]).max().unwrap();
         assert!(front_red > back_red);
     }
+
+    #[test]
+    fn coplanar_depth_ties_choose_the_first_input_surfel() {
+        let red = RenderSurfel {
+            position: SurfelVec3::new(0.0, 0.0, 0.0),
+            normal: SurfelVec3::new(0.0, 0.0, 1.0),
+            radius: 2.0,
+            color: [1.0, 0.0, 0.0, 1.0],
+        };
+        let blue = RenderSurfel {
+            color: [0.0, 0.0, 1.0, 1.0],
+            ..red
+        };
+        let green = RenderSurfel {
+            color: [0.0, 1.0, 0.0, 1.0],
+            ..red
+        };
+
+        let forward = render_surfel_frame(
+            &[red, blue, green],
+            &view_state(),
+            &light(),
+            16,
+            16,
+        );
+        let reversed = render_surfel_frame(
+            &[green, blue, red],
+            &view_state(),
+            &light(),
+            16,
+            16,
+        );
+        let center = (8 * 16 + 8) * 4;
+
+        // SDL RGBA8888 bytes on little-endian targets are A,B,G,R.
+        assert_eq!(&forward[center..center + 4], &[255, 0, 0, 255]);
+        assert_eq!(&reversed[center..center + 4], &[255, 0, 255, 0]);
+    }
 }
