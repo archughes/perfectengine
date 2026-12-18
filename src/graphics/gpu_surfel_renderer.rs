@@ -264,6 +264,7 @@ pub struct GpuSurfelFrameRenderer {
     timestamp_profiler: Option<GpuTimestampProfiler>,
     last_stage_timings: Option<GpuStageTimings>,
     group_batch_dispatches: bool,
+    has_translucent_surfels: bool,
 }
 
 impl GpuSurfelFrameRenderer {
@@ -414,7 +415,7 @@ impl GpuSurfelFrameRenderer {
             canvas_width as usize * canvas_height as usize,
         );
         let uniforms = create_uniform_buffer(&device);
-        let clear_params = create_clear_params_buffer(&device, canvas_width, canvas_height);
+        let clear_params = create_clear_params_buffer(&device, canvas_width, canvas_height, false);
         let clear_bind_group = create_clear_bind_group(
             &device,
             &pipelines.clear,
@@ -442,6 +443,7 @@ impl GpuSurfelFrameRenderer {
             timestamp_profiler,
             last_stage_timings: None,
             group_batch_dispatches,
+            has_translucent_surfels: false,
         };
         renderer.set_surfels(surfels);
         if let Some(error) = renderer.device.pop_error_scope().await {
@@ -476,6 +478,10 @@ impl GpuSurfelFrameRenderer {
             self.surfels.len().saturating_add(valid.len()) <= u32::MAX as usize,
             "native GPU surfel index space exceeds u32"
         );
+        if valid.iter().any(|surfel| surfel.color[3] > 0.0 && surfel.color[3] < 1.0) {
+            self.has_translucent_surfels = true;
+            self.write_clear_params();
+        }
         self.surfels.extend(valid);
         self.rebuild_batches();
     }
@@ -836,7 +842,9 @@ impl GpuSurfelFrameRenderer {
             &self.device,
             width as usize * height as usize,
         );
-        self.clear_params = create_clear_params_buffer(&self.device, width, height);
+        self.clear_params = create_clear_params_buffer(
+            &self.device, width, height, self.has_translucent_surfels,
+        );
         self.clear_bind_group = create_clear_bind_group(
             &self.device,
             &self.pipelines.clear,
@@ -861,7 +869,23 @@ impl GpuSurfelFrameRenderer {
             self.surfels.len() <= u32::MAX as usize,
             "native GPU surfel index space exceeds u32"
         );
+        self.has_translucent_surfels = self.surfels.iter()
+            .any(|surfel| surfel.color[3] > 0.0 && surfel.color[3] < 1.0);
+        self.write_clear_params();
         self.rebuild_batches();
+    }
+
+    fn write_clear_params(&self) {
+        let params = ClearParams {
+            width: self.canvas_width,
+            height: self.canvas_height,
+            _padding: [u32::from(self.has_translucent_surfels), 0],
+        };
+        self.queue.write_buffer(
+            &self.clear_params,
+            0,
+            bytemuck::cast_slice(&[params]),
+        );
     }
 
     fn rebuild_batches(&mut self) {
@@ -1128,8 +1152,17 @@ fn create_uniform_buffer(device: &wgpu::Device) -> Buffer {
     })
 }
 
-fn create_clear_params_buffer(device: &wgpu::Device, width: u32, height: u32) -> Buffer {
-    let params = ClearParams { width, height, _padding: [0; 2] };
+fn create_clear_params_buffer(
+    device: &wgpu::Device,
+    width: u32,
+    height: u32,
+    has_translucent_surfels: bool,
+) -> Buffer {
+    let params = ClearParams {
+        width,
+        height,
+        _padding: [u32::from(has_translucent_surfels), 0],
+    };
     device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
         label: Some("Native Surfel Clear Parameters"),
         contents: bytemuck::cast_slice(&[params]),
