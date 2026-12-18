@@ -30,6 +30,8 @@ impl Default for ClusterBuildConfig {
 pub struct SelectionConfig {
     /// Maximum screen-space source-footprint gap left by the cluster's selected representatives.
     pub maximum_proxy_coverage_error_pixels: f32,
+    /// Preserve every visible source surfel without collapsing eligible clusters.
+    pub enable_cluster_collapse: bool,
     /// Reject representatives whose normal cone is wider than this cosine permits.
     pub minimum_normal_cosine: f32,
     /// Maximum view-space depth range allowed for a cluster representative.
@@ -42,6 +44,7 @@ impl Default for SelectionConfig {
     fn default() -> Self {
         Self {
             maximum_proxy_coverage_error_pixels: 2.0,
+            enable_cluster_collapse: true,
             minimum_normal_cosine: 0.985,
             maximum_depth_span_world_units: 0.005,
             silhouette_guard_cosine: 0.15,
@@ -201,6 +204,9 @@ impl VisibilityView {
         node: &ClusterNode,
         config: SelectionConfig,
     ) -> Option<RejectionReason> {
+        if !config.enable_cluster_collapse {
+            return Some(RejectionReason::CollapseDisabled);
+        }
         let depth_span = self.cluster_depth_span(node);
         if !depth_span.is_finite()
             || depth_span > config.maximum_depth_span_world_units
@@ -257,6 +263,7 @@ pub struct DepthRejectionStats {
     pub visited: usize,
     pub culled: usize,
     pub accepted: usize,
+    pub collapse_disabled: usize,
     pub depth_span: usize,
     pub too_few_sources: usize,
     pub material_mismatch: usize,
@@ -276,6 +283,7 @@ pub struct DepthRejectionStats {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum RejectionReason {
+    CollapseDisabled,
     DepthSpan,
     TooFewSources,
     MaterialMismatch,
@@ -739,6 +747,7 @@ fn rejection_stats_for_depth(
 
 fn record_rejection(stats: &mut DepthRejectionStats, reason: RejectionReason) {
     match reason {
+        RejectionReason::CollapseDisabled => stats.collapse_disabled += 1,
         RejectionReason::DepthSpan => stats.depth_span += 1,
         RejectionReason::TooFewSources => stats.too_few_sources += 1,
         RejectionReason::MaterialMismatch => stats.material_mismatch += 1,
@@ -1080,21 +1089,25 @@ mod tests {
 
     #[test]
     fn fixed_density_mode_preserves_every_visible_source_surfel_and_order() {
-        let source: Vec<Surfel> = (0..12)
-            .map(|index| {
-                surfel(
-                    Vec3::new(index as f32 * 0.01, 0.0, 0.0),
-                    Vec3::new(0.0, 0.0, 1.0),
-                    0.004,
-                    1,
-                )
+        let source: Vec<Surfel> = (0..4)
+            .flat_map(|y| {
+                (0..5).map(move |x| {
+                    surfel(
+                        Vec3::new(x as f32 * 0.006, y as f32 * 0.006, 0.0),
+                        Vec3::new(0.0, 0.0, 1.0),
+                        0.002,
+                        1,
+                    )
+                })
             })
             .collect();
-        let tree = SurfelClusterTree::build(&source, build_config(3)).unwrap();
-        let result = tree.select(
+        let tree = SurfelClusterTree::build(&source, build_config(32)).unwrap();
+        let result = tree.select_with_diagnostics(
             view(),
             SelectionConfig {
-                maximum_proxy_coverage_error_pixels: 0.001,
+                maximum_proxy_coverage_error_pixels: 100.0,
+                maximum_depth_span_world_units: 0.5,
+                enable_cluster_collapse: false,
                 ..SelectionConfig::default()
             },
         ).unwrap();
@@ -1102,6 +1115,7 @@ mod tests {
         assert_eq!(result.stats.output_surfels, source.len());
         assert_eq!(result.stats.collapsed_clusters, 0);
         assert_eq!(result.stats.culled_surfels, 0);
+        assert_eq!(result.stats.rejections_by_depth[0].collapse_disabled, 1);
     }
 
     #[test]
