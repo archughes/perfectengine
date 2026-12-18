@@ -3119,7 +3119,9 @@ mod tests {
         build_field, bounds, composite_query_field, coverage_metrics, field_query_points,
         median, parse_positive_f32_list, parse_positive_usize_list, percentile_nearest_rank,
         reference_surface_points, run_field_query_case, run_sampled_sdf_case,
-        independent_overlap_layer_surfels, run_cache_update_comparison, normal_error_metrics, cpu_bytes_to_rgba,
+        independent_overlap_layer_surfels, procedural_object_scene_surfels,
+        coplanar_depth_tie_surfels, translucent_material_surfels,
+        run_cache_update_comparison, normal_error_metrics, cpu_bytes_to_rgba,
         surfel_bytes_to_rgba, mean_shading_byte_error, cpu_bytes_to_surfel_order,
         symmetric_contour_distance, analytic_fixture_normal,
     };
