@@ -123,7 +123,7 @@ pub fn interactive_fixture_names() -> &'static [&'static str] {
         "Independent Overlap Layers",
         "Procedural Object Scene",
         "Coplanar Depth Tie",
-        "Transparency: Single Layer",
+
         "Scale Sweep",
         "Closed Cavity Shell",
         "Enclosed Channel",
