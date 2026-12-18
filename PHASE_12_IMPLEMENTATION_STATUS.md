@@ -753,3 +753,41 @@ git pull --ff-only
 ```
 
 Compare all eight images, selected-count reduction, query/build times, and orbit churn. The target is a middle ground between the eight-proxy result (29.72% reduction but 23–43 px contour p95) and the sixteen-proxy result (9.51% reduction and 6–13 px contour p95). Do not promote without a measured quality and end-to-end performance benefit.
+
+
+### Sphere — twelve source-preserving proxies complete the middle-point comparison
+
+User-reported Windows Phase 12 validation:
+
+- Phase 12 visibility benchmark tests: **81 passed, 0 failed**; release benchmark compiled and completed.
+- Parameters: Sphere; target diameter 24 px; maximum depth span 301; minimum normal cosine 0.975; default silhouette guard.
+- Source: 5,067 surfels; 511 hierarchy nodes; hierarchy build 5.387 ms.
+- Per-view outputs: 4,102 / 4,080 / 4,091 / 4,020; aggregate output 16,293 versus 20,268 visible fixed-density samples (**19.61% reduction**).
+- All eight image comparisons:
+  - Front: recall/IoU 0.990821; precision 1.0; contour p95 23.345 px.
+  - Three-quarter: recall/IoU 0.995425; precision 1.0; contour p95 32.527 px.
+  - Grazing: recall/IoU 0.996330; precision 1.0; contour p95 18.682 px.
+  - Rotated: recall/IoU 0.996863; precision 1.0; contour p95 22.023 px.
+  - Candidate coverage: 11,010–11,132 pixels versus 11,112–11,173 reference pixels.
+  - Maximum shared-pixel shading error: 2 bytes; mean byte error: 0.0062–0.0173.
+- Aggregate fixed/adaptive selector query time: 8.640 / 10.554 ms. Adaptive query was about 22.2% slower in this run, before the 5.387 ms hierarchy build and renderer costs.
+- Orbit: maximum adjacent count delta 100; maximum Jaccard membership churn 22.80%.
+
+Interpretation: twelve proxies are a genuine middle point between eight and sixteen proxies: 19.61% selected-count reduction, 99.08–99.69% recall, and contour p95 18.7–32.5 px. The quality is better than the eight-proxy result but below the sixteen-proxy result. Selector query time was slower than fixed selection, and hierarchy build remains additional. No more proxy-count experiments are planned; retain the twelve-proxy implementation as the current experimental representation and shift work to runtime data lifecycle and integration infrastructure.
+
+### Dynamic geometry support — hierarchy refit
+
+Added `SurfelClusterTree::refit` for fixed-topology geometry updates:
+
+- Accepts an updated source-surfels slice with the same source count.
+- Validates the entire incoming snapshot before mutation; invalid input leaves the current tree untouched.
+- Replaces source positions, normals, radii, and material IDs, then recomputes each node's representative, support radius, normal cone, material-uniformity flag, source-order key, and position bounds.
+- Preserves the existing source partition and node topology without re-sorting or allocating a new tree.
+- Returns an explicit source-count mismatch error when topology/sample count changes.
+- Documents the intended boundary: refit is for coherent deformation and fixed-topology updates; large deformations or changed sampling should trigger a full rebuild because the original spatial partition may no longer be representative.
+- Added tests comparing refit selection with a fresh tree after coherent translation/normal/radius/material updates, plus tests for count mismatch and invalid-input atomicity.
+- Implementation commit: `943fe6c80e7abba5eed071c9d72c10724871358a`.
+- Refit tests commit: `939d17bcb375979a073a82dc65de6f2787f5882f`.
+- Windows compilation and tests for the refit API are pending; no claim of passing validation yet.
+
+Next development should exercise refit as a geometry lifecycle operation and connect it to scene/cache revision handling. Keep the production renderer path unchanged. No further proxy-count sweep is scheduled.
