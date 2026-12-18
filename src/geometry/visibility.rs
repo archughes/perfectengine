@@ -561,7 +561,8 @@ impl SurfelClusterTree {
         });
 
         let mut representatives = Vec::with_capacity(12);
-        let mut representative_projected = Vec::with_capacity(12);
+        let projection_scale = view.projection_scale.abs();
+        let mut maximum_uncovered_gap = 0.0_f32;
         for primary_bin in 0..4 {
             let primary_start = projected.len() * primary_bin / 4;
             let primary_end = projected.len() * (primary_bin + 1) / 4;
@@ -614,25 +615,21 @@ impl SurfelClusterTree {
                 }
 
                 representatives.push((best.0, self.source_surfels[best.0]));
-                representative_projected.push((best.0, best.1, best.2));
-            }
-        }
 
-        let projection_scale = view.projection_scale.abs();
-        let mut maximum_uncovered_gap = 0.0_f32;
-        for source in &projected {
-            let source_radius_pixels =
-                (self.source_surfels[source.0].radius * projection_scale).max(0.5);
-            let mut nearest_gap = f32::INFINITY;
-            for representative in &representative_projected {
+                // Each source sample is assigned to exactly one selected bin
+                // representative. Measuring this assigned gap is conservative:
+                // the nearest of all representatives can only be closer.
                 let representative_radius_pixels =
-                    (self.source_surfels[representative.0].radius * projection_scale).max(0.5);
-                let distance = (source.1 - representative.1)
-                    .hypot(source.2 - representative.2);
-                let gap = (distance + source_radius_pixels - representative_radius_pixels).max(0.0);
-                nearest_gap = nearest_gap.min(gap);
+                    (self.source_surfels[best.0].radius * projection_scale).max(0.5);
+                for source in group {
+                    let source_radius_pixels =
+                        (self.source_surfels[source.0].radius * projection_scale).max(0.5);
+                    let distance = (source.1 - best.1).hypot(source.2 - best.2);
+                    let uncovered_gap =
+                        (distance + source_radius_pixels - representative_radius_pixels).max(0.0);
+                    maximum_uncovered_gap = maximum_uncovered_gap.max(uncovered_gap);
+                }
             }
-            maximum_uncovered_gap = maximum_uncovered_gap.max(nearest_gap);
         }
 
         if !maximum_uncovered_gap.is_finite() {
@@ -1185,7 +1182,7 @@ mod tests {
 
     #[test]
     fn isolated_source_footprint_gap_prevents_proxy_collapse() {
-        let mut source: Vec<Surfel> = (0..19)
+        let mut source: Vec<Surfel> = (0..18)
             .map(|index| {
                 surfel(
                     Vec3::new(index as f32 * 0.001, 0.0, 0.0),
@@ -1197,6 +1194,12 @@ mod tests {
             .collect();
         source.push(surfel(
             Vec3::new(1.0, 0.0, 0.0),
+            Vec3::new(0.0, 0.0, 1.0),
+            0.001,
+            7,
+        ));
+        source.push(surfel(
+            Vec3::new(1.5, 0.0, 0.0),
             Vec3::new(0.0, 0.0, 1.0),
             0.001,
             7,
