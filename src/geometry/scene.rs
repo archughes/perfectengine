@@ -722,6 +722,9 @@ mod tests {
             .cached_visibility_tree(&sampler, bounds, build_config)
             .unwrap()
             .expect("rebuilt scene cache should refresh its visibility tree");
+        // A transform-only update with stable sample count must refit the existing
+        // partition rather than allocate/rebuild a new hierarchy.
+        assert_eq!(transformed_tree as *const SurfelClusterTree, original_tree_ptr);
         assert_eq!(transformed_tree.input_count(), transformed_surfels.len());
 
         let visibility_view = VisibilityView::new(
@@ -761,6 +764,7 @@ mod tests {
             .cached_visibility_tree(&sampler, bounds, build_config)
             .unwrap()
             .expect("revised geometry should build a fresh visibility hierarchy");
+        assert_ne!(revised_tree as *const SurfelClusterTree, original_tree_ptr);
         assert_eq!(revised_tree.input_count(), revised_surfels.len());
         let revised_selection = revised_tree
             .select(
