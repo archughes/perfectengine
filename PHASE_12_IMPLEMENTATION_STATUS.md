@@ -981,7 +981,7 @@ The new gate:
 - Keeps the support sphere for conservative visibility culling. Material uniformity, normal-cone coherence, depth span, silhouette protection, and the thirteen-source minimum remain unchanged.
 - Rejects collapse when projected positions, pixel radii, or measured gaps become non-finite; the selector falls back to the original source surfels rather than treating invalid math as zero error.
 
-The setting is now named `maximum_proxy_coverage_error_pixels` / `MaximumProxyCoverageErrorPixels`. The old PowerShell `-TargetPixels` parameter remains an alias for compatibility. Startup and benchmark diagnostics now report proxy-coverage error instead of projected patch diameter.
+The setting is now named `maximum_proxy_coverage_error_pixels` / `MaximumProxyCoverageErrorPixels`. The old PowerShell `-TargetPixels` parameter and CLI `--target-pixels` flag remain accepted as naming aliases, but their numeric value now means the maximum uncovered proxy-footprint gap, **not** the old whole-cluster diameter. Startup and benchmark diagnostics now report proxy-coverage error instead of projected patch diameter.
 
 The benchmark's fixed-density baseline now sets `enable_cluster_collapse: false` explicitly, so even coincident source surfels cannot be accidentally collapsed in the reference result.
 
