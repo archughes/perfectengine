@@ -2,7 +2,7 @@
 
 **Branch:** phase/12-adaptive-surfel-density-visibility  
 **Parent:** Phase 11 renderer stabilization  
-**Status:** 12A/12B prototype implemented; expanded fixture coverage, CPU image comparison, and selector-orbit diagnostics implemented. Target-machine image, temporal, GPU, and end-to-end performance qualification pending.
+**Status:** 12A/12B prototype and CPU qualification tools implemented. Thin Limit Slab passed conservative-retention checks with no reduction. Synthetic Cube at 16 px exposed unacceptable candidate over-coverage (front-view IoU 0.420, precision 0.420, contour p95 17.49 px) and no reduction in the other three views. The selector is not quality-qualified; smaller thresholds or a footprint-aware representative policy must be tested before promotion. Native WGPU and end-to-end costs remain pending.
 
 ## Goal
 
@@ -59,14 +59,14 @@ The current selector is experimental, not yet assigned a passing image-error bud
 
 - No unexplained missing visible clusters or false culls in adversarial/offscreen/near-plane tests.
 - Full-density Phase 11 mode remains bit-for-bit available as a reference.
-- On every selected fixture/view, establish a project-approved image-error budget using the Phase 7/8 metric definitions; do not loosen existing thresholds silently.
+- On every selected fixture/view, establish a project-approved image-error budget using the Phase 7/8 metric definitions; do not loosen existing thresholds silently. The Synthetic Cube 16-pixel run is a failed quality experiment: the conservative support-sphere disk expanded front-view coverage by about 2.38× and yielded IoU 0.420 / precision 0.420.
 - No unacceptable temporal popping during continuous camera movement and reversal.
 - Repeatable reduction in selected visible surfels on representative scenes, not only a synthetic planar patch.
 - End-to-end frame-time improvement after CPU selection, upload/rebuild, GPU render, and presentation costs are included.
 - Record memory and hierarchy construction/update costs; a smaller draw list alone is insufficient.
 - Any cluster crossing material, normal, configured depth-span, or silhouette boundaries must refine rather than collapse.
 
-Until these gates pass, no default renderer switch and no removal of fixed-density behavior.
+The 16-pixel Synthetic Cube result shows that a geometrically enclosing support disk is not automatically a raster-faithful representative. The next experiment is the same fixture at 8 pixels; if that still fails, test a footprint-aware representative or retain the source surfels. Do not add hysteresis merely to hide membership churn. Until all gates pass, no default renderer switch and no removal of fixed-density behavior.
 
 ## Non-goals
 
