@@ -3236,6 +3236,7 @@ mod tests {
             "overlap-lobes",
             "small-detail",
             "depth-scale",
+            "lighting-material",
         ] {
             let field = build_field(shape);
             let first = sampler.sample(&field, bounds(1.5)).unwrap();
