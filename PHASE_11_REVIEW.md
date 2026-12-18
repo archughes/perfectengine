@@ -1,6 +1,6 @@
 # Phase 11 — Manual Visual and Interactive Review
 
-This checklist supplements `scripts/qualify-phase11.ps1`. It is intentionally manual where the existing harness cannot reproduce real SDL window-manager behavior or human visual inspection.
+This checklist supplements `scripts/qualify-phase11.ps1`. The user reports that the original Phase 8/9 visual review and Phase 11 native/legacy GPU interaction, camera/light, resize, minimize/restore, and shutdown checks were completed successfully. The expanded production-object, coplanar-tie, and translucent captures still need their own review after the new qualification run.
 
 ## Historical capture review
 
@@ -40,17 +40,17 @@ Verify native and legacy GPU paths separately:
 
 | Input/action | Expected behavior | Result / notes |
 |---|---|---|
-| Left mouse drag | Object/camera rotation | Pending |
-| Right mouse drag | Move light | Pending |
-| Mouse wheel | Change light intensity | Pending |
-| Middle mouse + Ctrl + left drag | Rotate light | Pending |
-| Repeated resize | Valid render target; no stuck frame | Pending |
-| Very small dimensions | No invalid allocation/crash | Pending |
-| Maximize and restore | Rendering resumes correctly | Pending |
-| Minimize and restore | Zero-size events ignored; last valid target retained | Pending |
-| Move camera while resizing | Both interactions remain responsive | Pending |
-| Change light while resizing | Lighting state remains valid | Pending |
-| Close during rendering | Clean shutdown | Pending |
+| Left mouse drag | Object/camera rotation | User-reported pass |
+| Right mouse drag | Move light | User-reported pass |
+| Mouse wheel | Change light intensity | User-reported pass |
+| Middle mouse + Ctrl + left drag | Rotate light | User-reported pass |
+| Repeated resize | Valid render target; no stuck frame | User-reported pass |
+| Very small dimensions | No invalid allocation/crash | User-reported pass |
+| Maximize and restore | Rendering resumes correctly | User-reported pass |
+| Minimize and restore | Zero-size events ignored; last valid target retained | User-reported pass |
+| Move camera while resizing | Both interactions remain responsive | User-reported pass |
+| Change light while resizing | Lighting state remains valid | User-reported pass |
+| Close during rendering | Clean shutdown | User-reported pass |
 
 For every failure record renderer mode, exact dimensions, sequence, console diagnostics, and a screenshot/log where possible. Do not treat the Phase 10 automated resize smoke as proof of minimize/restore correctness.
 
@@ -63,13 +63,33 @@ The Phase 8 analytic fixtures (sphere, rounded box, capsule, composite) remain u
 | Hard edges/corners | sharp box, narrow bevel, small detail | Implemented: hard-edge box and narrow-bevel box; small detail has a separate fixture |
 | Thin geometry | wall, strip, rod, near-sampling-limit feature | Implemented: cross, strip, and rod; sampling-limit behavior still needs visual assessment |
 | Concavity | recessed surface, open cavity, narrow interior region | Partial: sphere with a capsule-cut notch; closed cavity and narrow interior remain |
-| Overlap/depth | intersecting lobes, independent depth layers, partial occlusion | Implemented baseline: intersecting SDF lobes plus three independently sampled overlapping spheres; production scene-graph occlusion remains pending |
+| Overlap/depth | intersecting lobes, independent depth layers, partial occlusion | Added: independently cached, transformed scene objects are flattened in stable insertion order; existing intersecting and independent-layer fixtures remain |
 | Depth/scale | near/far objects, scale sweep, high-contrast small feature | Implemented baseline: different-sized near/far lobes and a small protruding feature; scale sweep pending |
 | Lighting/material | controlled normals/colors, back/side/grazing light | Implemented baseline: three material IDs across a multi-lobe fixture and eight fixed light/view combinations |
 
 Fixtures should be deterministic, named, parameterized, and independently addressable by the benchmark executable. Add regression tests for fixture construction and repeated surfel-generation checksums. CPU/GPU parity remains a diagnostic comparison; it does not establish that both implementations are visually correct.
 
 
-## Scope limitation: independent depth layers
+## Production-style object composition
 
-Most analytic fixtures sample one implicit field and its exposed zero set. `independent-overlap-layers` separately samples three offset spheres, combines their surfel sets, and exercises overlapping depth layers in the existing CPU/GPU frame renderers. This does not yet qualify arbitrary production scene-graph objects, coplanar tie-breaking, or translucent material rules.
+`geometry::scene::ProceduralScene` now holds independently revisioned `ProceduralGeometry` objects. Each object keeps its own sampler/bounds/revision-keyed cache; scene sampling rebuilds them independently and flattens cached surfels in stable insertion order. Objects can be inspected, mutated, added, and removed. The `procedural-object-scene` fixture exercises three independently transformed objects with separate materials through both CPU and native WGPU renderers.
+
+This is a flat production-object scene collection, not yet a hierarchical scene graph with parent/child transforms, instancing, culling, or shared GPU asset residency. Those belong to the later scene/asset and scalability phases.
+
+## Coplanar ownership rule
+
+Opaque surfels at equal depth use stable input order: the first input surfel owns the pixel. CPU uses strict greater-than depth replacement; GPU first chooses maximum ordered depth, then minimum global input index. Signed positive/negative zero are normalized to the same depth key. `coplanar-depth-tie` captures make this visible with distinct colors.
+
+## Translucent material rule
+
+- Alpha 0 is invisible.
+- Alpha 1 follows the opaque depth/ownership path.
+- Fractional alpha uses the nearest transparent surfel in front of the nearest opaque surface and blends it over that opaque surface (or transparent background).
+- Opaque surfaces win equal-depth ties; equal-depth translucent surfaces use the earliest input surfel.
+- Only one translucent surface contributes per pixel. Multiple transparent layers are not composited; this is not general order-independent transparency.
+
+The `translucent-single-layer` fixture covers foreground blending, transparent occlusion, and fully transparent samples. The report marks ordinary SDF sampling coverage as n/a for render-only fixtures whose actual GPU set is assembled separately.
+
+## Remaining geometric coverage limits
+
+The concavity fixture is still an open capsule-cut notch. Closed cavities, narrow interior channels, arbitrary hierarchical scene graphs, multi-layer transparency, and scene-wide shared asset/instancing behavior remain outside this phase's new coverage.
