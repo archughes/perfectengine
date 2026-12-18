@@ -82,6 +82,36 @@ $pass1 = Join-Path $OutputRoot "quality/pass-1"
 Invoke-Checked "powershell" @("-NoProfile", "-ExecutionPolicy", "Bypass", "-File",
     (Join-Path $PSScriptRoot "qualify-phase8.ps1"), "-OutputRoot", $pass1)
 
+# Add Phase 11 fixtures through the existing Phase 8 CPU/GPU comparison and metrics.
+$geometryBenchmark = Join-Path $repoRoot "target/release/geometry-benchmark.exe"
+if (-not (Test-Path -LiteralPath $geometryBenchmark -PathType Leaf)) {
+    throw "Release geometry benchmark binary not found: $geometryBenchmark"
+}
+$fixtureRoot = Join-Path $outputPath "quality/phase11-fixtures"
+foreach ($shape in @("hard-edge-box", "thin-cross")) {
+    $jsonPath = Join-Path $fixtureRoot "$shape.json"
+    $arguments = @(
+        "--shape", $shape,
+        "--commit-sha", $commit,
+        "--build-profile", "release",
+        "--target-error", "0.15",
+        "--bounds-extent", "1.5",
+        "--warmup-runs", "2",
+        "--measure-runs", "10",
+        "--reference-samples", "2048",
+        "--gpu-surfel-comparison",
+        "--gpu-surfel-output", $jsonPath,
+        "--gpu-surfel-warmup-frames", "2",
+        "--gpu-surfel-measure-frames", "10",
+        "--render-width", "512",
+        "--render-height", "512",
+        "--render-pixels-per-world-unit", "64",
+        "--output", (Join-Path $fixtureRoot "$shape-sampling.json")
+    )
+    Write-Host "Phase 11 deterministic fixture: $shape"
+    Invoke-Checked $geometryBenchmark $arguments
+}
+
 if (-not $SkipSecondVisualPass) {
     $pass2 = Join-Path $OutputRoot "quality/pass-2"
     Invoke-Checked "powershell" @("-NoProfile", "-ExecutionPolicy", "Bypass", "-File",
