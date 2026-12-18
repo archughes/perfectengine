@@ -397,3 +397,16 @@ User-reported Windows result after correcting the planar diagnostic test:
 Interpretation: the 301 depth-span limit successfully exposed the normal-cone and projected-diameter gates. The selector is still retaining full density. The reported minimum normal-cone cosine alone is not enough to select a useful diagnostic threshold; the maximum normal-cone cosine per depth has now been added to establish the threshold needed to admit at least some nodes. This field is pending Windows compilation and execution.
 
 Next keep the diagnostic isolated: run the focused test, then one Sphere selector-only benchmark with depth span 301 and defaults unchanged otherwise. Use the new maximum normal-cone column to choose a single lower diagnostic threshold. Do not run a large sweep or enable image comparison until a collapse is reported.
+
+## Sphere — depth span 301, normal threshold 0.985
+
+User-reported Windows qualification after adding maximum normal-cone measurements:
+
+- Focused diagnostic test: **1 passed**.
+- Release Sphere benchmark completed: 5,067 source surfels; 511 hierarchy nodes; hierarchy build 5.465 ms.
+- In each view, depths 0–7 had every node rejected first by normal-cone coherence.
+- At depth 8, 26 nodes failed normal-cone coherence and 230 failed projected support diameter. No nodes were accepted or collapsed; no nodes were culled.
+- Across all four views, depth-8 normal-cone cosine ranged from **0.975689 to 0.993766**. Depth-7 maximum was **0.983988**, below the current 0.985 threshold. The maximum at each coarser depth was lower still.
+- Selected count remained 5,067 in every view. No image comparison was run.
+
+Interpretation: a normal threshold of **0.975** is a useful next isolated diagnostic: it is just below the smallest measured depth-8 normal-cone cosine, while leaving projected diameter (8 px), depth span (301), and silhouette guard unchanged. This should move the depth-8 nodes to the projected-diameter check and show whether any are small enough to collapse. It is not a proposed production threshold. The existing minimum/maximum cosine values are extrema across nodes per depth, not a per-node histogram.
