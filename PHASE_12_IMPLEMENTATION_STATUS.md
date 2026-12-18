@@ -60,9 +60,20 @@ Interpretation: this is a successful conservative thin-feature retention result.
 
 Interpretation: the support sphere is a conservative geometric envelope, but using that envelope as the replacement disk can greatly expand raster coverage. This is a demonstrated image-quality failure, not an acceptable performance tradeoff. The selector currently reduces one view but does not reduce work at other tested orientations. Do not add hysteresis to mask this transition, and do not promote the 16-pixel threshold.
 
+### Synthetic Cube — exploratory 8-pixel threshold, `-RenderComparison`
+
+- Source: 100,000 surfels; 8,191 hierarchy nodes; hierarchy build 181.607 ms.
+- Front view: 75,788 adaptive outputs (24.21% reduction), with 1,034 collapsed clusters representing 25,246 source surfels.
+- Front-view CPU image quality still fails: IoU 0.553290, recall 1.0, precision 0.553290, contour p95 2.000 px, max byte error 255, and mean absolute byte error 1.150973. Candidate coverage is 15,500 pixels versus 8,576 fixed-density pixels (about 1.81×).
+- Three-quarter, grazing, and rotated views retain all 100,000 surfels and produce exact CPU images; no reduction occurs in those views.
+- Across four views: 6.05% aggregate selected-count reduction. Aggregate selector query time is 168.227 ms fixed versus 162.334 ms adaptive (about 3.5% lower). Hierarchy construction is additional.
+- The 32-step membership orbit was not accompanied by temporal image comparison. It reports a maximum adjacent count delta of 24,226 and maximum Jaccard churn of 26.03%.
+
+Interpretation: 8 px is less damaging than 16 px but still expands front-view raster coverage by about 81%, and produces only a 3.5% aggregate query-time improvement. The 8-pixel threshold is also rejected. No temporal comparison, hysteresis, or production integration is justified by these results.
+
 ## Not yet qualified
 
-- The Synthetic Cube proves the current 16-pixel representative-disk collapse can over-expand image coverage; a lower threshold or a footprint-aware representative policy must be validated before useful reduction can be claimed.
+- Synthetic Cube at both 16 px and 8 px shows unacceptable candidate over-coverage. At 8 px, front-view candidate coverage remains 1.81× the reference and IoU/precision remain 0.553; lower thresholds or a footprint-aware representative policy must be validated before useful reduction can be claimed.
 - The full geometry-backed and synthetic fixture matrix has not yet been reviewed.
 - The selector is not connected to the CPU or native WGPU production renderer.
 - No analytic-reference or native WGPU fixed-density/adaptive comparison exists.
@@ -71,13 +82,15 @@ Interpretation: the support sphere is a conservative geometric envelope, but usi
 
 ## Next targeted qualification
 
-Repeat the Synthetic Cube image comparison at a smaller 8-pixel threshold:
+Run the Synthetic Cube at 4 pixels:
 
 ```powershell
-.\scripts\benchmark-phase12-visibility.ps1 -Fixture "Benchmark: Synthetic Cube" -TargetPixels 8 -RenderComparison
+.\scripts\benchmark-phase12-visibility.ps1 -Fixture "Benchmark: Synthetic Cube" -TargetPixels 4 -RenderComparison
 ```
 
-This is still exploratory, not a proposed default. The 16-pixel experiment failed image quality and should not be followed by temporal testing. At 8 pixels, first inspect whether candidate coverage returns toward the fixed-density image, whether any orientations reduce sample count, and whether selector query time improves. If image error remains unacceptable, investigate a projected-footprint-aware collapse policy (or decline single-disk collapse for these patches) rather than relaxing quality gates. Run temporal comparison only after a threshold passes image review.
+This remains an exploratory threshold, not a proposed default. The 16 px and 8 px experiments both failed image quality. At 4 px, inspect all eight image comparisons and per-view selected counts before considering any temporal run. If 4 px still over-expands coverage, stop threshold-only tuning and redesign the collapse representation.
+
+The source code currently uses the cluster's conservative `support_radius` both for visibility bounds and as the representative surfel's render radius. Those are different concepts: an enclosing bound is suitable for safe culling, but it is not automatically a raster-faithful replacement. Investigate separating the culling envelope from a footprint-aware render representative, or retaining multiple smaller representatives per cluster. Any new policy must preserve material/normal/depth/silhouette guards and pass the same CPU image comparison.
 
 The complete `-AllFixtures -RenderComparison` sweep remains pending and is intentionally heavier, especially for the 350k-sphere and 8x-overlap profiles.
 
