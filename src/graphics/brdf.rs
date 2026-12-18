@@ -69,10 +69,15 @@ pub fn evaluate_ggx_direct(
     };
     let to_light = light_position - position;
     let distance = to_light.length();
+    let to_view = view_position - position;
+    let view_distance = to_view.length();
+    if distance <= 1.0e-6 || view_distance <= 1.0e-6 {
+        return [0.0; 3];
+    }
     let Some(l) = to_light.normalized() else {
         return [0.0; 3];
     };
-    let Some(v) = (view_position - position).normalized() else {
+    let Some(v) = to_view.normalized() else {
         return [0.0; 3];
     };
 
