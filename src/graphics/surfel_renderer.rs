@@ -92,6 +92,7 @@ pub struct MaterialRenderSurfel {
 /// from packed RGBA values.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct ResolvedMaterialSurfel {
+    pub material_id: crate::types::material::MaterialId,
     pub position: SurfelVec3,
     pub normal: SurfelVec3,
     pub radius: f32,
@@ -111,6 +112,7 @@ pub fn resolve_material_surfel_records(
     surfels.into_iter().map(|surfel| {
         let material = materials.resolve(surfel.material_id);
         ResolvedMaterialSurfel {
+            material_id: surfel.material_id,
             position: surfel.position,
             normal: surfel.normal,
             radius: surfel.radius,
@@ -941,7 +943,9 @@ mod tests {
     fn cpu_preparation_retains_resolved_material_parameters() {
         use super::{PreparedSurfel, ResolvedMaterialSurfel, SurfelVec3};
 
+        let material_id = crate::types::material::MaterialId(7);
         let prepared = PreparedSurfel::from_resolved_material_surfel(ResolvedMaterialSurfel {
+            material_id,
             position: SurfelVec3::new(1.0, 2.0, 3.0),
             normal: SurfelVec3::new(0.0, 0.0, 1.0),
             radius: 0.5,
@@ -956,6 +960,23 @@ mod tests {
         assert_eq!(prepared.roughness, 0.2);
         assert_eq!(prepared.metallic, 0.9);
         assert_eq!(prepared.specular, 0.04);
+        let frame = super::SurfelFrameRenderer::new_materials(
+            &[ResolvedMaterialSurfel {
+                material_id,
+                position: SurfelVec3::new(1.0, 2.0, 3.0),
+                normal: SurfelVec3::new(0.0, 0.0, 1.0),
+                radius: 0.5,
+                base_color: [0.3, 0.5, 0.7],
+                opacity: 0.8,
+                roughness: 0.2,
+                metallic: 0.9,
+                specular: 0.04,
+            }],
+            1,
+            1,
+            false,
+        );
+        assert_eq!(frame.material_parameters(), vec![[0.2, 0.9, 0.04]]);
         assert!((prepared.normal.dot(prepared.tangent)).abs() < 1.0e-6);
         assert!((prepared.normal.dot(prepared.bitangent)).abs() < 1.0e-6);
     }
