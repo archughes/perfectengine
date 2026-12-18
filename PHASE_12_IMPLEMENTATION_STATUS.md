@@ -1002,3 +1002,18 @@ cargo run --release -- renderer=surfel-adaptive-cpu surfel-demo
 ```
 
 Check the Field Demo's input/output counts, per-depth proxy-coverage errors, and image appearance. A nonzero reduction is not a pass by itself; compare for missing patches, boundary erosion, and orbit popping before treating this as a useful adaptive result.
+
+
+## Windows feedback — first Field Demo proxy-coverage run
+
+The first run after the proxy-coverage gate reported:
+- Field Demo source count: 163,988.
+- Adaptive output: 103,533 surfels (36.87% fewer), 2,596 collapsed clusters, and zero culled clusters.
+- The image was reported as **splotchy**. This is a quality failure despite the reduction and does not satisfy Phase 12 promotion criteria.
+- `cargo test --all-targets` failed because two scene-cache tests still used the renamed `target_projected_diameter_pixels` field. The release build and adaptive demo launch succeeded, but that does not replace the failed test result.
+
+Corrections committed:
+- The two scene-cache assertions now set `enable_cluster_collapse: false` explicitly. They verify fixed-density selection rather than relying on an obsolete tiny threshold.
+- The live Field Demo maximum proxy-coverage error was reduced from 4 px to 1 px. The 4 px allowance produced visibly patchy output; 1 px is a more conservative validation point. It is not yet a qualified production threshold.
+
+The next Windows run should repeat `cargo test --all-targets`, `cargo build --release`, and the Field Demo. Compare output count and image quality at the new 1 px limit. If the image remains splotchy, do not relax the error gate just to recover reduction; investigate representative placement/coverage and normal/material boundaries instead.
