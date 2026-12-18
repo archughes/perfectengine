@@ -192,7 +192,7 @@ fn build_field(shape: &str) -> FieldProgram {
         "thin-limit-slab" => FieldProgram::rounded_box(
             Vec3::ZERO,
             Vec3::new(0.78, 0.012, 0.40),
-            0.002,
+            0.0,
             1,
         )
         .expect("near-sampling-limit slab construction failed")
