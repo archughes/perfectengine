@@ -15,6 +15,16 @@ impl SurfelDemoScene {
 }
 
 pub fn build_surfel_demo_scene() -> Result<SurfelDemoScene, String> {
+    build_surfel_demo_scene_with_config(3.5, 350_000, 2_000_000)
+}
+
+/// Shared scene builder with explicit work limits so unit tests can exercise
+/// the production geometry at a coarser sampling density.
+fn build_surfel_demo_scene_with_config(
+    target_error: f32,
+    max_surfels: usize,
+    max_cells: usize,
+) -> Result<SurfelDemoScene, String> {
     let sphere = FieldProgram::sphere(Vec3::new(-92.0, 0.0, 0.0), 96.0, 1)
         .map_err(|error| format!("sphere construction failed: {error:?}"))?;
 
@@ -46,10 +56,10 @@ pub fn build_surfel_demo_scene() -> Result<SurfelDemoScene, String> {
 
     let field = FieldProgram::union(FieldProgram::union(sphere, rounded_box), capsule);
 
-    let mut config = SamplerConfig::for_error(3.5);
+    let mut config = SamplerConfig::for_error(target_error);
     config.max_depth = 10;
-    config.max_surfels = 350_000;
-    config.max_cells = 2_000_000;
+    config.max_surfels = max_surfels;
+    config.max_cells = max_cells;
 
     let sampler = AdaptiveSurfelSampler::new(config)
         .map_err(|error| format!("surfel sampler configuration failed: {error:?}"))?;
@@ -82,7 +92,7 @@ pub fn material_color(material_id: u32) -> [f32; 4] {
 
 #[cfg(test)]
 mod tests {
-    use super::{build_surfel_demo_scene, material_color};
+    use super::{build_surfel_demo_scene_with_config, material_color};
 
     #[test]
     fn material_palette_is_stable_and_opaque() {
@@ -96,10 +106,24 @@ mod tests {
 
     #[test]
     fn application_demo_generates_bounded_surfel_geometry() {
-        let scene = build_surfel_demo_scene().expect("demo geometry should sample successfully");
+        // Exercise the exact production scene composition without paying the
+        // full interactive-demo sampling cost on every unit-test run.
+        const TEST_TARGET_ERROR: f32 = 10.0;
+        const TEST_MAX_SURFELS: usize = 50_000;
+        const TEST_MAX_CELLS: usize = 250_000;
+
+        let scene = build_surfel_demo_scene_with_config(
+            TEST_TARGET_ERROR,
+            TEST_MAX_SURFELS,
+            TEST_MAX_CELLS,
+        )
+        .expect("demo geometry should sample successfully");
+
         assert!(!scene.samples.surfels.is_empty());
         assert!(scene.samples.visited_cells > 0);
-        assert!(scene.samples.maximum_cell_diagonal <= 3.5 + 1.0e-4);
+        assert!(scene.samples.visited_cells <= TEST_MAX_CELLS);
+        assert!(scene.samples.surfels.len() <= TEST_MAX_SURFELS);
+        assert!(scene.samples.maximum_cell_diagonal <= TEST_TARGET_ERROR + 1.0e-4);
         assert!(scene.samples.maximum_surface_residual.is_finite());
         assert!(scene.samples.surfels.iter().all(|surfel| {
             surfel.position.x.is_finite()
