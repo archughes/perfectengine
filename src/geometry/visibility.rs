@@ -595,18 +595,15 @@ fn cluster_metadata(source: &[Surfel], indices: &[usize]) -> ClusterMetadata {
         })
         .fold(0.0, f32::max);
 
-    // Preserve the aggregate source disk area without using the much larger
-    // circumscribed support envelope as a rendered radius. The envelope remains
-    // the conservative bound for visibility and projected cluster-size tests.
+    // Do not sum source disk areas: nearby source disks overlap, so that
+    // would count the same raster footprint repeatedly and create an oversized
+    // representative. A proxy must never be larger than the largest source disk
+    // in its subgroup. The separate support_radius remains the conservative
+    // envelope for cluster culling and acceptance.
     let representative_radius = indices
         .iter()
-        .map(|&index| {
-            let radius = source[index].radius as f64;
-            radius * radius
-        })
-        .sum::<f64>()
-        .sqrt()
-        .min(f32::MAX as f64) as f32;
+        .map(|&index| source[index].radius)
+        .fold(0.0, f32::max);
 
     ClusterMetadata {
         representative: Surfel {
@@ -766,8 +763,7 @@ mod tests {
         assert_eq!(result.stats.represented_surfels, source.len());
         assert!(result.surfels.iter().all(|item| item.material_id == 7));
         assert!(result.surfels.iter().all(|item| item.radius < 0.01));
-        assert!(result.surfels.iter().all(|item| item.radius > 0.0039));
-        assert!(result.surfels.iter().all(|item| item.radius < 0.0041));
+        assert!(result.surfels.iter().all(|item| item.radius == 0.002));
 
         let min_x = result.surfels.iter().map(|item| item.position.x)
             .fold(f32::INFINITY, f32::min);
