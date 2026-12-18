@@ -1,6 +1,6 @@
 use super::{
     cache::ProceduralGeometry,
-    implicit::{FieldError, Vec3},
+    implicit::{FieldError, FieldProgram, Vec3},
     sampling::{Aabb, AdaptiveSurfelSampler, SamplingError, SamplingResult, Surfel},
 };
 
@@ -28,7 +28,6 @@ impl SceneTransform {
     }
 }
 
-use super::implicit::FieldProgram;
 
 /// A node may own geometry, act as a transform parent, or do both.
 ///
