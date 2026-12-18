@@ -791,3 +791,22 @@ Added `SurfelClusterTree::refit` for fixed-topology geometry updates:
 - Windows compilation and tests for the refit API are pending; no claim of passing validation yet.
 
 Next development should exercise refit as a geometry lifecycle operation and connect it to scene/cache revision handling. Keep the production renderer path unchanged. No further proxy-count sweep is scheduled.
+
+
+### Scene lifecycle integration — lazy visibility-tree cache
+
+Connected the refit API to ProceduralScene:
+
+- Added cached_visibility_tree(sampler, bounds, build_config), which exposes a hierarchy only when all per-object sampled caches are current.
+- Reuses the existing tree when source data is unchanged.
+- When only transform paths change and the flattened sample count stays stable, refits the existing hierarchy with the updated world-space surfels.
+- Rebuilds when field revisions, sampler configuration, bounds, geometry/node counts, build configuration, or total source count changes. This avoids carrying an old partition across a field edit or sampling/topology change.
+- Returns no tree while scene sampling caches are stale or when the scene has no surfels.
+- Added a scene-level test covering cache reuse, transform invalidation/refit, updated source data, and field-revision invalidation/rebuild.
+- Code commits:
+  - f2d28237145256f73c765de17dbe6c58e88b88b5 — scene visibility cache.
+  - 32ae303c480dcf0ba4158af25037e0b9fb3c56f0 — scene lifecycle test.
+  - 67fd866800e3385edf93df060c4e0aed026343a2 and a3d5930a1f9f28bd49a02242847bb0219485ad45 — test borrow/import corrections.
+- The environment used for this change has no Rust toolchain, so these new refit/scene-cache changes are not locally compiled. Windows validation is still required; do not treat the code as test-passed until that run completes.
+
+Next development: consume the scene-cached visibility tree from an explicit experimental runtime path, then carry selected surfels through the renderer update/upload contract. Keep current render modes and default fixed-density behavior unchanged.
