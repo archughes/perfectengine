@@ -60,11 +60,16 @@ The Phase 8 analytic fixtures (sphere, rounded box, capsule, composite) remain u
 
 | Category | Required isolated cases | Status |
 |---|---|---|
-| Hard edges/corners | sharp box, orthogonal intersections, narrow bevel, small detail | Partial: hard-edge box fixture added; remaining cases pending |
-| Thin geometry | wall, strip, rod, near-sampling-limit feature | Partial: deterministic thin-cross fixture added; near-limit/rod/strip variants pending |
-| Concavity | recessed surface, open cavity, narrow interior region | Not implemented |
-| Overlap/depth | near-coplanar layers, intersections, partial occlusion | Not implemented |
-| Depth/scale | near/far objects, scale sweep, high-contrast small feature | Not implemented |
-| Lighting/material | controlled normals/colors, back/side/grazing light | Partial baseline only |
+| Hard edges/corners | sharp box, narrow bevel, small detail | Implemented: hard-edge box and narrow-bevel box; small detail has a separate fixture |
+| Thin geometry | wall, strip, rod, near-sampling-limit feature | Implemented: cross, strip, and rod; sampling-limit behavior still needs visual assessment |
+| Concavity | recessed surface, open cavity, narrow interior region | Partial: sphere with a capsule-cut notch; closed cavity and narrow interior remain |
+| Overlap/depth | intersecting lobes, partial occlusion, near/far objects | Partial: intersecting multi-material lobes and depth/scale union fixtures |
+| Depth/scale | near/far objects, scale sweep, high-contrast small feature | Implemented baseline: different-sized near/far lobes and a small protruding feature; scale sweep pending |
+| Lighting/material | controlled normals/colors, back/side/grazing light | Implemented baseline: three material IDs across a multi-lobe fixture and eight fixed light/view combinations |
 
 Fixtures should be deterministic, named, parameterized, and independently addressable by the benchmark executable. Add regression tests for fixture construction and repeated surfel-generation checksums. CPU/GPU parity remains a diagnostic comparison; it does not establish that both implementations are visually correct.
+
+
+## Scope limitation: independent depth layers
+
+The analytic fixture harness constructs one implicit field and samples its exposed zero set. The new overlap fixtures therefore qualify intersecting SDF solids and their visible union boundary; they do not yet qualify arbitrary independent, near-coplanar surfel layers or a separate object's depth buffer occlusion. Do not mark that portion complete based on `overlap-lobes`. If the production scene path exposes multiple independently sampled objects, add a separate multi-object renderer fixture there without creating a competing test framework.
