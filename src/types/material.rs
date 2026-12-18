@@ -154,7 +154,7 @@ impl MaterialTable {
         self.materials.get(id.0 as usize)
     }
 
-    /// Resolves an unknown ID to the reserved white default material.
+    /// Resolves an unknown ID to the material stored at reserved ID zero.
     pub fn resolve(&self, id: MaterialId) -> &Material {
         self.get(id).unwrap_or(&self.materials[0])
     }
