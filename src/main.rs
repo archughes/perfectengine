@@ -29,7 +29,7 @@ use sdl2::{
     video::{Window, WindowContext},
 };
 
-use types::{view_state::ViewState, light::Light, event_callback::EventCallback};
+use types::{view_state::ViewState, light::{Light, LightingModel}, event_callback::EventCallback};
 use events::event_handler::EventHandler;
 
 const DEFAULT_WIDTH: u32 = 800;
@@ -338,6 +338,7 @@ async fn main() {
     let mut smoke_test_frames: Option<u32> = None;
     let mut smoke_test_resize: Option<(u32, u32)> = None;
     let mut force_gpu_fallback = false;
+    let mut lighting_model = LightingModel::Legacy;
     let mut initial_scene_index = 0usize;
 
     let width_regex = Regex::new(r"^w=(\d+)$").unwrap();
@@ -372,6 +373,8 @@ async fn main() {
                 initial_scene_index = 1;
             }
             _ if arg.starts_with("renderer=") => {}
+            "lighting=legacy" => lighting_model = LightingModel::Legacy,
+            "lighting=ggx" => lighting_model = LightingModel::Ggx,
             "framerate" => framerate_log = true,
             "gpu-info" => gpu_info = true,
             "fullscreen" => fullscreen = true,
@@ -402,7 +405,7 @@ async fn main() {
                 smoke_test_resize = Some((target_width, target_height));
             }
             _ => panic!(
-                "Invalid argument: {}. Use renderer=legacy-gpu|legacy-cpu|surfel-cpu|surfel-adaptive-cpu|surfel-gpu, gpu, cpu, surfel-demo, gpu-surfel-demo, teapot, teapot-surfel, gpu-info, framerate, fullscreen, w={{}}, or h={{}}.",
+                "Invalid argument: {}. Use renderer=legacy-gpu|legacy-cpu|surfel-cpu|surfel-adaptive-cpu|surfel-gpu, lighting=legacy|ggx, gpu, cpu, surfel-demo, gpu-surfel-demo, teapot, teapot-surfel, gpu-info, framerate, fullscreen, w={{}}, or h={{}}.",
                 arg
             ),
         }
@@ -506,7 +509,9 @@ async fn main() {
         ).await
     };
 
+    renderer.set_lighting_model(lighting_model);
     println!("REQUESTED RENDERER MODE: {}", renderer_mode.label());
+    println!("LIGHTING MODEL: {:?}", lighting_model);
 
     if !renderer_smoke {
         let scene_name = scene_names[initial_scene_index];
