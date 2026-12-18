@@ -119,7 +119,7 @@ def main():
         "- Historical Phase 8/9 captures: pending user-side inventory and visual review.",
         "- Native and legacy GPU camera/light interaction: pending Windows target-machine check.",
         "- Resize, minimize/restore, and shutdown: pending Windows target-machine check.",
-        "- Independent arbitrary surfel-layer depth/occlusion: not covered by the single-implicit-field fixture path.",
+        "- Arbitrary production scene-graph objects, coplanar tie-breaking, and translucent material rules are not covered by the independent-layer fixture.",
         "",
         "## Validation limitations",
         "",
