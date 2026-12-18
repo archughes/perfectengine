@@ -515,9 +515,9 @@ mod tests {
         let mut scene = ProceduralScene::new();
         scene.add_root(parent);
         let bounds = scene_bounds();
-        let sampler = sampler(0.2);
-        scene.rebuild_surfels(&sampler, bounds).unwrap();
-        assert!(scene.cached_surfels(&sampler, bounds).is_some());
+        let initial_sampler = sampler(0.2);
+        scene.rebuild_surfels(&initial_sampler, bounds).unwrap();
+        assert!(scene.cached_surfels(&initial_sampler, bounds).is_some());
 
         let changed_sampler = sampler(0.1);
         assert!(scene.cached_surfels(&changed_sampler, bounds).is_none());
@@ -527,8 +527,8 @@ mod tests {
             Vec3::ZERO,
             1.0,
         ));
-        assert!(scene.cached_surfels(&sampler, bounds).is_none());
-        scene.rebuild_surfels(&sampler, bounds).unwrap();
+        assert!(scene.cached_surfels(&initial_sampler, bounds).is_none());
+        scene.rebuild_surfels(&initial_sampler, bounds).unwrap();
 
         let replacement = FieldProgram::sphere(Vec3::ZERO, 0.25, 9)
             .unwrap()
