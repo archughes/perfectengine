@@ -129,6 +129,20 @@ impl VisibilityView {
         )
     }
 
+    /// Returns the actual pixel center used by Operations::project and the
+    /// oriented-surfel rasterizer. The cast intentionally mirrors Rust's f32
+    /// to i32 truncation/saturation behavior.
+    fn screen_pixel_center(self, local_position: Vec3) -> Option<(f32, f32)> {
+        let (screen_x, screen_y) = self.screen_point(local_position);
+        if !screen_x.is_finite() || !screen_y.is_finite() {
+            return None;
+        }
+        Some((
+            screen_x as i32 as f32 + 0.5,
+            screen_y as i32 as f32 + 0.5,
+        ))
+    }
+
     fn sphere_is_visible(self, center: Vec3, radius: f32) -> bool {
         let camera_center = self.camera_point(center);
         let projected_radius = radius * self.projection_scale.abs();
@@ -529,17 +543,14 @@ impl SurfelClusterTree {
     ) -> (Vec<(usize, Surfel)>, f32) {
         let source_range =
             node.source_start..node.source_start + node.source_count;
-        let mut projected: Vec<(usize, f32, f32)> = source_range
-            .map(|order_index| {
-                let source_index = self.ordered_source_indices[order_index];
-                let position = self.source_surfels[source_index].position;
-                let (screen_x, screen_y) = view.screen_point(position);
-                (source_index, screen_x, screen_y)
-            })
-            .collect();
-
-        if projected.iter().any(|entry| !entry.1.is_finite() || !entry.2.is_finite()) {
-            return (Vec::new(), f32::INFINITY);
+        let mut projected = Vec::with_capacity(node.source_count);
+        for order_index in source_range {
+            let source_index = self.ordered_source_indices[order_index];
+            let position = self.source_surfels[source_index].position;
+            let Some((screen_x, screen_y)) = view.screen_pixel_center(position) else {
+                return (Vec::new(), f32::INFINITY);
+            };
+            projected.push((source_index, screen_x, screen_y));
         }
 
         let minimum_x = projected.iter().map(|entry| entry.1).fold(f32::INFINITY, f32::min);
@@ -628,19 +639,33 @@ impl SurfelClusterTree {
                 // representative. Measuring this assigned gap is conservative:
                 // the nearest of all representatives can only be closer.
                 let representative_radius_pixels =
-                    (self.source_surfels[best.0].radius * projection_scale).max(0.5);
+                    self.source_surfels[best.0].radius * projection_scale;
                 if !representative_radius_pixels.is_finite() {
                     return (Vec::new(), f32::INFINITY);
                 }
+                // The renderer emits a crisp one-pixel sample below 0.75 px.
+                // Its pixel-cell extent is shared by source and proxy footprints,
+                // so it cancels in the gap; the continuous disk radius is zero.
+                let representative_footprint_radius =
+                    if representative_radius_pixels < 0.75 {
+                        0.0
+                    } else {
+                        representative_radius_pixels
+                    };
                 for source in group {
                     let source_radius_pixels =
-                        (self.source_surfels[source.0].radius * projection_scale).max(0.5);
+                        self.source_surfels[source.0].radius * projection_scale;
                     let distance = (source.1 - best.1).hypot(source.2 - best.2);
                     if !source_radius_pixels.is_finite() || !distance.is_finite() {
                         return (Vec::new(), f32::INFINITY);
                     }
-                    let uncovered_gap =
-                        (distance + source_radius_pixels - representative_radius_pixels).max(0.0);
+                    let source_footprint_radius = if source_radius_pixels < 0.75 {
+                        0.0
+                    } else {
+                        source_radius_pixels
+                    };
+                    let uncovered_gap = (distance + source_footprint_radius
+                        - representative_footprint_radius).max(0.0);
                     if !uncovered_gap.is_finite() {
                         return (Vec::new(), f32::INFINITY);
                     }
