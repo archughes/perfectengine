@@ -32,6 +32,23 @@ impl ProceduralScene {
         self.objects.len()
     }
 
+    pub fn object(&self, index: usize) -> Option<&ProceduralGeometry> {
+        self.objects.get(index)
+    }
+
+    /// Mutable access preserves the object's own revision/invalidation rules.
+    pub fn object_mut(&mut self, index: usize) -> Option<&mut ProceduralGeometry> {
+        self.objects.get_mut(index)
+    }
+
+    pub fn remove_object(&mut self, index: usize) -> Option<ProceduralGeometry> {
+        if index < self.objects.len() {
+            Some(self.objects.remove(index))
+        } else {
+            None
+        }
+    }
+
     /// Rebuilds each object's cache using the same sampler and scene-space bounds.
     /// A failed object rebuild is returned immediately; stale caches are never
     /// exposed by cached_surfels().
@@ -147,5 +164,16 @@ mod tests {
             SamplerConfig::for_error(0.1)
         ).unwrap();
         assert!(scene.cached_surfels(&changed_sampler, bounds).is_none());
+
+        let replacement = FieldProgram::sphere(Vec3::ZERO, 0.25, 9)
+            .unwrap()
+            .transformed(Vec3::new(-0.35, 0.0, 0.0), Vec3::ZERO, 1.0)
+            .unwrap();
+        scene.object_mut(1).unwrap().replace_field(replacement).unwrap();
+        assert!(scene.cached_surfels(&sampler, bounds).is_none());
+        assert_eq!(scene.object_count(), 2);
+        assert!(scene.remove_object(1).is_some());
+        assert_eq!(scene.object_count(), 1);
+        assert!(scene.remove_object(usize::MAX).is_none());
     }
 }
