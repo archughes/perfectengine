@@ -1,6 +1,6 @@
 # Phase 12 — Adaptive Surfel Density and Visibility
 
-**Status:** 12A/12B deterministic CPU prototype implemented; dropdown and benchmark fixture coverage expanded; CPU image-comparison and selector-orbit diagnostics implemented. Windows baseline validation completed before the temporal-sweep addition: 76 tests passed, both release binaries built, and the Native WGPU application launched. The new temporal-comparison code adds two regression tests and needs a fresh Windows run. Target-machine image metrics, temporal behavior, native GPU cost, and end-to-end performance qualification remain pending.  
+**Status:** 12A/12B deterministic CPU prototype implemented; dropdown and benchmark fixture coverage expanded; CPU image-comparison and selector-orbit diagnostics implemented. Windows baseline validation passed before the latest changes (76 tests; both release binaries built; Native WGPU app launched). A subsequent all-target run reported 122 passed / 1 failed: the new transparency dropdown entry had been inserted twice. The duplicate catalogue entry was removed in commit `5c402f`; this correction still needs a fresh Windows run. Target-machine image metrics, temporal behavior, native GPU cost, and end-to-end performance qualification remain pending.  
 **Branch:** phase/12-adaptive-surfel-density-visibility  
 **Parent commit:** fc9ea6b9c92cb28cd178ce64bab7f5257b15a266
 
