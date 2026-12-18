@@ -428,7 +428,7 @@ mod tests {
         cache::ProceduralGeometry,
         implicit::{FieldProgram, Vec3},
         sampling::{Aabb, AdaptiveSurfelSampler, SamplerConfig},
-        visibility::{ClusterBuildConfig, SelectionConfig, VisibilityView},
+        visibility::{ClusterBuildConfig, SelectionConfig, SurfelClusterTree, VisibilityView},
     };
 
     fn scene_bounds() -> Aabb {
