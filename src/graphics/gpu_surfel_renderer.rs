@@ -1686,6 +1686,7 @@ mod tests {
             color: [0.2, 0.4, 0.8, 1.0],
         };
         let prepared = GpuSurfel::from_render_surfel(surfel).unwrap();
+        assert_eq!(prepared.material_id, [u32::MAX, 0, 0, 0]);
         let tangent = &prepared.tangent;
         let bitangent = &prepared.bitangent;
         let normal = &prepared.normal;
