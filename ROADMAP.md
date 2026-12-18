@@ -52,7 +52,7 @@ The new collider research below is a separately scoped effort. It does not retro
 
 ### Phase 12 — Adaptive Surfel Density and Visibility
 
-**Status:** Initial CPU hierarchy/visibility prototype in progress on `phase/12-adaptive-surfel-density-visibility`; compile, target-machine, visual-error, temporal, and end-to-end performance gates remain open.
+**Status:** CPU hierarchy/visibility prototype and live SDL scene/fixture viewer in progress on `phase/12-adaptive-surfel-density-visibility`; compile, target-machine, visual-error, temporal, and end-to-end performance gates remain open.
 
 **Goal:** reduce work for surfels that do not materially contribute to the final image while preserving silhouette and surface detail.
 

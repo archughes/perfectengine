@@ -1,6 +1,10 @@
 // Reuse the production CPU projection and raster operations in the standalone
 // geometry benchmark without importing the WGPU renderer or creating a window.
 #[allow(dead_code)]
+#[path = "../../graphics/hud.rs"]
+pub mod hud;
+
+#[allow(dead_code)]
 #[path = "../../graphics/operations.rs"]
 pub mod operations;
 

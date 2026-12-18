@@ -1,5 +1,9 @@
-use super::implicit::{FieldProgram, Vec3};
-use super::sampling::{Aabb, AdaptiveSurfelSampler, SamplerConfig, SamplingResult};
+use super::{
+    cache::ProceduralGeometry,
+    implicit::{FieldProgram, Vec3},
+    sampling::{Aabb, AdaptiveSurfelSampler, SamplerConfig, SamplingResult, Surfel},
+    scene::{ProceduralScene, SceneNode, SceneTransform},
+};
 use crate::types::pixel::Pixel;
 
 /// Geometry generated from implicit fields for the interactive application demo.
@@ -25,7 +29,7 @@ fn build_surfel_demo_scene_with_config(
     max_surfels: usize,
     max_cells: usize,
 ) -> Result<SurfelDemoScene, String> {
-    let sphere = FieldProgram::sphere(Vec3::new(-92.0, 0.0, 0.0), 96.0, 1)
+    let sphere = FieldProgram::sphere(Vec3::ZERO, 96.0, 1)
         .map_err(|error| format!("sphere construction failed: {error:?}"))?;
 
     let rounded_box = FieldProgram::rounded_box(
@@ -42,7 +46,7 @@ fn build_surfel_demo_scene_with_config(
     )
     .map_err(|error| format!("rounded-box transform failed: {error:?}"))?;
 
-    let cutout = FieldProgram::sphere(Vec3::new(107.0, 0.0, 78.0), 31.0, 4)
+    let cutout = FieldProgram::sphere(Vec3::ZERO, 31.0, 4)
         .map_err(|error| format!("cutout construction failed: {error:?}"))?;
     let rounded_box = FieldProgram::difference(rounded_box, cutout, 4);
 
@@ -90,9 +94,414 @@ pub fn material_color(material_id: u32) -> [f32; 4] {
     }
 }
 
+
+/// Interactive scene/fixture catalogue displayed by the SDL dropdown.
+/// The first three entries are supplied by the application because they load
+/// the legacy cube and MSH teapot assets; all remaining entries are sampled here.
+pub fn interactive_fixture_names() -> &'static [&'static str] {
+    &[
+        "Default Scene (Teapot + Cube)",
+        "Teapot",
+        "Cube",
+        "Field Demo",
+        "Field Object: Sphere",
+        "Field Object: Rounded Box",
+        "Field Object: Capsule",
+        "Field Object: Cutout",
+        "Sphere",
+        "Rounded Box",
+        "Capsule",
+        "Composite",
+        "Hard Edge Box",
+        "Narrow Bevel Box",
+        "Thin Cross",
+        "Thin Strip",
+        "Thin Limit Slab",
+        "Thin Rod",
+        "Concave Notch",
+        "Overlap Lobes",
+        "Depth Scale",
+        "Small Detail",
+        "Lighting Material",
+        "Independent Overlap Layers",
+        "Procedural Object Scene",
+        "Coplanar Depth Tie",
+        "Translucent Single Layer",
+        "Scale Sweep",
+        "Closed Cavity Shell",
+        "Enclosed Channel",
+    ]
+}
+
+/// Builds one of the geometry-backed interactive fixtures at application scale.
+/// Render-only depth-tie and transparency fixtures are assembled by the renderer
+/// application because their authored alpha/color values are not field materials.
+pub fn build_interactive_fixture(name: &str) -> Result<Vec<Surfel>, String> {
+    match name {
+        "Field Demo" => {
+            let scene = build_surfel_demo_scene()?;
+            Ok(scene.samples.surfels)
+        }
+        "Field Object: Sphere" => sample_interactive_field(
+            FieldProgram::sphere(Vec3::ZERO, 96.0, 1)
+                .map_err(|error| format!("sphere construction failed: {error:?}"))?,
+            3.5,
+        ),
+        "Field Object: Rounded Box" => sample_interactive_field(
+            FieldProgram::rounded_box(
+                Vec3::ZERO,
+                Vec3::new(78.0, 78.0, 78.0),
+                18.0,
+                2,
+            ).map_err(|error| format!("rounded box construction failed: {error:?}"))?,
+            3.5,
+        ),
+        "Field Object: Capsule" => sample_interactive_field(
+            FieldProgram::capsule(
+                Vec3::new(0.0, -62.0, 0.0),
+                Vec3::new(0.0, 62.0, 0.0),
+                29.0,
+                3,
+            ).map_err(|error| format!("capsule construction failed: {error:?}"))?,
+            3.5,
+        ),
+        "Field Object: Cutout" => sample_interactive_field(
+            FieldProgram::sphere(Vec3::ZERO, 31.0, 4)
+                .map_err(|error| format!("cutout construction failed: {error:?}"))?,
+            2.0,
+        ),
+        "Sphere" | "Rounded Box" | "Capsule" | "Composite"
+        | "Hard Edge Box" | "Narrow Bevel Box" | "Thin Cross"
+        | "Thin Strip" | "Thin Limit Slab" | "Thin Rod" | "Concave Notch"
+        | "Overlap Lobes" | "Depth Scale" | "Small Detail" | "Lighting Material" => {
+            let field = interactive_fixture_field(name)?;
+            let target_error = match name {
+                "Thin Limit Slab" => 0.9,
+                "Thin Strip" | "Thin Cross" | "Thin Rod" => 1.6,
+                "Small Detail" => 1.4,
+                _ => 3.0,
+            };
+            sample_scaled_interactive_field(field, 100.0, target_error)
+        }
+        "Independent Overlap Layers" => independent_overlap_surfel_samples(),
+        "Procedural Object Scene" => procedural_scene_surfel_samples(),
+        "Scale Sweep" => scale_sweep_surfel_samples(),
+        "Closed Cavity Shell" => {
+            let outer = FieldProgram::sphere(Vec3::ZERO, 0.64, 1)
+                .map_err(|error| format!("cavity outer field failed: {error:?}"))?;
+            let inner = FieldProgram::sphere(Vec3::ZERO, 0.24, 2)
+                .map_err(|error| format!("cavity inner field failed: {error:?}"))?;
+            sample_scaled_interactive_field(
+                FieldProgram::difference(outer, inner, 2),
+                100.0,
+                2.4,
+            )
+        }
+        "Enclosed Channel" => {
+            let outer = FieldProgram::sphere(Vec3::ZERO, 0.72, 1)
+                .map_err(|error| format!("channel outer field failed: {error:?}"))?;
+            let channel = FieldProgram::capsule(
+                Vec3::new(-0.28, 0.33, 0.0),
+                Vec3::new(0.28, 0.33, 0.0),
+                0.09,
+                2,
+            ).map_err(|error| format!("channel capsule field failed: {error:?}"))?;
+            sample_scaled_interactive_field(
+                FieldProgram::difference(outer, channel, 2),
+                100.0,
+                2.0,
+            )
+        }
+        "Coplanar Depth Tie" | "Translucent Single Layer" => {
+            Err(format!("{name} is a renderer-authored fixture"))
+        }
+        _ => Err(format!("Unknown interactive fixture: {name}")),
+    }
+}
+
+fn sample_interactive_field(field: FieldProgram, target_error: f32) -> Result<Vec<Surfel>, String> {
+    sample_scaled_interactive_field(field, 1.0, target_error)
+}
+
+fn sample_scaled_interactive_field(
+    field: FieldProgram,
+    scale: f32,
+    target_error: f32,
+) -> Result<Vec<Surfel>, String> {
+    let field = field
+        .transformed(Vec3::ZERO, Vec3::ZERO, scale)
+        .map_err(|error| format!("interactive fixture transform failed: {error:?}"))?;
+    let mut config = SamplerConfig::for_error(target_error);
+    config.max_depth = 12;
+    config.max_surfels = 350_000;
+    config.max_cells = 2_000_000;
+    let sampler = AdaptiveSurfelSampler::new(config)
+        .map_err(|error| format!("interactive fixture sampler configuration failed: {error:?}"))?;
+    let extent = 150.0_f32.max(scale * 1.5);
+    let bounds = Aabb::new(
+        Vec3::new(-extent, -extent, -extent),
+        Vec3::new(extent, extent, extent),
+    )
+    .map_err(|error| format!("interactive fixture bounds failed: {error:?}"))?;
+    let samples = sampler.sample(&field, bounds)
+        .map_err(|error| format!("interactive fixture sampling failed: {error:?}"))?;
+    if samples.surfels.is_empty() {
+        return Err("interactive fixture produced no surfels".to_owned());
+    }
+    Ok(samples.surfels)
+}
+
+fn interactive_fixture_field(name: &str) -> Result<FieldProgram, String> {
+    let field = (|| -> Result<FieldProgram, super::implicit::FieldError> {
+        match name {
+        "Sphere" => FieldProgram::sphere(Vec3::ZERO, 0.92, 1),
+        "Rounded Box" => FieldProgram::rounded_box(
+            Vec3::ZERO,
+            Vec3::new(0.82, 0.65, 0.52),
+            0.15,
+            2,
+        ),
+        "Capsule" => FieldProgram::capsule(
+            Vec3::new(0.0, -0.55, 0.0),
+            Vec3::new(0.0, 0.55, 0.0),
+            0.42,
+            3,
+        ),
+        "Composite" => {
+            let sphere = FieldProgram::sphere(Vec3::new(-0.25, 0.0, 0.0), 0.75, 1)?;
+            let box_field = FieldProgram::rounded_box(
+                Vec3::new(0.30, 0.0, 0.0),
+                Vec3::new(0.65, 0.60, 0.55),
+                0.12,
+                2,
+            )?;
+            let capsule = FieldProgram::capsule(
+                Vec3::new(0.0, -0.65, 0.0),
+                Vec3::new(0.0, 0.65, 0.0),
+                0.28,
+                3,
+            )?;
+            Ok(FieldProgram::union(
+                FieldProgram::union(sphere, box_field),
+                capsule,
+            ))
+        }
+        "Hard Edge Box" => FieldProgram::rounded_box(
+            Vec3::ZERO,
+            Vec3::new(0.78, 0.62, 0.48),
+            0.0,
+            1,
+        ),
+        "Narrow Bevel Box" => FieldProgram::rounded_box(
+            Vec3::ZERO,
+            Vec3::new(0.78, 0.62, 0.48),
+            0.025,
+            4,
+        ),
+        "Thin Cross" => {
+            let horizontal = FieldProgram::rounded_box(
+                Vec3::ZERO,
+                Vec3::new(0.82, 0.065, 0.42),
+                0.008,
+                1,
+            )?;
+            let vertical = FieldProgram::rounded_box(
+                Vec3::ZERO,
+                Vec3::new(0.065, 0.82, 0.42),
+                0.008,
+                2,
+            )?;
+            Ok(FieldProgram::union(horizontal, vertical))
+        }
+        "Thin Strip" => FieldProgram::rounded_box(
+            Vec3::ZERO,
+            Vec3::new(0.82, 0.025, 0.42),
+            0.004,
+            2,
+        ),
+        "Thin Limit Slab" => FieldProgram::rounded_box(
+            Vec3::ZERO,
+            Vec3::new(0.78, 0.012, 0.40),
+            0.0,
+            1,
+        )?
+        .transformed(
+            Vec3::new(0.0, 0.003, 0.0),
+            Vec3::ZERO,
+            1.0,
+        ),
+        "Thin Rod" => FieldProgram::capsule(
+            Vec3::new(-0.72, 0.0, 0.0),
+            Vec3::new(0.72, 0.0, 0.0),
+            0.035,
+            3,
+        ),
+        "Concave Notch" => {
+            let body = FieldProgram::sphere(Vec3::ZERO, 1.0, 1)?;
+            let cutter = FieldProgram::capsule(
+                Vec3::new(0.0, -0.28, 0.82),
+                Vec3::new(0.0, 0.28, 0.82),
+                0.32,
+                2,
+            )?;
+            Ok(FieldProgram::difference(body, cutter, 4))
+        }
+        "Overlap Lobes" => {
+            let left = FieldProgram::sphere(Vec3::new(-0.42, 0.0, 0.0), 0.72, 1)?;
+            let right = FieldProgram::sphere(Vec3::new(0.42, 0.0, 0.0), 0.72, 2)?;
+            Ok(FieldProgram::union(left, right))
+        }
+        "Depth Scale" => {
+            let near = FieldProgram::sphere(Vec3::ZERO, 0.72, 1)?;
+            let far = FieldProgram::sphere(Vec3::new(0.0, 0.0, 0.88), 0.24, 2)?;
+            Ok(FieldProgram::union(near, far))
+        }
+        "Small Detail" => {
+            let body = FieldProgram::sphere(Vec3::ZERO, 0.82, 1)?;
+            let detail = FieldProgram::sphere(Vec3::new(0.0, 0.0, 0.82), 0.08, 4)?;
+            Ok(FieldProgram::union(body, detail))
+        }
+        "Lighting Material" => {
+            let left = FieldProgram::sphere(Vec3::new(-0.34, 0.0, 0.0), 0.68, 1)?;
+            let right = FieldProgram::sphere(Vec3::new(0.34, 0.0, 0.0), 0.68, 2)?;
+            let upper = FieldProgram::sphere(Vec3::new(0.0, 0.0, 0.34), 0.68, 3)?;
+            Ok(FieldProgram::union(FieldProgram::union(left, right), upper))
+        }
+        _ => unreachable!("fixture name was checked by the caller"),
+        }
+    })();
+    field.map_err(|error| format!("interactive fixture construction failed: {error:?}"))
+}
+
+fn independent_overlap_surfel_samples() -> Result<Vec<Surfel>, String> {
+    let sampler = AdaptiveSurfelSampler::new(SamplerConfig::for_error(3.0))
+        .map_err(|error| format!("overlap fixture sampler failed: {error:?}"))?;
+    let layers = [
+        (Vec3::ZERO, 0.56, 1),
+        (Vec3::new(0.28, 0.0, 0.42), 0.56, 2),
+        (Vec3::new(-0.28, 0.0, 0.32), 0.48, 3),
+    ];
+    let bounds = interactive_bounds(150.0)?;
+    let mut surfels = Vec::new();
+    for (center, radius, material_id) in layers {
+        let field = FieldProgram::sphere(center * 100.0, radius * 100.0, material_id)
+            .map_err(|error| format!("overlap layer construction failed: {error:?}"))?;
+        let sampled = sampler.sample(&field, bounds)
+            .map_err(|error| format!("overlap layer sampling failed: {error:?}"))?;
+        surfels.extend(sampled.surfels);
+    }
+    Ok(surfels)
+}
+
+fn procedural_scene_surfel_samples() -> Result<Vec<Surfel>, String> {
+    let sphere = FieldProgram::sphere(Vec3::ZERO, 0.52, 1)
+        .map_err(|error| format!("procedural scene sphere failed: {error:?}"))?;
+    let rounded_box = FieldProgram::rounded_box(
+        Vec3::ZERO,
+        Vec3::new(0.48, 0.37, 0.34),
+        0.09,
+        2,
+    ).map_err(|error| format!("procedural scene box failed: {error:?}"))?;
+    let capsule = FieldProgram::capsule(
+        Vec3::new(-0.34, 0.0, 0.0),
+        Vec3::new(0.34, 0.0, 0.0),
+        0.21,
+        3,
+    ).map_err(|error| format!("procedural scene capsule failed: {error:?}"))?;
+
+    let mut group = SceneNode::new(SceneTransform::new(
+        Vec3::new(10.0, 8.0, 0.0),
+        Vec3::new(0.0, 0.14, 0.0),
+        100.0,
+    ));
+    group.add_child(SceneNode::with_geometry(
+        ProceduralGeometry::new(sphere),
+        SceneTransform::new(
+            Vec3::new(-0.42, 0.0, 0.0),
+            Vec3::new(0.0, 0.12, 0.0),
+            1.0,
+        ),
+    ));
+    group.add_child(SceneNode::with_geometry(
+        ProceduralGeometry::new(rounded_box),
+        SceneTransform::new(
+            Vec3::new(0.36, 0.02, 0.08),
+            Vec3::new(0.12, 0.28, 0.06),
+            0.9,
+        ),
+    ));
+
+    let mut scene = ProceduralScene::new();
+    scene.add_root(group);
+    scene.add_object(ProceduralGeometry::new(
+        capsule.transformed(
+            Vec3::new(5.0, -28.0, 32.0),
+            Vec3::new(0.2, 0.0, 0.31),
+            92.0,
+        ).map_err(|error| format!("procedural capsule transform failed: {error:?}"))?
+    ));
+
+    let sampler = AdaptiveSurfelSampler::new(SamplerConfig::for_error(2.4))
+        .map_err(|error| format!("procedural scene sampler failed: {error:?}"))?;
+    let bounds = interactive_bounds(150.0)?;
+    scene.rebuild_surfels(&sampler, bounds)
+        .map_err(|error| format!("procedural scene build failed: {error:?}"))?;
+    scene.cached_surfels(&sampler, bounds)
+        .ok_or_else(|| "procedural scene returned incomplete caches".to_owned())
+}
+
+fn scale_sweep_surfel_samples() -> Result<Vec<Surfel>, String> {
+    let levels = [
+        (-90.0, 84.0, 1),
+        (-30.0, 56.0, 2),
+        (30.0, 36.0, 3),
+        (90.0, 20.0, 4),
+    ];
+    let mut group = SceneNode::new(SceneTransform::IDENTITY);
+    for (center_x, radius, material_id) in levels {
+        let field = FieldProgram::sphere(Vec3::ZERO, radius * 0.5, material_id)
+            .map_err(|error| format!("scale sweep sphere failed: {error:?}"))?;
+        group.add_child(SceneNode::with_geometry(
+            ProceduralGeometry::new(field),
+            SceneTransform::new(Vec3::new(center_x, 0.0, 0.0), Vec3::ZERO, 1.0),
+        ));
+    }
+    let mut scene = ProceduralScene::new();
+    scene.add_root(group);
+    let sampler = AdaptiveSurfelSampler::new(SamplerConfig::for_error(2.2))
+        .map_err(|error| format!("scale sweep sampler failed: {error:?}"))?;
+    let bounds = interactive_bounds(150.0)?;
+    scene.rebuild_surfels(&sampler, bounds)
+        .map_err(|error| format!("scale sweep build failed: {error:?}"))?;
+    scene.cached_surfels(&sampler, bounds)
+        .ok_or_else(|| "scale sweep returned incomplete caches".to_owned())
+}
+
+fn interactive_bounds(extent: f32) -> Result<Aabb, String> {
+    Aabb::new(
+        Vec3::new(-extent, -extent, -extent),
+        Vec3::new(extent, extent, extent),
+    )
+    .map_err(|error| format!("interactive bounds are invalid: {error:?}"))
+}
+
 #[cfg(test)]
 mod tests {
     use super::{build_surfel_demo_scene_with_config, material_color};
+
+    #[test]
+    fn interactive_scene_catalogue_is_unique_and_includes_phase11_render_fixtures() {
+        let catalogue = super::interactive_fixture_names();
+        let mut sorted = catalogue.to_vec();
+        sorted.sort_unstable();
+        sorted.dedup();
+        assert_eq!(sorted.len(), catalogue.len());
+        assert!(catalogue.contains(&"Default Scene (Teapot + Cube)"));
+        assert!(catalogue.contains(&"Coplanar Depth Tie"));
+        assert!(catalogue.contains(&"Translucent Single Layer"));
+        assert!(catalogue.contains(&"Closed Cavity Shell"));
+        assert!(catalogue.contains(&"Enclosed Channel"));
+    }
 
     #[test]
     fn material_palette_is_stable_and_opaque() {

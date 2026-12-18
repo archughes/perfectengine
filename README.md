@@ -152,6 +152,26 @@ The forward plan is maintained in **[ROADMAP.md](ROADMAP.md)**. It covers:
 
 The Phase 6–10 documents below remain the historical implementation and qualification records. Phase 11 visual qualification is complete; Phase 12 adaptive surfel density and visibility is in progress.
 
+
+## Live scene and fixture viewer
+
+Launch the interactive app directly:
+
+~~~powershell
+cargo run --release --bin perfectengine
+~~~
+
+The top-left overlay shows the current FPS by default and includes a scene dropdown. Click the scene field to open it, click an entry to replace the live scene, and use the mouse wheel while the list is open to scroll through the options. The menu includes the original default scene, teapot and cube, individual implicit-field objects, and the Phase 11 geometry/render fixtures.
+
+The four renderer modes remain selectable independently:
+
+~~~powershell
+cargo run --release --bin perfectengine -- renderer=surfel-gpu
+cargo run --release --bin perfectengine -- renderer=surfel-cpu
+cargo run --release --bin perfectengine -- renderer=legacy-gpu
+cargo run --release --bin perfectengine -- renderer=legacy-cpu
+~~~
+
 ## Phase 7 renderer qualification
 
 Run the deterministic image-quality and CPU/GPU baseline suite on the target Windows machine:

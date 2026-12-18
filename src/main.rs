@@ -5,18 +5,27 @@ mod events;
 mod helpers;
 mod renderer_mode;
 
-use std::time::{Duration, Instant};
+use std::{
+    env,
+    sync::Arc,
+    time::{Duration, Instant},
+};
 use async_std::print;
 use async_std::task;
-use geometry::demo::{build_surfel_demo_scene, material_color};
+use geometry::demo::{
+    build_interactive_fixture,
+    build_surfel_demo_scene,
+    interactive_fixture_names,
+    material_color,
+};
 use graphics::cpu_renderer::CpuRenderer;
 use graphics::gpu_renderer::GpuRenderer;
 use graphics::surfel_renderer::{RenderSurfel, SurfelRenderer, SurfelVec3};
 use graphics::gpu_surfel_renderer::GpuSurfelRenderer;
+use types::hud::HudState;
 use regex::Regex;
 use renderer_mode::{parse_renderer_mode, RendererMode};
 use types::{pixel::Pixel, renderer::Renderer};
-use std::env;
 use sdl2::{
     render::{Canvas, TextureCreator},
     video::{Window, WindowContext},
@@ -175,6 +184,128 @@ fn renderer_smoke_data() -> (Vec<Pixel>, Vec<RenderSurfel>) {
     (pixels, surfels)
 }
 
+
+fn geometry_surfels_to_render(surfels: Vec<geometry::sampling::Surfel>) -> Vec<RenderSurfel> {
+    surfels.into_iter().map(|surfel| RenderSurfel {
+        position: SurfelVec3::new(surfel.position.x, surfel.position.y, surfel.position.z),
+        normal: SurfelVec3::new(surfel.normal.x, surfel.normal.y, surfel.normal.z),
+        radius: surfel.radius,
+        color: material_color(surfel.material_id),
+    }).collect()
+}
+
+fn renderer_authored_fixture(scene_name: &str) -> Option<Vec<RenderSurfel>> {
+    match scene_name {
+        "Coplanar Depth Tie" => Some(
+            [
+                [1.0, 0.0, 0.0, 1.0],
+                [0.0, 0.0, 1.0, 1.0],
+                [0.0, 1.0, 0.0, 1.0],
+            ].iter().map(|color| RenderSurfel {
+                position: SurfelVec3::new(0.0, 0.0, 0.0),
+                normal: SurfelVec3::new(0.0, 0.0, 1.0),
+                radius: 52.0,
+                color: *color,
+            }).collect()
+        ),
+        "Translucent Single Layer" => Some(
+            [
+                (0.0, 0.0, -25.0, [0.0, 0.0, 1.0, 1.0]),
+                (0.0, 0.0, 25.0, [1.0, 0.0, 0.0, 0.5]),
+                (0.0, 0.0, 10.0, [0.0, 1.0, 0.0, 0.75]),
+                (0.0, 0.0, -45.0, [1.0, 1.0, 0.0, 0.6]),
+                (0.0, 0.0, 42.0, [1.0, 1.0, 1.0, 0.0]),
+            ].iter().map(|(x, y, z, color)| RenderSurfel {
+                position: SurfelVec3::new(*x, *y, *z),
+                normal: SurfelVec3::new(0.0, 0.0, 1.0),
+                radius: 62.0,
+                color: *color,
+            }).collect()
+        ),
+        _ => None,
+    }
+}
+
+async fn load_interactive_scene<'a>(
+    renderer: &mut (dyn Renderer<'a> + 'a),
+    renderer_mode: RendererMode,
+    scene_name: &str,
+) -> usize {
+    renderer.clear_scene();
+
+    match scene_name {
+        "Default Scene (Teapot + Cube)" => {
+            if renderer_mode.uses_oriented_surfels() {
+                let (teapot_surfels, teapot_count) =
+                    helpers::model_helper::load_msh_file_as_surfels(2).await;
+                renderer.load_surfels(teapot_surfels);
+
+                let (cube_pixels, cube_count) =
+                    helpers::test_helper::generate_cube_pixels(1, 1_000_000, 23.0);
+                renderer.load_pixels(cube_pixels);
+                teapot_count + cube_count
+            } else {
+                let (cube_pixels, cube_count) =
+                    helpers::test_helper::generate_cube_pixels(1, 1_000_000, 23.0);
+                renderer.load_pixels(cube_pixels);
+
+                let (teapot_pixels, teapot_count) =
+                    helpers::model_helper::load_msh_file_with_texture(2).await;
+                renderer.load_pixels(teapot_pixels);
+                cube_count + teapot_count
+            }
+        }
+        "Teapot" => {
+            if renderer_mode.uses_oriented_surfels() {
+                let (surfels, count) =
+                    helpers::model_helper::load_msh_file_as_surfels(2).await;
+                renderer.load_surfels(surfels);
+                count
+            } else {
+                let (pixels, count) =
+                    helpers::model_helper::load_msh_file_with_texture(2).await;
+                renderer.load_pixels(pixels);
+                count
+            }
+        }
+        "Cube" => {
+            let (pixels, count) =
+                helpers::test_helper::generate_cube_pixels(1, 1_000_000, 23.0);
+            renderer.load_pixels(pixels);
+            count
+        }
+        "Field Demo" => {
+            let scene = build_surfel_demo_scene()
+                .unwrap_or_else(|error| panic!("Failed to build the implicit-field demo: {error}"));
+            println!(
+                "IMPLICIT FIELD: {} surfels, {} visited cells, max cell diagonal {:.3}, max residual {:.6}",
+                scene.samples.surfels.len(),
+                scene.samples.visited_cells,
+                scene.samples.maximum_cell_diagonal,
+                scene.samples.maximum_surface_residual,
+            );
+            let surfels = field_scene_surfels(&scene);
+            let count = surfels.len();
+            renderer.load_surfels(surfels);
+            count
+        }
+        _ => {
+            if let Some(surfels) = renderer_authored_fixture(scene_name) {
+                let count = surfels.len();
+                renderer.load_surfels(surfels);
+                return count;
+            }
+
+            let samples = build_interactive_fixture(scene_name)
+                .unwrap_or_else(|error| panic!("Failed to build {scene_name}: {error}"));
+            let surfels = geometry_surfels_to_render(samples);
+            let count = surfels.len();
+            renderer.load_surfels(surfels);
+            count
+        }
+    }
+}
+
 #[async_std::main]
 async fn main() {
     let mut framerate_log = false;
@@ -190,6 +321,7 @@ async fn main() {
     let mut smoke_test_frames: Option<u32> = None;
     let mut smoke_test_resize: Option<(u32, u32)> = None;
     let mut force_gpu_fallback = false;
+    let mut initial_scene_index = 0usize;
 
     let width_regex = Regex::new(r"^w=(\d+)$").unwrap();
     let height_regex = Regex::new(r"^h=(\d+)$").unwrap();
@@ -206,16 +338,21 @@ async fn main() {
     for arg in args.iter().skip(1) {
         match arg.as_str() {
             "gpu" | "cpu" => {}
-            "surfel-demo" | "gpu-surfel-demo" => field_demo = true,
+            "surfel-demo" | "gpu-surfel-demo" => {
+                field_demo = true;
+                initial_scene_index = 3;
+            },
             "renderer-smoke" => renderer_smoke = true,
             "force-gpu-fallback" => force_gpu_fallback = true,
             "teapot" => {
                 teapot_only = true;
                 plain_teapot_alias = true;
+                initial_scene_index = 1;
             }
             "teapot-surfel" => {
                 teapot_only = true;
                 teapot_surfel_alias = true;
+                initial_scene_index = 1;
             }
             _ if arg.starts_with("renderer=") => {}
             "framerate" => framerate_log = true,
@@ -287,14 +424,11 @@ async fn main() {
         if fullscreen { display_mode.h as u32 } else { DEFAULT_HEIGHT }
     });
 
+    let scene_names = interactive_fixture_names();
     let scene_label = if renderer_smoke {
         "Renderer Smoke"
-    } else if field_demo {
-        "Field Demo"
-    } else if teapot_only {
-        "Teapot"
     } else {
-        "Default Scene"
+        scene_names.get(initial_scene_index).copied().unwrap_or("Default Scene")
     };
     let window_title = format!("Perfect Engine - {scene_label} - {}", renderer_mode.label());
 
@@ -323,81 +457,48 @@ async fn main() {
         let (pixels, surfels) = renderer_smoke_data();
         if renderer_mode.uses_oriented_surfels() {
             sample_count = surfels.len();
-            create_renderer(renderer_mode, canvas, &texture_creator, &surfels, false, force_gpu_fallback).await
+            create_renderer(
+                renderer_mode,
+                canvas,
+                &texture_creator,
+                &surfels,
+                false,
+                force_gpu_fallback,
+            ).await
         } else {
             sample_count = pixels.len();
-            let mut renderer = create_renderer(renderer_mode, canvas, &texture_creator, &[], false, force_gpu_fallback).await;
+            let mut renderer = create_renderer(
+                renderer_mode,
+                canvas,
+                &texture_creator,
+                &[],
+                false,
+                force_gpu_fallback,
+            ).await;
             renderer.load_pixels(pixels);
             renderer
         }
-    } else if field_demo {
-        let sampling_started = Instant::now();
-        let scene = build_surfel_demo_scene()
-            .unwrap_or_else(|error| panic!("Failed to build the implicit-field demo: {error}"));
-        let sampling_duration = sampling_started.elapsed();
-        let surfel_count = scene.samples.surfels.len();
-        println!(
-            "IMPLICIT FIELD: {} surfels, {} visited cells, max cell diagonal {:.3}, max residual {:.6}, build {:.2} ms",
-            surfel_count,
-            scene.samples.visited_cells,
-            scene.samples.maximum_cell_diagonal,
-            scene.samples.maximum_surface_residual,
-            sampling_duration.as_secs_f64() * 1000.0,
-        );
-        println!(
-            "MATERIAL COUNTS: sphere {}, rounded-box {}, capsule {}, cutout {}",
-            scene.samples.surfels.iter().filter(|surfel| surfel.material_id == 1).count(),
-            scene.samples.surfels.iter().filter(|surfel| surfel.material_id == 2).count(),
-            scene.samples.surfels.iter().filter(|surfel| surfel.material_id == 3).count(),
-            scene.samples.surfels.iter().filter(|surfel| surfel.material_id == 4).count(),
-        );
-
-        if renderer_mode.uses_oriented_surfels() {
-            let surfels = field_scene_surfels(&scene);
-            sample_count = surfels.len();
-            println!("GEOMETRY PATH: adaptive field sampler -> oriented surfels");
-            create_renderer(renderer_mode, canvas, &texture_creator, &surfels, false, force_gpu_fallback).await
-        } else {
-            let pixels = scene.to_legacy_pixels();
-            sample_count = pixels.len();
-            println!("GEOMETRY PATH: adaptive field sampler -> legacy Pixel records");
-            let mut renderer = create_renderer(renderer_mode, canvas, &texture_creator, &[], false, force_gpu_fallback).await;
-            renderer.load_pixels(pixels);
-            renderer
-        }
-    } else if renderer_mode.uses_oriented_surfels() {
-        let (surfels, count) = helpers::model_helper::load_msh_file_as_surfels(2).await;
-        sample_count = count;
-        println!("GEOMETRY PATH: MSH surface nodes/elements -> oriented surfels");
+    } else {
         create_renderer(
             renderer_mode,
             canvas,
             &texture_creator,
-            &surfels,
+            &[],
             teapot_surfel_alias,
             force_gpu_fallback,
         ).await
-    } else {
-        create_renderer(renderer_mode, canvas, &texture_creator, &[], false, force_gpu_fallback).await
     };
 
     println!("REQUESTED RENDERER MODE: {}", renderer_mode.label());
 
-    // The historical default scene retains its original geometry and ordering.
-    // The surfel modes use element-derived teapot normals and adapt the cube's
-    // normal-free Pixel samples as front-facing surfels through load_pixels().
-    if !field_demo && !renderer_smoke {
-        if !teapot_only {
-            let (pixels, count) = helpers::test_helper::generate_cube_pixels(1, 1_000_000, 23.0);
-            sample_count += count;
-            renderer.load_pixels(pixels);
-        }
-
-        if !renderer_mode.uses_oriented_surfels() {
-            let (pixels, count) = helpers::model_helper::load_msh_file_with_texture(2).await;
-            sample_count += count;
-            renderer.load_pixels(pixels);
-        }
+    if !renderer_smoke {
+        let scene_name = scene_names[initial_scene_index];
+        sample_count = load_interactive_scene(
+            renderer.as_mut(),
+            renderer_mode,
+            scene_name,
+        ).await;
+        println!("ACTIVE SCENE: {scene_name} ({sample_count} samples)");
     }
 
     if gpu_info {
@@ -430,6 +531,14 @@ async fn main() {
 
     let event_pump = sdl_context.event_pump().unwrap();
     let mut event_handler = EventHandler::new(event_pump);
+    let scene_options: Arc<[String]> = scene_names
+        .iter()
+        .map(|name| (*name).to_owned())
+        .collect::<Vec<_>>()
+        .into();
+    let mut hud = HudState::new(scene_options, initial_scene_index);
+    hud.visible = !renderer_smoke;
+    renderer.set_hud(hud.clone());
 
     let mut view_state = ViewState {
         angle_x: 0.0,
@@ -464,10 +573,21 @@ async fn main() {
     }
     let mut rendered_frames = 0u32;
     let mut smoke_resize_applied = false;
+    let mut fps_window_started = Instant::now();
+    let mut fps_window_frames = 0u32;
     'running: loop {
         let process_start = Instant::now();
+        fps_window_frames += 1;
+        let fps_elapsed = fps_window_started.elapsed();
+        if fps_elapsed >= Duration::from_millis(500) {
+            let fps = (fps_window_frames as f64 / fps_elapsed.as_secs_f64()).round() as u32;
+            fps_window_frames = 0;
+            fps_window_started = Instant::now();
+            hud.set_fps(fps);
+        }
+        renderer.set_hud(hud.clone());
 
-        let event_callback = event_handler.handle_events(&mut view_state, &mut light);
+        let event_callback = event_handler.handle_events(&mut view_state, &mut light, &mut hud);
         match event_callback {
             Some(EventCallback::Quit) => break 'running,
             Some(EventCallback::Resized(w, h)) if w > 0 && h > 0 => {
@@ -478,9 +598,29 @@ async fn main() {
                 // SDL can report a zero-sized drawable while a window is minimized.
                 // Keep the last valid render target until it becomes visible again.
             }
+            Some(EventCallback::SceneSelected(index)) => {
+                if let Some(scene_name) = scene_names.get(index) {
+                    sample_count = load_interactive_scene(
+                        renderer.as_mut(),
+                        renderer_mode,
+                        scene_name,
+                    ).await;
+                    view_state.angle_x = 0.0;
+                    view_state.angle_y = 0.0;
+                    view_state.angle_z = 0.35;
+                    view_state.camera_x = 0.0;
+                    view_state.camera_y = 0.0;
+                    view_state.camera_z = 700.0;
+                    view_state.ref_x = 0.0;
+                    view_state.ref_y = 0.0;
+                    view_state.ref_z = 0.0;
+                    println!("ACTIVE SCENE: {scene_name} ({sample_count} samples)");
+                }
+            }
             None => {}
         }
 
+        renderer.set_hud(hud.clone());
         renderer.render(&view_state, &light);
         rendered_frames += 1;
 

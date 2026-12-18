@@ -57,11 +57,15 @@ impl Mul<f32> for SurfelVec3 {
         Self::new(self.x * rhs, self.y * rhs, self.z * rhs)
     }
 }
-use crate::types::{
-    light::Light,
-    pixel::Pixel,
-    renderer::Renderer,
-    view_state::ViewState,
+use crate::{
+    graphics::hud::draw_hud,
+    types::{
+        hud::HudState,
+        light::Light,
+        pixel::Pixel,
+        renderer::Renderer,
+        view_state::ViewState,
+    },
 };
 use super::operations::Operations;
 
@@ -130,6 +134,7 @@ pub struct SurfelRenderer<'a> {
     transparent_depth_buffer: Vec<f32>,
     transparent_owner_buffer: Vec<u32>,
     frame_rgba: Vec<u8>,
+    hud: HudState,
 }
 
 impl SurfelRenderer<'_> {
@@ -182,6 +187,7 @@ impl SurfelRenderer<'_> {
             transparent_depth_buffer: vec![f32::NEG_INFINITY; pixel_count],
             transparent_owner_buffer: vec![u32::MAX; pixel_count],
             frame_rgba: Vec::with_capacity(pixel_count * 4),
+            hud: HudState::default(),
         }
     }
 }
@@ -279,6 +285,7 @@ impl Renderer<'_> for SurfelRenderer<'_> {
             .unwrap();
         self.canvas.clear();
         self.canvas.copy(&self.texture, None, None).unwrap();
+        draw_hud(&mut self.canvas, &self.hud);
         self.canvas.present();
     }
 
@@ -297,6 +304,25 @@ impl Renderer<'_> for SurfelRenderer<'_> {
         self.has_translucent_surfels |=
             prepared.iter().any(prepared_surfel_is_translucent);
         self.surfels.extend(prepared);
+    }
+
+    fn clear_scene(&mut self) {
+        self.surfels.clear();
+        self.has_translucent_surfels = false;
+    }
+
+    fn load_surfels(&mut self, new_surfels: Vec<RenderSurfel>) {
+        let prepared: Vec<PreparedSurfel> = new_surfels
+            .into_iter()
+            .filter_map(PreparedSurfel::from_render_surfel)
+            .collect();
+        self.has_translucent_surfels |=
+            prepared.iter().any(prepared_surfel_is_translucent);
+        self.surfels.extend(prepared);
+    }
+
+    fn set_hud(&mut self, hud: HudState) {
+        self.hud = hud;
     }
 
     fn resize(&mut self, width: u32, height: u32) {

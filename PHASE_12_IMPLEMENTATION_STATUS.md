@@ -10,8 +10,16 @@
 - Per-node support sphere that encloses each source surfel's support disk.
 - Representative position/normal, conservative normal-cone bound, material-uniformity flag, source range, and stable source-order key.
 - Conservative viewport and near-plane pruning with fail-open handling for non-finite projected intermediates.
-- View-dependent cluster collapse only for small, same-material, normal-coherent clusters whose normal cone stays away from the silhouette guard band.
-- Stable output ordering, selection statistics, input validation, and unit tests covering invalid data, fixed-density behavior, planar collapse, material/normal discontinuities, silhouettes, offscreen/near-plane rejection, and stable order.
+- View-dependent cluster collapse only for small, same-material, normal-coherent clusters whose view-space depth span remains within tolerance and whose normal cone stays away from the silhouette guard band.
+- Stable output ordering, selection statistics, input validation, and unit tests covering invalid data, fixed-density behavior, planar collapse, material/normal/depth discontinuities, silhouettes, offscreen/near-plane rejection, and stable order.
+
+## Live application viewer
+
+- The default `perfectengine` application now has a top-left FPS badge and a scene dropdown backed by a renderer-independent interactive fixture catalogue.
+- Selecting a scene clears and replaces the live renderer contents; the menu includes the default Teapot + Cube scene, individual assets/field objects, and Phase 11 geometry/render fixtures.
+- HUD input is kept separate from camera dragging; mouse wheel scrolls the open menu and retains its normal light-intensity behavior when the menu is closed.
+- All four renderer modes draw the overlay through SDL after presenting the scene texture. Legacy Pixel renderers receive the calibrated surfel-to-Pixel adapter for geometry fixtures.
+- The default fixed-density renderer path is unchanged; the Phase 12 hierarchy is not enabled by scene selection.
 
 ## Not yet qualified
 

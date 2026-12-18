@@ -32,6 +32,8 @@ pub struct SelectionConfig {
     pub target_projected_diameter_pixels: f32,
     /// Reject representatives whose normal cone is wider than this cosine permits.
     pub minimum_normal_cosine: f32,
+    /// Maximum view-space depth range allowed for a cluster representative.
+    pub maximum_depth_span_world_units: f32,
     /// Keep clusters whose normal cone approaches the view tangent (a silhouette).
     pub silhouette_guard_cosine: f32,
 }
@@ -41,6 +43,7 @@ impl Default for SelectionConfig {
         Self {
             target_projected_diameter_pixels: 2.0,
             minimum_normal_cosine: 0.985,
+            maximum_depth_span_world_units: 0.005,
             silhouette_guard_cosine: 0.15,
         }
     }
@@ -149,11 +152,52 @@ impl VisibilityView {
         self.camera_position.z - camera_center.z + radius >= self.z_offset
     }
 
+
+    fn cluster_depth_span(self, node: &ClusterNode) -> f32 {
+        let minimum = node.bounds_minimum;
+        let maximum = node.bounds_maximum;
+        let mut minimum_depth = f32::INFINITY;
+        let mut maximum_depth = f32::NEG_INFINITY;
+
+        // A rotated AABB's extrema occur at its corners. Evaluating all eight
+        // corners bounds the depth of every source surfel center in the node.
+        for z in 0..2 {
+            for y in 0..2 {
+                for x in 0..2 {
+                    let local = Vec3::new(
+                        if x == 0 { minimum.x } else { maximum.x },
+                        if y == 0 { minimum.y } else { maximum.y },
+                        if z == 0 { minimum.z } else { maximum.z },
+                    );
+                    let camera_point = self.camera_point(local);
+                    if !camera_point.x.is_finite()
+                        || !camera_point.y.is_finite()
+                        || !camera_point.z.is_finite()
+                    {
+                        return f32::INFINITY;
+                    }
+                    let depth = self.camera_position.z - camera_point.z;
+                    minimum_depth = minimum_depth.min(depth);
+                    maximum_depth = maximum_depth.max(depth);
+                }
+            }
+        }
+
+        maximum_depth - minimum_depth
+    }
+
     fn cluster_is_safely_coherent(
         self,
         node: &ClusterNode,
         config: SelectionConfig,
     ) -> bool {
+        let depth_span = self.cluster_depth_span(node);
+        if !depth_span.is_finite()
+            || depth_span > config.maximum_depth_span_world_units
+        {
+            return false;
+        }
+
         if node.source_count < 2
             || !node.uniform_material
             || node.normal_cone_cos < config.minimum_normal_cosine
@@ -223,6 +267,8 @@ struct ClusterNode {
     normal_cone_cos: f32,
     uniform_material: bool,
     first_source_index: usize,
+    bounds_minimum: Vec3,
+    bounds_maximum: Vec3,
 }
 
 /// A deterministic binary hierarchy built from a fixed, immutable surfel snapshot.
@@ -296,6 +342,8 @@ impl SurfelClusterTree {
             || config.target_projected_diameter_pixels <= 0.0
             || !config.minimum_normal_cosine.is_finite()
             || !(0.0..=1.0).contains(&config.minimum_normal_cosine)
+            || !config.maximum_depth_span_world_units.is_finite()
+            || config.maximum_depth_span_world_units <= 0.0
             || !config.silhouette_guard_cosine.is_finite()
             || !(0.0..1.0).contains(&config.silhouette_guard_cosine)
         {
@@ -336,6 +384,8 @@ impl SurfelClusterTree {
             normal_cone_cos: metadata.normal_cone_cos,
             uniform_material: metadata.uniform_material,
             first_source_index: metadata.first_source_index,
+            bounds_minimum: metadata.minimum,
+            bounds_maximum: metadata.maximum,
         });
 
         if source_end - source_start <= config.leaf_capacity || depth >= config.max_depth {
@@ -650,6 +700,19 @@ mod tests {
         assert_eq!(result.stats.collapsed_clusters, 0);
     }
 
+
+    #[test]
+    fn depth_discontinuity_prevents_cluster_collapse() {
+        let source = [
+            surfel(Vec3::new(0.0, 0.0, 0.0), Vec3::new(0.0, 0.0, 1.0), 0.002, 1),
+            surfel(Vec3::new(0.004, 0.0, 0.02), Vec3::new(0.0, 0.0, 1.0), 0.002, 1),
+        ];
+        let tree = SurfelClusterTree::build(&source, build_config(4)).unwrap();
+        let result = tree.select(view(), SelectionConfig::default()).unwrap();
+        assert_eq!(result.surfels, source);
+        assert_eq!(result.stats.collapsed_clusters, 0);
+    }
+
     #[test]
     fn silhouette_guard_keeps_tangent_facing_clusters_at_full_density() {
         let source: Vec<Surfel> = (0..8)
@@ -722,6 +785,16 @@ mod tests {
                 view(),
                 SelectionConfig {
                     target_projected_diameter_pixels: 0.0,
+                    ..SelectionConfig::default()
+                }
+            ).err(),
+            Some(VisibilityError::InvalidSelectionConfig)
+        );
+        assert_eq!(
+            tree.select(
+                view(),
+                SelectionConfig {
+                    maximum_depth_span_world_units: 0.0,
                     ..SelectionConfig::default()
                 }
             ).err(),

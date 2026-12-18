@@ -28,6 +28,7 @@ A cluster may collapse to one representative only when all conditions hold:
 3. Its normal cone is narrow enough to meet the configured cosine threshold.
 4. Its maximum support diameter is within the projected pixel threshold.
 5. The complete normal cone stays away from the view tangent/silhouette guard band.
+6. The view-space depth span of the source-center AABB remains within the configured depth tolerance.
 
 Otherwise descend into children or retain visible source surfels individually. Mixed materials, normal discontinuities, and silhouette-facing clusters are never collapsed by the current selector.
 
@@ -40,9 +41,13 @@ Otherwise descend into children or retain visible source surfels individually. M
 - Measure hierarchy build/update time, per-view query time, selected count, GPU upload/rebuild cost, GPU stage time, memory, and complete frame time.
 - Test at least the GTX 650/Vulkan target. Preserve full-density input as a side-by-side baseline and fallback.
 
+## Live application fixture viewer
+
+The interactive `perfectengine` binary exposes the default Teapot + Cube scene, teapot, cube, the implicit-field demo, field objects, and the Phase 11 geometry/render fixtures through a top-left SDL dropdown. The FPS badge is always visible by default. This viewer is a development/inspection surface; scene selection does not enable the Phase 12 cluster hierarchy.
+
 ## Current prototype behavior
 
-geometry::visibility::SurfelClusterTree implements the deterministic hierarchy, conservative support spheres, viewport/near-plane culling, material and normal-coherence checks, a projected-size threshold, silhouette protection, and stable source ordering. Its unit tests cover those decisions and fixed-density fallback behavior.
+geometry::visibility::SurfelClusterTree implements the deterministic hierarchy, conservative support spheres, viewport/near-plane culling, material and normal-coherence checks, a projected-size threshold, a view-space depth-span gate, silhouette protection, and stable source ordering. Its unit tests cover those decisions and fixed-density fallback behavior.
 
 scripts/benchmark-phase12-visibility.ps1 runs the Rust test suite and a CPU selector microbenchmark across eight object orientations for sphere, rounded-box, or capsule input. The microbenchmark reports sampler build time, hierarchy build time, per-view query time, cull/collapse counts, represented sample count, and reduction relative to the visible fixed-density selection.
 
@@ -59,7 +64,7 @@ The current selector is experimental, not yet assigned a passing image-error bud
 - Repeatable reduction in selected visible surfels on representative scenes, not only a synthetic planar patch.
 - End-to-end frame-time improvement after CPU selection, upload/rebuild, GPU render, and presentation costs are included.
 - Record memory and hierarchy construction/update costs; a smaller draw list alone is insufficient.
-- Any cluster crossing material, normal, depth, or silhouette boundaries must refine rather than collapse.
+- Any cluster crossing material, normal, configured depth-span, or silhouette boundaries must refine rather than collapse.
 
 Until these gates pass, no default renderer switch and no removal of fixed-density behavior.
 
