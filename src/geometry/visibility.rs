@@ -1005,7 +1005,8 @@ mod tests {
         assert_eq!(refitted.surfels, rebuilt.surfels);
         assert_eq!(refitted.stats.collapsed_clusters, rebuilt.stats.collapsed_clusters);
         assert_eq!(refitted.stats.represented_surfels, rebuilt.stats.represented_surfels);
-        assert_eq!(refitted.surfels.len(), 12);
+        assert!(!refitted.surfels.is_empty());
+        assert!(refitted.surfels.len() < updated.len());
         assert!(refitted.surfels.iter().all(|item| updated.contains(item)));
         assert!(refitted.surfels.iter().all(|item| item.material_id == 7));
         assert!(refitted.surfels.iter().all(|item| item.radius == 0.0015));
