@@ -962,3 +962,24 @@ cargo build --release
 ```
 
 If warnings remain after this library-target change, address the remaining genuinely unused items individually rather than restoring blanket `dead_code` suppression.
+
+
+## Windows validation feedback — benchmark API visibility
+
+The Windows build after introducing `src/lib.rs` exposed two API visibility regressions:
+
+- `perfectengine-benchmark` imports the off-screen CPU reference function from the library target, so `render_cpu_frame` must be public rather than `pub(crate)`.
+- `geometry-benchmark` still builds its own path-based renderer modules and relies on `SurfelFrameRenderer::surfel_count`. Removing that accessor broke its benchmark helpers and parity tests.
+
+Corrections:
+- Exposed `graphics::cpu_renderer::render_cpu_frame` as a documented public off-screen reference function.
+- Restored `SurfelFrameRenderer::surfel_count` and made the off-screen renderer type plus its `new` / `render` methods public, matching its documented role as a benchmark and image-quality fixture API.
+- Kept the application, benchmark, and production renderer behavior unchanged.
+
+These are source-level fixes only. The complete Windows test/build has not yet been rerun, so compilation and warning status remain unverified. The next validation is:
+
+```powershell
+git pull --ff-only
+cargo test --all-targets
+cargo build --release
+```
