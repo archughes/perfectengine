@@ -1,7 +1,7 @@
 use crate::{
     geometry::{sampling::{Aabb, SamplerConfig}, scene::ProceduralScene},
     graphics::surfel_renderer::{resolve_material_surfels, MaterialRenderSurfel, RenderSurfel},
-    types::{hud::HudState, light::Light, material::MaterialTable, pixel::Pixel, view_state::ViewState},
+    types::{hud::HudState, light::{Light, LightingModel}, material::MaterialTable, pixel::Pixel, view_state::ViewState},
 };
 
 /// Keep the legacy square-splat conversion independent from the geometry module
@@ -30,6 +30,10 @@ pub struct RendererDiagnostics {
 pub trait Renderer<'a> {
     fn render(&mut self, view_state: &ViewState, light: &Light);
     fn load_pixels(&mut self, new_pixels: Vec<Pixel>);
+
+    /// Selects shading for renderers that support the experimental material BRDF.
+    /// Legacy renderers ignore this setting.
+    fn set_lighting_model(&mut self, _model: LightingModel) {}
 
     /// Removes all geometry from the current interactive scene.
     fn clear_scene(&mut self) {}
