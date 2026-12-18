@@ -363,7 +363,7 @@ fn interactive_fixture_field(name: &str) -> Result<FieldProgram, String> {
 }
 
 fn benchmark_stress_surfels(name: &str, count: usize) -> Vec<Surfel> {
-    const GOLDEN_ANGLE: f32 = std::f32::consts::PI * (3.0 - 5.0_f32.sqrt());
+    const GOLDEN_ANGLE: f32 = 2.399_963_1;
     let mut surfels = Vec::with_capacity(count);
 
     for index in 0..count {
