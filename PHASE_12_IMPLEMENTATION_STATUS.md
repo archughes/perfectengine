@@ -316,3 +316,15 @@ The PowerShell harness now accepts `-SkipTests` to avoid rerunning the full test
 ```
 
 If this run reports accepted nodes, rerun that exact configuration with `-RenderComparison` before judging it useful. If depth span remains the first rejection throughout, increase only this diagnostic limit once more; do not loosen normal, projected-size, or silhouette gates together.
+
+## Sphere rejection diagnostics — depth-span limit 0.25
+
+User-reported focused release run, with tests skipped because the preceding full suite had passed:
+
+- Parameters: target projected support 8 px; maximum depth span 0.25; minimum normal cosine 0.985.
+- Source: 5,067 surfels; 511 hierarchy nodes; hierarchy build 5.954 ms.
+- In each of four views, the complete visible tree was traversed (511 nodes). Every node still failed first at depth span: 1, 2, 4, 8, 16, 32, 64, 128, and 256 nodes at depths 0–8.
+- No nodes reached later gates, collapsed, or were culled. Selected count remained 5,067 in every view.
+- Aggregate query timing was 13.651 ms fixed versus 9.323 ms adaptive, but selected counts were identical and timing-only differences are not a useful optimization result.
+
+Interpretation: raising the depth-span limit from 0.005 to 0.25 did not clear the gate for any Sphere cluster. Next use one deliberately permissive depth-span-only probe (4.0 world units) to expose the next first-failure gate. This is diagnostic only: do not treat any resulting collapse as acceptable without image comparison, and do not change the default.
