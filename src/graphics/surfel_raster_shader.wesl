@@ -31,6 +31,7 @@ struct TransformedSurfel {
     axis_u: vec4<f32>,
     axis_v: vec4<f32>,
     color: vec4<f32>,
+    material_id: vec4<u32>,
 };
 
 struct BatchParams {
