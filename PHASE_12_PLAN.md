@@ -2,7 +2,7 @@
 
 **Branch:** phase/12-adaptive-surfel-density-visibility  
 **Parent:** Phase 11 renderer stabilization  
-**Status:** 12A/12B prototype and CPU qualification tools implemented. Thin Limit Slab passed conservative-retention checks with no reduction. Synthetic Cube at 16 px exposed unacceptable candidate over-coverage (front-view IoU 0.420, precision 0.420, contour p95 17.49 px) and no reduction in the other three views. The selector is not quality-qualified; smaller thresholds or a footprint-aware representative policy must be tested before promotion. Native WGPU and end-to-end costs remain pending.
+**Status:** 12A/12B prototype and CPU qualification tools implemented. Thin Limit Slab passed conservative-retention checks with no reduction. Synthetic Cube at 16 px and 8 px both exposed unacceptable candidate over-coverage. At 8 px, front-view IoU/precision are 0.553 and candidate coverage is 1.81× fixed density; the other three views still show no reduction. The selector is not quality-qualified; a 4 px test is next, followed by a footprint-aware representative redesign if the quality failure persists. Native WGPU and end-to-end costs remain pending.
 
 ## Goal
 
@@ -66,7 +66,7 @@ The current selector is experimental, not yet assigned a passing image-error bud
 - Record memory and hierarchy construction/update costs; a smaller draw list alone is insufficient.
 - Any cluster crossing material, normal, configured depth-span, or silhouette boundaries must refine rather than collapse.
 
-The 16-pixel Synthetic Cube result shows that a geometrically enclosing support disk is not automatically a raster-faithful representative. The next experiment is the same fixture at 8 pixels; if that still fails, test a footprint-aware representative or retain the source surfels. Do not add hysteresis merely to hide membership churn. Until all gates pass, no default renderer switch and no removal of fixed-density behavior.
+Both the 16-pixel and 8-pixel Synthetic Cube results show that a geometrically enclosing support disk is not automatically a raster-faithful representative. At 8 px the candidate still covers 1.81× as many front-view pixels, with IoU/precision 0.553 and only 6.05% aggregate sample reduction (3.5% query-time improvement, before hierarchy construction). The next experiment is 4 px; if it still fails, stop threshold tuning and test a footprint-aware representative or retain the source surfels. The current code uses the same support radius as both culling envelope and rendered representative radius, which must be reconsidered. Do not add hysteresis merely to hide membership churn. Until all gates pass, no default renderer switch and no removal of fixed-density behavior.
 
 ## Non-goals
 
