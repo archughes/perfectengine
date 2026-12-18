@@ -572,13 +572,21 @@ mod tests {
         assert_eq!(selected.len(), stats.output_surfels);
         assert!(selected.iter().all(|surfel| surfel.color == material_color(3)));
 
-        // A transform-only update is reflected through the scene cache refit path.
+        // A transform-only update is reflected through the scene cache. Because
+        // the adaptive octree is grid-aligned, translating the field can change its
+        // emitted surfel count and therefore legitimately change the tree node count.
         runtime.scene.root_mut(0).unwrap().set_transform(SceneTransform::new(
             Vec3::new(0.05, 0.0, 0.0),
             Vec3::ZERO,
             1.0,
         ));
         runtime.scene.rebuild_surfels(&runtime.sampler, runtime.bounds).unwrap();
+        let moved_source_count = runtime
+            .scene
+            .cached_surfels(&runtime.sampler, runtime.bounds)
+            .unwrap()
+            .len();
+        assert_ne!(moved_source_count, 0);
         let (moved, moved_stats, moved_nodes) = select_procedural_scene(
             &mut runtime,
             &view_state(),
@@ -586,9 +594,21 @@ mod tests {
             64,
             fixed_density,
         );
-        assert_eq!(moved_nodes, nodes);
-        assert_eq!(moved_stats.input_surfels, source_count);
+        assert!(moved_nodes > 0);
+        assert_eq!(moved_stats.input_surfels, moved_source_count);
         assert_eq!(moved.len(), moved_stats.output_surfels);
+        if moved_source_count == source_count {
+            assert_eq!(moved_nodes, nodes,
+                "stable-count transform should retain the existing hierarchy topology");
+        }
+        assert!(
+            moved.iter().zip(selected.iter()).any(|(after, before)| {
+                (after.position.x - before.position.x).abs() > 0.01
+                    || (after.position.y - before.position.y).abs() > 0.01
+                    || (after.position.z - before.position.z).abs() > 0.01
+            }),
+            "runtime selection must reflect the transformed scene, not the fallback snapshot",
+        );
     }
 
     #[test]
