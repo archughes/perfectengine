@@ -8,7 +8,8 @@ param(
     [switch]$TemporalComparison,
     [double]$TargetError = 0.15,
     [double]$ProjectionScale = 0.0,
-    [double]$TargetPixels = 2.0,
+    [Alias("TargetPixels")]
+    [double]$MaximumProxyCoverageErrorPixels = 2.0,
     [double]$MaximumDepthSpan = 0.005,
     [double]$MinimumNormalCosine = 0.985,
     [switch]$SkipTests
@@ -50,7 +51,7 @@ else {
 Write-Host "== Phase 12: adaptive visibility and orbit benchmark =="
 $benchmarkArgs = @(
     "--target-error", "$TargetError",
-    "--target-pixels", "$TargetPixels",
+    "--maximum-proxy-coverage-error-pixels", "$MaximumProxyCoverageErrorPixels",
     "--maximum-depth-span", "$MaximumDepthSpan",
     "--minimum-normal-cosine", "$MinimumNormalCosine"
 )
