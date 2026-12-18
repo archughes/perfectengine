@@ -877,16 +877,18 @@ mod tests {
             ..opaque_blue
         };
 
+        let bright_light = Light { x: 0.0, y: 0.0, z: 10.0, intensity: 100.0 };
         let frame = render_surfel_frame(
             &[opaque_blue, front_red, farther_green],
             &view_state(),
-            &light(),
+            &bright_light,
             16,
             16,
         );
         let center = (8 * 16 + 8) * 4;
 
-        // The nearest red layer is blended at 50% over blue. Byte order is A,B,G,R.
+        // Both layers are fully lit; nearest red blends at 50% over blue.
+        // Byte order is A,B,G,R.
         assert_eq!(&frame[center..center + 4], &[255, 127, 0, 127]);
     }
 
