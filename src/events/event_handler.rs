@@ -1,5 +1,12 @@
 use sdl2::{event::{Event, WindowEvent}, keyboard::Keycode, mouse::MouseButton, EventPump};
-use crate::types::{event_callback::EventCallback, light::Light, view_state::ViewState};
+use crate::{
+    types::{
+        event_callback::EventCallback,
+        hud::{HudClick, HudState},
+        light::Light,
+        view_state::ViewState,
+    },
+};
 
 pub struct EventHandler {
     event_pump: EventPump,
@@ -40,7 +47,13 @@ impl EventHandler {
         }
     }
 
-    pub fn handle_events(&mut self, view_state: &mut ViewState, light: &mut Light) -> Option<EventCallback> {
+    pub fn handle_events(
+        &mut self,
+        view_state: &mut ViewState,
+        light: &mut Light,
+        hud: &mut HudState,
+    ) -> Option<EventCallback> {
+        let mut selected_scene = None;
         for event in self.event_pump.poll_iter() {
             match event {
                 Event::Window {
@@ -65,10 +78,23 @@ impl EventHandler {
                     }
                 },
                 Event::MouseButtonDown { mouse_btn, x, y, .. } => match mouse_btn {
-                    MouseButton::Left => {
-                        self.drag = true;
-                        self.last_x = x;
-                        self.last_y = y;
+                    MouseButton::Left => match hud.handle_click(x, y) {
+                        HudClick::Consumed => {
+                            self.drag = false;
+                            self.r_drag = false;
+                            self.m_drag = false;
+                        }
+                        HudClick::Selected(index) => {
+                            selected_scene = Some(index);
+                            self.drag = false;
+                            self.r_drag = false;
+                            self.m_drag = false;
+                        }
+                        HudClick::Outside => {
+                            self.drag = true;
+                            self.last_x = x;
+                            self.last_y = y;
+                        }
                     },
                     MouseButton::Right => {
                         self.r_drag = true;
@@ -120,9 +146,11 @@ impl EventHandler {
                     }
                 },
                 Event::MouseWheel { y, .. } => {
-                    light.intensity += y as f32 * 0.5;
-                    if light.intensity < 0.0 {
-                        light.intensity = 0.0;
+                    if !hud.scroll(y) {
+                        light.intensity += y as f32 * 0.5;
+                        if light.intensity < 0.0 {
+                            light.intensity = 0.0;
+                        }
                     }
                 },
                 _ => {}
@@ -138,6 +166,6 @@ impl EventHandler {
         if self.r_move_left { view_state.ref_x -= 2.0; }
         if self.r_move_right { view_state.ref_x += 2.0; }
 
-        None
+        selected_scene.map(EventCallback::SceneSelected)
     }
 }

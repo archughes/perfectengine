@@ -1,7 +1,7 @@
 # PerfectEngine Development Roadmap
 
-**Current baseline:** Phases 6–10 are complete and merged to `main`. Native WGPU oriented surfels are the no-argument renderer default.  
-**Next planned phase:** Phase 11 — Renderer Stabilization and Visual Coverage.  
+**Current baseline:** Phases 6–10 are complete and merged to `main`; Phase 11 visual qualification is complete on `phase/11-renderer-stabilization`. Native WGPU oriented surfels remain the no-argument renderer default.  
+**Current work:** Phase 12 — Adaptive Surfel Density and Visibility on `phase/12-adaptive-surfel-density-visibility`.  
 **Roadmap scope:** Phases 11–20.
 
 This roadmap is an evidence-gated sequence, not a commitment to implement every proposed subsystem regardless of results. Each major research track has an explicit decision point. In particular, the custom surfel collider is intended to compete fairly with Rapier; it is not presumed to replace Rapier.
@@ -35,19 +35,24 @@ The new collider research below is a separately scoped effort. It does not retro
 
 ### Phase 11 — Renderer Stabilization and Visual Coverage
 
+**Status:** Visual qualification complete on `phase/11-renderer-stabilization`. The user reports the full 18-fixture / 144-view capture set has been run and all captures visually verified. Reported minimum IoU, CPU recall, and GPU precision are 1.0000; contour p95 is 0.00 px. The provided qualification excerpt did not include the complete all-target test/build/smoke console, so that evidence is not claimed here.
+
 **Goal:** establish where the adopted renderer is reliable, where it has visual limitations, and which defects should drive subsequent work.
 
 **Work:**
-- Complete the outstanding manual review of retained Phase 8/9 captures and the integrated application's camera, light, resize, minimize/restore, and shutdown behavior.
-- Expand deterministic scenes beyond the teapot and implicit-field demo: hard edges, thin features, concavities, overlapping surfaces, depth ranges, small details, and varied scales.
-- Capture repeatable reference images and record known artifacts, regressions, and hardware-specific behavior.
-- Fix correctness defects before adding major visual features.
+- Preserve the user-reported completed historical Phase 8/9 visual review and native/legacy GPU camera, light, resize, minimize/restore, and shutdown checks.
+- Extend deterministic qualification with a parent/child procedural scene graph, independently cached transformed geometry, equal-depth ownership, and an explicit alpha contract.
+- Capture repeatable CPU/GPU/difference images for the 18-fixture set, including a 4.2:1 scale sweep, near-sampling-limit thin slab, closed cavity, and enclosed narrow channel.
+- Keep explicit limitations: single-front-layer transparency only; shared GPU asset/instancing resources, spatial culling, and the full scene/asset pipeline remain future work.
+- Fix demonstrated correctness defects before adding major visual features.
 
 **Deliverables:** a visual qualification scene set, reference captures, a defect/limitation log, and a repeatable manual/automated regression procedure.
 
 **Exit gate:** no known release-blocking renderer, camera, lighting, or resize defects in the qualified target matrix. Any accepted visual limitations are documented with reproduction scenes.
 
 ### Phase 12 — Adaptive Surfel Density and Visibility
+
+**Status:** CPU hierarchy/visibility prototype, expanded Phase 11/stress fixture viewer, and fixed-density-versus-adaptive CPU image diagnostics implemented on `phase/12-adaptive-surfel-density-visibility`; compile, target-machine image review, temporal, native-GPU, and end-to-end performance gates remain open.
 
 **Goal:** reduce work for surfels that do not materially contribute to the final image while preserving silhouette and surface detail.
 
@@ -222,4 +227,4 @@ A complete custom physics solver is not required for a collider GO. It must earn
 
 ## Immediate next step
 
-Start Phase 11 with the outstanding manual renderer checks and broader visual fixture design. Keep implementation bounded to defects and qualification findings; use its scenes and measurements as the baseline for Phase 12 and the later collider competition.
+Qualify the Phase 12 deterministic cluster selector on the target Windows/Vulkan machine. Compare it against the fixed-density Phase 11 renderer on the same fixtures and camera/light views, add continuous camera sweeps for threshold stability, then measure the full cost including CPU selection, GPU input updates, rendering, and presentation. Do not promote the selector or change the default renderer until its image-error and end-to-end performance gates pass.

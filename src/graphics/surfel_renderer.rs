@@ -57,11 +57,15 @@ impl Mul<f32> for SurfelVec3 {
         Self::new(self.x * rhs, self.y * rhs, self.z * rhs)
     }
 }
-use crate::types::{
-    light::Light,
-    pixel::Pixel,
-    renderer::Renderer,
-    view_state::ViewState,
+use crate::{
+    graphics::hud::draw_hud,
+    types::{
+        hud::HudState,
+        light::Light,
+        pixel::Pixel,
+        renderer::Renderer,
+        view_state::ViewState,
+    },
 };
 use super::operations::Operations;
 
@@ -90,6 +94,7 @@ impl PreparedSurfel {
             || !surfel.position.z.is_finite()
             || !surfel.radius.is_finite()
             || surfel.radius <= 0.0
+            || !surfel.color.iter().all(|value| value.is_finite())
         {
             return None;
         }
@@ -114,18 +119,39 @@ impl PreparedSurfel {
     }
 }
 
+fn replace_prepared_surfels(
+    prepared: &mut Vec<PreparedSurfel>,
+    has_translucent_surfels: &mut bool,
+    new_surfels: impl IntoIterator<Item = RenderSurfel>,
+) {
+    // Keep the existing allocation across adaptive frame updates.
+    prepared.clear();
+    let mut has_translucent = false;
+    for surfel in new_surfels {
+        if let Some(surfel) = PreparedSurfel::from_render_surfel(surfel) {
+            has_translucent |= prepared_surfel_is_translucent(&surfel);
+            prepared.push(surfel);
+        }
+    }
+    *has_translucent_surfels = has_translucent;
+}
+
 pub struct SurfelRenderer<'a> {
     canvas: sdl2::render::Canvas<sdl2::video::Window>,
     #[allow(dead_code)]
     texture_creator: &'a TextureCreator<WindowContext>,
     texture: sdl2::render::Texture<'a>,
     surfels: Vec<PreparedSurfel>,
+    has_translucent_surfels: bool,
     normal_lighting: bool,
     canvas_width: u32,
     canvas_height: u32,
     depth_buffer: Vec<f32>,
     color_buffer: Vec<[u8; 4]>,
+    transparent_depth_buffer: Vec<f32>,
+    transparent_owner_buffer: Vec<u32>,
     frame_rgba: Vec<u8>,
+    hud: HudState,
 }
 
 impl SurfelRenderer<'_> {
@@ -159,66 +185,80 @@ impl SurfelRenderer<'_> {
             .unwrap();
 
         let pixel_count = canvas_width as usize * canvas_height as usize;
-        let surfels = surfels
+        let surfels: Vec<PreparedSurfel> = surfels
             .into_iter()
             .filter_map(PreparedSurfel::from_render_surfel)
             .collect();
+        let has_translucent_surfels = surfels.iter().any(prepared_surfel_is_translucent);
         SurfelRenderer {
             canvas,
             texture_creator,
             texture,
             surfels,
+            has_translucent_surfels,
             normal_lighting,
             canvas_width,
             canvas_height,
             depth_buffer: vec![f32::NEG_INFINITY; pixel_count],
             color_buffer: vec![[0; 4]; pixel_count],
+            transparent_depth_buffer: vec![f32::NEG_INFINITY; pixel_count],
+            transparent_owner_buffer: vec![u32::MAX; pixel_count],
             frame_rgba: Vec::with_capacity(pixel_count * 4),
+            hud: HudState::default(),
         }
     }
 }
 
-/// Off-screen reference renderer used by benchmarks and image-quality fixtures.
+/// Off-screen oriented-surfel reference renderer used by benchmarks and image-quality fixtures.
 /// Surfel preparation and framebuffer allocation happen once; repeated calls to
 /// render() exercise only the per-frame transform/raster/resolve path.
-pub(crate) struct SurfelFrameRenderer {
+pub struct SurfelFrameRenderer {
     surfels: Vec<PreparedSurfel>,
+    has_translucent_surfels: bool,
     normal_lighting: bool,
     canvas_width: u32,
     canvas_height: u32,
     depth_buffer: Vec<f32>,
     color_buffer: Vec<[u8; 4]>,
+    transparent_depth_buffer: Vec<f32>,
+    transparent_owner_buffer: Vec<u32>,
     frame_rgba: Vec<u8>,
 }
 
 impl SurfelFrameRenderer {
-    pub(crate) fn new(
+    pub fn new(
         surfels: &[RenderSurfel],
         canvas_width: u32,
         canvas_height: u32,
         normal_lighting: bool,
     ) -> Self {
         let pixel_count = canvas_width as usize * canvas_height as usize;
+        let surfels: Vec<PreparedSurfel> = surfels
+            .iter()
+            .copied()
+            .filter_map(PreparedSurfel::from_render_surfel)
+            .collect();
+        let has_translucent_surfels = surfels.iter().any(prepared_surfel_is_translucent);
         Self {
-            surfels: surfels
-                .iter()
-                .copied()
-                .filter_map(PreparedSurfel::from_render_surfel)
-                .collect(),
+            surfels,
+            has_translucent_surfels,
             normal_lighting,
             canvas_width,
             canvas_height,
             depth_buffer: vec![f32::NEG_INFINITY; pixel_count],
             color_buffer: vec![[0; 4]; pixel_count],
+            transparent_depth_buffer: vec![f32::NEG_INFINITY; pixel_count],
+            transparent_owner_buffer: vec![u32::MAX; pixel_count],
             frame_rgba: Vec::with_capacity(pixel_count.saturating_mul(4)),
         }
     }
 
-    pub(crate) fn surfel_count(&self) -> usize {
+    /// Number of source surfels accepted during preparation.
+    pub fn surfel_count(&self) -> usize {
         self.surfels.len()
     }
 
-    pub(crate) fn render<'a>(
+    pub fn render<'a>(
         &'a mut self,
         view_state: &ViewState,
         light: &Light,
@@ -227,11 +267,14 @@ impl SurfelFrameRenderer {
             &self.surfels,
             view_state,
             light,
+            self.has_translucent_surfels,
             self.normal_lighting,
             self.canvas_width,
             self.canvas_height,
             &mut self.depth_buffer,
             &mut self.color_buffer,
+            &mut self.transparent_depth_buffer,
+            &mut self.transparent_owner_buffer,
             &mut self.frame_rgba,
         );
         &self.frame_rgba
@@ -244,11 +287,14 @@ impl Renderer<'_> for SurfelRenderer<'_> {
             &self.surfels,
             view_state,
             light,
+            self.has_translucent_surfels,
             self.normal_lighting,
             self.canvas_width,
             self.canvas_height,
             &mut self.depth_buffer,
             &mut self.color_buffer,
+            &mut self.transparent_depth_buffer,
+            &mut self.transparent_owner_buffer,
             &mut self.frame_rgba,
         );
 
@@ -257,18 +303,52 @@ impl Renderer<'_> for SurfelRenderer<'_> {
             .unwrap();
         self.canvas.clear();
         self.canvas.copy(&self.texture, None, None).unwrap();
+        draw_hud(&mut self.canvas, &self.hud);
         self.canvas.present();
     }
 
     fn load_pixels(&mut self, new_pixels: Vec<Pixel>) {
-        self.surfels.extend(new_pixels.into_iter().filter_map(|pixel| {
-            PreparedSurfel::from_render_surfel(RenderSurfel {
-                position: SurfelVec3::new(pixel.x, pixel.y, pixel.z),
-                normal: SurfelVec3::new(0.0, 0.0, 1.0),
-                radius: pixel.size_factor.abs().max(1.0e-4) * 0.5,
-                color: [pixel.r, pixel.g, pixel.b, pixel.a],
+        let prepared: Vec<PreparedSurfel> = new_pixels
+            .into_iter()
+            .filter_map(|pixel| {
+                PreparedSurfel::from_render_surfel(RenderSurfel {
+                    position: SurfelVec3::new(pixel.x, pixel.y, pixel.z),
+                    normal: SurfelVec3::new(0.0, 0.0, 1.0),
+                    radius: pixel.size_factor.abs().max(1.0e-4) * 0.5,
+                    color: [pixel.r, pixel.g, pixel.b, pixel.a],
+                })
             })
-        }));
+            .collect();
+        self.has_translucent_surfels |=
+            prepared.iter().any(prepared_surfel_is_translucent);
+        self.surfels.extend(prepared);
+    }
+
+    fn clear_scene(&mut self) {
+        self.surfels.clear();
+        self.has_translucent_surfels = false;
+    }
+
+    fn load_surfels(&mut self, new_surfels: Vec<RenderSurfel>) {
+        let prepared: Vec<PreparedSurfel> = new_surfels
+            .into_iter()
+            .filter_map(PreparedSurfel::from_render_surfel)
+            .collect();
+        self.has_translucent_surfels |=
+            prepared.iter().any(prepared_surfel_is_translucent);
+        self.surfels.extend(prepared);
+    }
+
+    fn replace_surfels(&mut self, new_surfels: Vec<RenderSurfel>) {
+        replace_prepared_surfels(
+            &mut self.surfels,
+            &mut self.has_translucent_surfels,
+            new_surfels,
+        );
+    }
+
+    fn set_hud(&mut self, hud: HudState) {
+        self.hud = hud;
     }
 
     fn resize(&mut self, width: u32, height: u32) {
@@ -290,6 +370,8 @@ impl Renderer<'_> for SurfelRenderer<'_> {
         let pixel_count = width as usize * height as usize;
         self.depth_buffer.resize(pixel_count, f32::NEG_INFINITY);
         self.color_buffer.resize(pixel_count, [0; 4]);
+        self.transparent_depth_buffer.resize(pixel_count, f32::NEG_INFINITY);
+        self.transparent_owner_buffer.resize(pixel_count, u32::MAX);
         self.frame_rgba.clear();
         self.frame_rgba.reserve(pixel_count.saturating_mul(4));
         self.texture = texture;
@@ -314,11 +396,14 @@ fn render_prepared_surfel_frame_into(
     surfels: &[PreparedSurfel],
     view_state: &ViewState,
     light: &Light,
+    has_translucent_surfels: bool,
     normal_lighting: bool,
     canvas_width: u32,
     canvas_height: u32,
     depth_buffer: &mut [f32],
     color_buffer: &mut [[u8; 4]],
+    transparent_depth_buffer: &mut [f32],
+    transparent_owner_buffer: &mut [u32],
     rgba: &mut Vec<u8>,
 ) {
     let pixel_count = canvas_width as usize * canvas_height as usize;
@@ -328,16 +413,22 @@ fn render_prepared_surfel_frame_into(
     }
     assert_eq!(depth_buffer.len(), pixel_count);
     assert_eq!(color_buffer.len(), pixel_count);
+    assert_eq!(transparent_depth_buffer.len(), pixel_count);
+    assert_eq!(transparent_owner_buffer.len(), pixel_count);
+
     depth_buffer.fill(f32::NEG_INFINITY);
     color_buffer.fill([0; 4]);
+    if has_translucent_surfels {
+        transparent_depth_buffer.fill(f32::NEG_INFINITY);
+        transparent_owner_buffer.fill(u32::MAX);
+    }
+
     let object_angles = SurfelVec3::new(view_state.angle_x, view_state.angle_y, view_state.angle_z);
     let camera_angles = SurfelVec3::new(
         -view_state.c_angle_x,
         -view_state.c_angle_y,
         -view_state.c_angle_z,
     );
-    // Build the two rotation matrices once per frame; do not evaluate six
-    // trigonometric functions for every surfel and tangent vector.
     let object_rotation = Rotation3::from_euler(object_angles);
     let camera_rotation = Rotation3::from_euler(camera_angles);
     let scale_factor = view_state.scale / (view_state.camera_z - view_state.ref_z);
@@ -347,141 +438,229 @@ fn render_prepared_surfel_frame_into(
         return;
     }
 
-    for surfel in surfels {
-        // Prepared normals are unit length and rigid rotations preserve length.
-        // Avoid three normalizations and tangent-frame construction per frame.
-        let world_normal = object_rotation.apply(surfel.normal);
-        let rotated_position = object_rotation.apply(surfel.position);
-        let world_position = rotated_position
-            + SurfelVec3::new(view_state.ref_x, view_state.ref_y, view_state.ref_z);
-        // Match the established CPU renderer: camera translation is applied
-        // after camera rotation, while the depth offset is applied before it.
-        let camera_position = camera_rotation.apply(SurfelVec3::new(
-            world_position.x,
-            world_position.y,
-            world_position.z - view_state.camera_z,
-        )) + SurfelVec3::new(
-            view_state.camera_x,
-            view_state.camera_y,
-            view_state.camera_z,
-        );
+    // Opaque surfaces establish the depth buffer first. Fractional-alpha
+    // surfaces are evaluated in a second pass so input order cannot let a
+    // transparent sample bypass an opaque surface that appears later.
+    let pass_count = if has_translucent_surfels { 2 } else { 1 };
+    for pass_index in 0..pass_count {
+        let transparent_pass = pass_index == 1;
+        for (surfel_index, surfel) in surfels.iter().enumerate() {
+            let alpha = surfel.color[3].clamp(0.0, 1.0);
+            if alpha <= 0.0 || (alpha < 1.0) != transparent_pass {
+                continue;
+            }
 
-        if view_state.camera_z - camera_position.z < view_state.z_offset {
-            continue;
-        }
+            let world_normal = object_rotation.apply(surfel.normal);
+            let rotated_position = object_rotation.apply(surfel.position);
+            let world_position = rotated_position
+                + SurfelVec3::new(view_state.ref_x, view_state.ref_y, view_state.ref_z);
+            let camera_position = camera_rotation.apply(SurfelVec3::new(
+                world_position.x,
+                world_position.y,
+                world_position.z - view_state.camera_z,
+            )) + SurfelVec3::new(
+                view_state.camera_x,
+                view_state.camera_y,
+                view_state.camera_z,
+            );
 
-        let center = Operations::project(
-            (camera_position.x, camera_position.y, camera_position.z),
-            scale_factor,
-            canvas_width as f32,
-            canvas_height as f32,
-        );
-        let center_x = center.0 as f32 + 0.5;
-        let center_y = center.1 as f32 + 0.5;
+            if view_state.camera_z - camera_position.z < view_state.z_offset {
+                continue;
+            }
 
-        let lit_color = shade_surfel(
-            world_position,
-            world_normal,
-            surfel.color,
-            light,
-            normal_lighting,
-        );
+            let center = Operations::project(
+                (camera_position.x, camera_position.y, camera_position.z),
+                scale_factor,
+                canvas_width as f32,
+                canvas_height as f32,
+            );
+            let center_x = center.0 as f32 + 0.5;
+            let center_y = center.1 as f32 + 0.5;
+            let lit_color = shade_surfel(
+                world_position,
+                world_normal,
+                surfel.color,
+                light,
+                normal_lighting,
+            );
 
-        // Subpixel surfels are point samples at this resolution. Drawing a
-        // one-pixel footprint is sharper and cheaper than testing a tiny ellipse
-        // whose coverage changes abruptly as it moves between pixel centers.
-        // Their stored normals still control lighting; zooming in restores the
-        // full oriented-disk footprint.
-        if surfel.radius * scale_factor.abs() < 0.75 {
-            if center.0 >= 0
-                && center.0 < canvas_width as i32
-                && center.1 >= 0
-                && center.1 < canvas_height as i32
-            {
-                let index = center.1 as usize * canvas_width as usize + center.0 as usize;
-                if camera_position.z > depth_buffer[index] {
-                    depth_buffer[index] = camera_position.z;
-                    color_buffer[index] = lit_color;
+            // Subpixel surfels use one crisp pixel, in both alpha passes.
+            if surfel.radius * scale_factor.abs() < 0.75 {
+                if center.0 >= 0
+                    && center.0 < canvas_width as i32
+                    && center.1 >= 0
+                    && center.1 < canvas_height as i32
+                {
+                    let index = center.1 as usize * canvas_width as usize + center.0 as usize;
+                    write_surfel_fragment(
+                        index,
+                        camera_position.z,
+                        surfel_index as u32,
+                        lit_color,
+                        transparent_pass,
+                        depth_buffer,
+                        color_buffer,
+                        transparent_depth_buffer,
+                        transparent_owner_buffer,
+                    );
+                }
+                continue;
+            }
+
+            let tangent_camera = camera_rotation.apply(object_rotation.apply(surfel.tangent));
+            let bitangent_camera = camera_rotation.apply(object_rotation.apply(surfel.bitangent));
+            let axis_u = (
+                tangent_camera.x * scale_factor,
+                -tangent_camera.y * scale_factor,
+            );
+            let axis_v = (
+                bitangent_camera.x * scale_factor,
+                -bitangent_camera.y * scale_factor,
+            );
+            let determinant = axis_u.0 * axis_v.1 - axis_u.1 * axis_v.0;
+
+            let axis_u_length_sq = axis_u.0 * axis_u.0 + axis_u.1 * axis_u.1;
+            let axis_v_length_sq = axis_v.0 * axis_v.0 + axis_v.1 * axis_v.1;
+            let major_length_sq = axis_u_length_sq.max(axis_v_length_sq);
+            let major_length = major_length_sq.sqrt();
+            let minor_radius = determinant.abs() / major_length.max(1.0e-8);
+            let use_line_support = determinant.abs() <= 1.0e-5 || minor_radius < 0.5;
+            let line_axis = if axis_u_length_sq >= axis_v_length_sq {
+                axis_u
+            } else {
+                axis_v
+            };
+
+            let extent_x = (axis_u.0.abs() + axis_v.0.abs())
+                .max(0.5)
+                .min(canvas_width as f32);
+            let extent_y = (axis_u.1.abs() + axis_v.1.abs())
+                .max(0.5)
+                .min(canvas_height as f32);
+            let min_x = ((center_x - extent_x).floor() as i32).max(0);
+            let max_x = ((center_x + extent_x).ceil() as i32).min(canvas_width as i32 - 1);
+            let min_y = ((center_y - extent_y).floor() as i32).max(0);
+            let max_y = ((center_y + extent_y).ceil() as i32).min(canvas_height as i32 - 1);
+            if min_x > max_x || min_y > max_y {
+                continue;
+            }
+
+            let line_length_sq = major_length_sq.max(1.0e-8);
+            for y in min_y..=max_y {
+                for x in min_x..=max_x {
+                    let dx = x as f32 + 0.5 - center_x;
+                    let dy = y as f32 + 0.5 - center_y;
+                    let inside = if !use_line_support {
+                        let u = (dx * axis_v.1 - dy * axis_v.0) / determinant;
+                        let v = (axis_u.0 * dy - axis_u.1 * dx) / determinant;
+                        u * u + v * v <= 1.0
+                    } else {
+                        let t = (dx * line_axis.0 + dy * line_axis.1) / line_length_sq;
+                        let clamped_t = t.clamp(-1.0, 1.0);
+                        let nearest_x = clamped_t * line_axis.0;
+                        let nearest_y = clamped_t * line_axis.1;
+                        let ex = dx - nearest_x;
+                        let ey = dy - nearest_y;
+                        t.abs() <= 1.0 && ex * ex + ey * ey <= 0.25
+                    };
+
+                    if inside {
+                        let index = y as usize * canvas_width as usize + x as usize;
+                        write_surfel_fragment(
+                            index,
+                            camera_position.z,
+                            surfel_index as u32,
+                            lit_color,
+                            transparent_pass,
+                            depth_buffer,
+                            color_buffer,
+                            transparent_depth_buffer,
+                            transparent_owner_buffer,
+                        );
+                    }
                 }
             }
-            continue;
         }
+    }
 
-        let tangent_camera = camera_rotation.apply(object_rotation.apply(surfel.tangent));
-        let bitangent_camera = camera_rotation.apply(object_rotation.apply(surfel.bitangent));
-        let axis_u = (
-            tangent_camera.x * scale_factor,
-            -tangent_camera.y * scale_factor,
-        );
-        let axis_v = (
-            bitangent_camera.x * scale_factor,
-            -bitangent_camera.y * scale_factor,
-        );
-        let determinant = axis_u.0 * axis_v.1 - axis_u.1 * axis_v.0;
-
-        // A grazing ellipse with a subpixel minor radius uses a one-pixel
-        // line support rather than disappearing between pixel centers.
-        let axis_u_length_sq = axis_u.0 * axis_u.0 + axis_u.1 * axis_u.1;
-        let axis_v_length_sq = axis_v.0 * axis_v.0 + axis_v.1 * axis_v.1;
-        let major_length_sq = axis_u_length_sq.max(axis_v_length_sq);
-        let major_length = major_length_sq.sqrt();
-        let minor_radius = determinant.abs() / major_length.max(1.0e-8);
-        let use_line_support = determinant.abs() <= 1.0e-5 || minor_radius < 0.5;
-        let line_axis = if axis_u_length_sq >= axis_v_length_sq {
-            axis_u
-        } else {
-            axis_v
-        };
-
-        let extent_x = (axis_u.0.abs() + axis_v.0.abs())
-            .max(0.5)
-            .min(canvas_width as f32);
-        let extent_y = (axis_u.1.abs() + axis_v.1.abs())
-            .max(0.5)
-            .min(canvas_height as f32);
-        let min_x = ((center_x - extent_x).floor() as i32).max(0);
-        let max_x = ((center_x + extent_x).ceil() as i32).min(canvas_width as i32 - 1);
-        let min_y = ((center_y - extent_y).floor() as i32).max(0);
-        let max_y = ((center_y + extent_y).ceil() as i32).min(canvas_height as i32 - 1);
-        if min_x > max_x || min_y > max_y {
-            continue;
-        }
-
-        let line_length_sq = major_length_sq.max(1.0e-8);
-
-        for y in min_y..=max_y {
-            for x in min_x..=max_x {
-                let dx = x as f32 + 0.5 - center_x;
-                let dy = y as f32 + 0.5 - center_y;
-                let inside = if !use_line_support {
-                    let u = (dx * axis_v.1 - dy * axis_v.0) / determinant;
-                    let v = (axis_u.0 * dy - axis_u.1 * dx) / determinant;
-                    u * u + v * v <= 1.0
+    // Blend exactly the nearest translucent layer over the nearest opaque
+    // surface (or the transparent background). Strict depth comparison means
+    // opaque samples win equal-depth ties; transparent ties keep first input.
+    // The owner buffer is intentionally left untouched on opaque-only frames,
+    // so never resolve it unless this frame actually rasterized translucency.
+    if has_translucent_surfels {
+        for (pixel_index, owner) in transparent_owner_buffer.iter().copied().enumerate() {
+            if owner == u32::MAX {
+                continue;
+            }
+            let surfel = &surfels[owner as usize];
+            let world_position = object_rotation.apply(surfel.position)
+                + SurfelVec3::new(view_state.ref_x, view_state.ref_y, view_state.ref_z);
+            let world_normal = object_rotation.apply(surfel.normal);
+            let foreground = shade_surfel(
+                world_position,
+                world_normal,
+                surfel.color,
+                light,
+                normal_lighting,
+            );
+            let alpha = surfel.color[3].clamp(0.0, 1.0);
+            let inverse_alpha = 1.0 - alpha;
+            let background = color_buffer[pixel_index];
+            let background_alpha = background[0] as f32 / 255.0;
+            let output_alpha = alpha + background_alpha * inverse_alpha;
+            let blend_channel = |foreground: u8, background: u8| {
+                if output_alpha <= 0.0 {
+                    0
                 } else {
-                    let t = (dx * line_axis.0 + dy * line_axis.1) / line_length_sq;
-                    let clamped_t = t.clamp(-1.0, 1.0);
-                    let nearest_x = clamped_t * line_axis.0;
-                    let nearest_y = clamped_t * line_axis.1;
-                    let ex = dx - nearest_x;
-                    let ey = dy - nearest_y;
-                    t.abs() <= 1.0 && ex * ex + ey * ey <= 0.25
-                };
-
-                if !inside {
-                    continue;
+                    ((foreground as f32 * alpha
+                        + background as f32 * background_alpha * inverse_alpha)
+                        / output_alpha) as u8
                 }
-                let index = y as usize * canvas_width as usize + x as usize;
-                if camera_position.z > depth_buffer[index] {
-                    depth_buffer[index] = camera_position.z;
-                    color_buffer[index] = lit_color;
-                }
-            }
+            };
+            color_buffer[pixel_index] = [
+                (output_alpha * 255.0) as u8,
+                blend_channel(foreground[1], background[1]),
+                blend_channel(foreground[2], background[2]),
+                blend_channel(foreground[3], background[3]),
+            ];
         }
     }
 
     rgba.clear();
     for color in color_buffer.iter() {
         rgba.extend_from_slice(color);
+    }
+}
+
+#[inline]
+fn prepared_surfel_is_translucent(surfel: &PreparedSurfel) -> bool {
+    let alpha = surfel.color[3].clamp(0.0, 1.0);
+    alpha > 0.0 && alpha < 1.0
+}
+
+#[inline]
+fn write_surfel_fragment(
+    index: usize,
+    depth: f32,
+    surfel_index: u32,
+    lit_color: [u8; 4],
+    transparent_pass: bool,
+    depth_buffer: &mut [f32],
+    color_buffer: &mut [[u8; 4]],
+    transparent_depth_buffer: &mut [f32],
+    transparent_owner_buffer: &mut [u32],
+) {
+    if transparent_pass {
+        // A transparent surface behind or exactly coplanar with an opaque
+        // surface contributes nothing. The nearest transparent surface wins.
+        if depth > depth_buffer[index] && depth > transparent_depth_buffer[index] {
+            transparent_depth_buffer[index] = depth;
+            transparent_owner_buffer[index] = surfel_index;
+        }
+    } else if depth > depth_buffer[index] {
+        depth_buffer[index] = depth;
+        color_buffer[index] = lit_color;
     }
 }
 
@@ -575,7 +754,11 @@ fn shade_surfel(
 
 #[cfg(test)]
 mod tests {
-    use super::{RenderSurfel, Rotation3, SurfelVec3, render_surfel_frame, shade_surfel};
+    use super::{
+        replace_prepared_surfels, PreparedSurfel, RenderSurfel, Rotation3,
+        SurfelFrameRenderer, SurfelVec3, render_prepared_surfel_frame_into,
+        render_surfel_frame, shade_surfel,
+    };
     use crate::graphics::operations::Operations;
     use crate::types::{light::Light, view_state::ViewState};
 
@@ -616,6 +799,35 @@ mod tests {
 
     fn occupied_pixels(frame: &[u8]) -> usize {
         frame.chunks_exact(4).filter(|pixel| pixel[0] > 0).count()
+    }
+
+    #[test]
+    fn replacing_surfels_reuses_storage_and_refreshes_transparency_state() {
+        let mut prepared = Vec::with_capacity(16);
+        let mut has_translucent = false;
+        replace_prepared_surfels(
+            &mut prepared,
+            &mut has_translucent,
+            vec![
+                surfel(SurfelVec3::new(0.0, 0.0, 1.0), 0.0),
+                RenderSurfel {
+                    color: [0.0, 1.0, 0.0, 0.5],
+                    ..surfel(SurfelVec3::new(0.0, 0.0, 1.0), 0.0)
+                },
+            ],
+        );
+        assert_eq!(prepared.len(), 2);
+        assert!(has_translucent);
+        let original_capacity = prepared.capacity();
+
+        replace_prepared_surfels(
+            &mut prepared,
+            &mut has_translucent,
+            vec![surfel(SurfelVec3::new(0.0, 0.0, 1.0), 0.0)],
+        );
+        assert_eq!(prepared.len(), 1);
+        assert!(prepared.capacity() >= original_capacity);
+        assert!(!has_translucent);
     }
 
     #[test]
@@ -759,5 +971,245 @@ mod tests {
         let front_red = front.chunks_exact(4).map(|pixel| pixel[3]).max().unwrap();
         let back_red = back.chunks_exact(4).map(|pixel| pixel[3]).max().unwrap();
         assert!(front_red > back_red);
+    }
+
+    #[test]
+    fn opaque_frame_after_translucent_frame_ignores_stale_transparency_owners() {
+        let translucent = [RenderSurfel {
+            position: SurfelVec3::new(0.0, 0.0, 0.25),
+            normal: SurfelVec3::new(0.0, 0.0, 1.0),
+            radius: 2.0,
+            color: [1.0, 0.0, 0.0, 0.5],
+        }];
+        let opaque = [RenderSurfel {
+            position: SurfelVec3::new(0.35, 0.0, 0.25),
+            normal: SurfelVec3::new(0.0, 0.0, 1.0),
+            radius: 0.35,
+            color: [0.0, 0.0, 1.0, 1.0],
+        }];
+
+        let pixel_count = 16 * 16;
+        let mut depth = vec![f32::NEG_INFINITY; pixel_count];
+        let mut color = vec![[0; 4]; pixel_count];
+        let mut transparent_depth = vec![f32::NEG_INFINITY; pixel_count];
+        let mut transparent_owner = vec![u32::MAX; pixel_count];
+        let mut reused_frame = Vec::new();
+        let light = Light { x: 0.0, y: 0.0, z: 10.0, intensity: 100.0 };
+
+        let prepared_translucent: Vec<PreparedSurfel> = translucent
+            .iter()
+            .copied()
+            .filter_map(PreparedSurfel::from_render_surfel)
+            .collect();
+        render_prepared_surfel_frame_into(
+            &prepared_translucent,
+            &view_state(),
+            &light,
+            true,
+            true,
+            16,
+            16,
+            &mut depth,
+            &mut color,
+            &mut transparent_depth,
+            &mut transparent_owner,
+            &mut reused_frame,
+        );
+
+        let prepared_opaque: Vec<PreparedSurfel> = opaque
+            .iter()
+            .copied()
+            .filter_map(PreparedSurfel::from_render_surfel)
+            .collect();
+        render_prepared_surfel_frame_into(
+            &prepared_opaque,
+            &view_state(),
+            &light,
+            false,
+            true,
+            16,
+            16,
+            &mut depth,
+            &mut color,
+            &mut transparent_depth,
+            &mut transparent_owner,
+            &mut reused_frame,
+        );
+
+        let fresh_opaque_frame = render_surfel_frame(&opaque, &view_state(), &light, 16, 16);
+        assert_eq!(reused_frame, fresh_opaque_frame);
+    }
+
+    #[test]
+    fn nearest_translucent_surfel_blends_over_the_nearest_opaque_surface() {
+        let opaque_blue = RenderSurfel {
+            position: SurfelVec3::new(0.0, 0.0, -0.25),
+            normal: SurfelVec3::new(0.0, 0.0, 1.0),
+            radius: 2.0,
+            color: [0.0, 0.0, 1.0, 1.0],
+        };
+        let front_red = RenderSurfel {
+            position: SurfelVec3::new(0.0, 0.0, 0.25),
+            color: [1.0, 0.0, 0.0, 0.5],
+            ..opaque_blue
+        };
+        let farther_green = RenderSurfel {
+            position: SurfelVec3::new(0.0, 0.0, 0.10),
+            color: [0.0, 1.0, 0.0, 0.75],
+            ..opaque_blue
+        };
+
+        let bright_light = Light { x: 0.0, y: 0.0, z: 10.0, intensity: 100.0 };
+        let frame = render_surfel_frame(
+            &[opaque_blue, front_red, farther_green],
+            &view_state(),
+            &bright_light,
+            16,
+            16,
+        );
+        let center = (8 * 16 + 8) * 4;
+
+        // Both layers are fully lit; nearest red blends at 50% over blue.
+        // Byte order is A,B,G,R.
+        assert_eq!(&frame[center..center + 4], &[255, 127, 0, 127]);
+    }
+
+    #[test]
+    fn translucent_surfel_over_transparent_background_keeps_straight_rgb() {
+        let half_alpha_red = RenderSurfel {
+            position: SurfelVec3::new(0.0, 0.0, 0.25),
+            normal: SurfelVec3::new(0.0, 0.0, 1.0),
+            radius: 2.0,
+            color: [1.0, 0.0, 0.0, 0.5],
+        };
+        let frame = render_surfel_frame(
+            &[half_alpha_red],
+            &view_state(),
+            &light(),
+            16,
+            16,
+        );
+        let center = (8 * 16 + 8) * 4;
+        // Straight-alpha pixel bytes: A,B,G,R. RGB remains full red at A=50%.
+        assert_eq!(&frame[center..center + 4], &[127, 0, 0, 255]);
+    }
+
+    #[test]
+    fn opaque_surface_occludes_translucent_surfaces_behind_it() {
+        let opaque_blue = RenderSurfel {
+            position: SurfelVec3::new(0.0, 0.0, 0.4),
+            normal: SurfelVec3::new(0.0, 0.0, 1.0),
+            radius: 2.0,
+            color: [0.0, 0.0, 1.0, 1.0],
+        };
+        let behind_red = RenderSurfel {
+            position: SurfelVec3::new(0.0, 0.0, 0.2),
+            color: [1.0, 0.0, 0.0, 0.5],
+            ..opaque_blue
+        };
+        let frame = render_surfel_frame(
+            &[behind_red, opaque_blue],
+            &view_state(),
+            &light(),
+            16,
+            16,
+        );
+        let center = (8 * 16 + 8) * 4;
+        assert_eq!(&frame[center..center + 4], &[255, 255, 0, 0]);
+    }
+
+    #[test]
+    fn zero_alpha_surfel_contributes_no_pixels() {
+        let invisible = RenderSurfel {
+            color: [1.0, 0.5, 0.25, 0.0],
+            ..surfel(SurfelVec3::new(0.0, 0.0, 1.0), 0.0)
+        };
+        let frame = render_surfel_frame(&[invisible], &view_state(), &light(), 16, 16);
+        assert!(frame.iter().all(|byte| *byte == 0));
+    }
+
+    #[test]
+    fn transparent_to_opaque_to_transparent_frames_do_not_reuse_stale_owners() {
+        let first_transparent = RenderSurfel {
+            position: SurfelVec3::new(0.0, 0.0, 0.4),
+            normal: SurfelVec3::new(0.0, 0.0, 1.0),
+            radius: 0.5,
+            color: [1.0, 0.0, 0.0, 0.5],
+        };
+        let opaque_blue = RenderSurfel {
+            color: [0.0, 0.0, 1.0, 1.0],
+            ..first_transparent
+        };
+        let moved_transparent = RenderSurfel {
+            position: SurfelVec3::new(1.0, 0.0, 0.1),
+            ..first_transparent
+        };
+
+        let mut renderer = SurfelFrameRenderer::new(
+            &[first_transparent],
+            16,
+            16,
+            true,
+        );
+        let first = renderer.render(&view_state(), &light()).to_vec();
+        let old_center = (8 * 16 + 8) * 4;
+        assert_eq!(&first[old_center..old_center + 4], &[127, 0, 0, 255]);
+
+        renderer.surfels = vec![PreparedSurfel::from_render_surfel(opaque_blue).unwrap()];
+        renderer.has_translucent_surfels = false;
+        let opaque_frame = renderer.render(&view_state(), &light()).to_vec();
+        assert_eq!(&opaque_frame[old_center..old_center + 4], &[255, 255, 0, 0]);
+
+        renderer.surfels = vec![PreparedSurfel::from_render_surfel(moved_transparent).unwrap()];
+        renderer.has_translucent_surfels = true;
+        let final_frame = renderer.render(&view_state(), &light()).to_vec();
+        let new_center = (8 * 16 + 9) * 4;
+        let fresh_moved_frame =
+            render_surfel_frame(&[moved_transparent], &view_state(), &light(), 16, 16);
+
+        // The moved surfel is farther from the light than the first one, so
+        // compare against a fresh render instead of assuming full red intensity.
+        // This verifies that the reused buffers contain no stale third-frame data.
+        assert_eq!(&final_frame[old_center..old_center + 4], &[0, 0, 0, 0]);
+        assert!(final_frame[new_center] > 0);
+        assert_eq!(final_frame, fresh_moved_frame);
+    }
+
+    #[test]
+    fn coplanar_depth_ties_choose_the_first_input_surfel() {
+        let red = RenderSurfel {
+            position: SurfelVec3::new(0.0, 0.0, 0.0),
+            normal: SurfelVec3::new(0.0, 0.0, 1.0),
+            radius: 2.0,
+            color: [1.0, 0.0, 0.0, 1.0],
+        };
+        let blue = RenderSurfel {
+            color: [0.0, 0.0, 1.0, 1.0],
+            ..red
+        };
+        let green = RenderSurfel {
+            color: [0.0, 1.0, 0.0, 1.0],
+            ..red
+        };
+
+        let forward = render_surfel_frame(
+            &[red, blue, green],
+            &view_state(),
+            &light(),
+            16,
+            16,
+        );
+        let reversed = render_surfel_frame(
+            &[green, blue, red],
+            &view_state(),
+            &light(),
+            16,
+            16,
+        );
+        let center = (8 * 16 + 8) * 4;
+
+        // SDL RGBA8888 bytes on little-endian targets are A,B,G,R.
+        assert_eq!(&forward[center..center + 4], &[255, 0, 0, 255]);
+        assert_eq!(&reversed[center..center + 4], &[255, 0, 255, 0]);
     }
 }

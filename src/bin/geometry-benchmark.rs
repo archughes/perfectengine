@@ -2,11 +2,11 @@
 // No SDL window or production renderer is created.
 #[allow(dead_code)]
 #[path = "../types/mod.rs"]
-mod types;
+pub mod types;
 
 #[allow(dead_code)]
 #[path = "geometry_benchmark_graphics/mod.rs"]
-mod graphics;
+pub mod graphics;
 
 #[allow(dead_code)]
 #[path = "geometry_benchmark_gpu/mod.rs"]
@@ -23,6 +23,7 @@ mod helpers;
 use geometry::{
     cache::{ProceduralGeometry, SurfelCacheState},
     implicit::{FieldProgram, Vec3},
+    scene::{ProceduralScene, SceneNode, SceneTransform},
     sampled_sdf::SampledSdf,
     sampling::{Aabb, AdaptiveSurfelSampler, SamplerConfig, SamplingResult, Surfel},
 };
@@ -161,7 +162,106 @@ fn build_field(shape: &str) -> FieldProgram {
                 capsule,
             ))
         }
-        _ => panic!("shape must be sphere, rounded-box, capsule, or composite"),
+        "hard-edge-box" => FieldProgram::rounded_box(
+            Vec3::ZERO,
+            Vec3::new(0.78, 0.62, 0.48),
+            0.0,
+            1,
+        ),
+        "thin-cross" => {
+            let horizontal = FieldProgram::rounded_box(
+                Vec3::ZERO,
+                Vec3::new(0.82, 0.065, 0.42),
+                0.008,
+                1,
+            ).expect("thin horizontal wall construction failed");
+            let vertical = FieldProgram::rounded_box(
+                Vec3::ZERO,
+                Vec3::new(0.065, 0.82, 0.42),
+                0.008,
+                2,
+            ).expect("thin vertical wall construction failed");
+            Ok(FieldProgram::union(horizontal, vertical))
+        }
+        "thin-strip" => FieldProgram::rounded_box(
+            Vec3::ZERO,
+            Vec3::new(0.82, 0.025, 0.42),
+            0.004,
+            2,
+        ),
+        "thin-limit-slab" => FieldProgram::rounded_box(
+            Vec3::ZERO,
+            Vec3::new(0.78, 0.012, 0.40),
+            0.0,
+            1,
+        )
+        .expect("near-sampling-limit slab construction failed")
+        .transformed(
+            Vec3::new(0.0, 0.003, 0.0),
+            Vec3::ZERO,
+            1.0,
+        ),
+        "thin-rod" => FieldProgram::capsule(
+            Vec3::new(-0.72, 0.0, 0.0),
+            Vec3::new(0.72, 0.0, 0.0),
+            0.035,
+            3,
+        ),
+        "narrow-bevel-box" => FieldProgram::rounded_box(
+            Vec3::ZERO,
+            Vec3::new(0.78, 0.62, 0.48),
+            0.025,
+            4,
+        ),
+        "concave-notch" => {
+            let body = FieldProgram::sphere(Vec3::ZERO, 1.0, 1)
+                .expect("concave body construction failed");
+            let cutter = FieldProgram::capsule(
+                Vec3::new(0.0, -0.28, 0.82),
+                Vec3::new(0.0, 0.28, 0.82),
+                0.32,
+                2,
+            ).expect("concavity cutter construction failed");
+            Ok(FieldProgram::difference(body, cutter, 4))
+        }
+        "overlap-lobes" => {
+            let left = FieldProgram::sphere(Vec3::new(-0.42, 0.0, 0.0), 0.72, 1)
+                .expect("left overlap sphere construction failed");
+            let right = FieldProgram::sphere(Vec3::new(0.42, 0.0, 0.0), 0.72, 2)
+                .expect("right overlap sphere construction failed");
+            Ok(FieldProgram::union(left, right))
+        }
+        "small-detail" => {
+            let body = FieldProgram::sphere(Vec3::ZERO, 0.82, 1)
+                .expect("small-detail body construction failed");
+            let detail = FieldProgram::sphere(Vec3::new(0.0, 0.0, 0.82), 0.08, 4)
+                .expect("small-detail feature construction failed");
+            Ok(FieldProgram::union(body, detail))
+        }
+        "depth-scale" => {
+            let near = FieldProgram::sphere(Vec3::ZERO, 0.72, 1)
+                .expect("near depth object construction failed");
+            let far = FieldProgram::sphere(Vec3::new(0.0, 0.0, 0.88), 0.24, 2)
+                .expect("far depth object construction failed");
+            Ok(FieldProgram::union(near, far))
+        }
+        "lighting-material" => {
+            let left = FieldProgram::sphere(Vec3::new(-0.34, 0.0, 0.0), 0.68, 1)
+                .expect("left lighting material construction failed");
+            let right = FieldProgram::sphere(Vec3::new(0.34, 0.0, 0.0), 0.68, 2)
+                .expect("right lighting material construction failed");
+            let upper = FieldProgram::sphere(Vec3::new(0.0, 0.0, 0.34), 0.68, 3)
+                .expect("upper lighting material construction failed");
+            Ok(FieldProgram::union(FieldProgram::union(left, right), upper))
+        }
+        "independent-overlap-layers" => FieldProgram::sphere(Vec3::ZERO, 0.56, 1),
+        "procedural-object-scene" => FieldProgram::sphere(Vec3::ZERO, 0.56, 1),
+        "coplanar-depth-tie" => FieldProgram::sphere(Vec3::ZERO, 1.0, 1),
+        "translucent-single-layer" => FieldProgram::sphere(Vec3::ZERO, 1.0, 1),
+        "scale-sweep" => FieldProgram::sphere(Vec3::ZERO, 1.0, 1),
+        "closed-cavity-shell" => FieldProgram::sphere(Vec3::ZERO, 1.0, 1),
+        "enclosed-channel" => FieldProgram::sphere(Vec3::ZERO, 1.0, 1),
+        _ => panic!("unknown analytic fixture: {shape}"),
     }
     .expect("benchmark field construction failed")
 }
@@ -1343,6 +1443,225 @@ fn sampled_render_surfels(result: &SamplingResult) -> Vec<RenderSurfel> {
         .collect()
 }
 
+fn independent_overlap_layer_surfels() -> Vec<RenderSurfel> {
+    let sampler = AdaptiveSurfelSampler::new(SamplerConfig::for_error(0.15))
+        .expect("independent-layer sampler configuration failed");
+    let layers = [
+        (Vec3::ZERO, 0.56, 1),
+        (Vec3::new(0.28, 0.0, 0.42), 0.56, 2),
+        (Vec3::new(-0.28, 0.0, 0.32), 0.48, 3),
+    ];
+    let mut surfels = Vec::new();
+    for (center, radius, material_id) in layers {
+        let field = FieldProgram::sphere(center, radius, material_id)
+            .expect("independent overlap layer construction failed");
+        let sampled = sampler.sample(&field, bounds(1.5))
+            .expect("independent overlap layer sampling failed");
+        surfels.extend(sampled_render_surfels(&sampled));
+    }
+    surfels
+}
+
+/// Samples separate production geometry objects through their independent
+/// revisioned caches, then flattens them in scene insertion order for rendering.
+fn procedural_object_scene_surfels() -> Vec<RenderSurfel> {
+    let sphere = FieldProgram::sphere(Vec3::ZERO, 0.52, 1)
+        .expect("production scene sphere construction failed");
+    let rounded_box = FieldProgram::rounded_box(
+        Vec3::ZERO,
+        Vec3::new(0.48, 0.37, 0.34),
+        0.09,
+        2,
+    )
+    .expect("production scene box construction failed");
+    let capsule = FieldProgram::capsule(
+        Vec3::new(-0.34, 0.0, 0.0),
+        Vec3::new(0.34, 0.0, 0.0),
+        0.21,
+        3,
+    )
+    .expect("production scene capsule construction failed");
+
+    // A transformed parent owns two independently cached geometry children.
+    let mut group = SceneNode::new(SceneTransform::new(
+        Vec3::new(0.10, 0.08, 0.0),
+        Vec3::new(0.0, 0.14, 0.0),
+        1.0,
+    ));
+    group.add_child(SceneNode::with_geometry(
+        ProceduralGeometry::new(sphere),
+        SceneTransform::new(
+            Vec3::new(-0.42, 0.0, 0.0),
+            Vec3::new(0.0, 0.12, 0.0),
+            1.0,
+        ),
+    ));
+    group.add_child(SceneNode::with_geometry(
+        ProceduralGeometry::new(rounded_box),
+        SceneTransform::new(
+            Vec3::new(0.36, 0.02, 0.08),
+            Vec3::new(0.12, 0.28, 0.06),
+            0.9,
+        ),
+    ));
+
+    let mut scene = ProceduralScene::new();
+    scene.add_root(group);
+    scene.add_object(
+        ProceduralGeometry::new(capsule.transformed(
+            Vec3::new(0.05, -0.28, 0.32),
+            Vec3::new(0.2, 0.0, 0.31),
+            0.92,
+        ).expect("production scene capsule transform failed")),
+    );
+
+    let sampler = AdaptiveSurfelSampler::new(SamplerConfig::for_error(0.15))
+        .expect("production scene sampler configuration failed");
+    let scene_bounds = bounds(1.5);
+    scene.rebuild_surfels(&sampler, scene_bounds)
+        .expect("production scene object cache build failed");
+    let sampled = scene.cached_surfels(&sampler, scene_bounds)
+        .expect("production scene returned stale or incomplete object caches");
+
+    sampled.iter().map(|surfel| RenderSurfel {
+        position: SurfelVec3::new(
+            surfel.position.x,
+            surfel.position.y,
+            surfel.position.z,
+        ),
+        normal: SurfelVec3::new(
+            surfel.normal.x,
+            surfel.normal.y,
+            surfel.normal.z,
+        ),
+        radius: surfel.radius,
+        color: crate::geometry::demo::material_color(surfel.material_id),
+    }).collect()
+}
+
+fn closed_cavity_field() -> FieldProgram {
+    let outer = FieldProgram::sphere(Vec3::ZERO, 0.64, 1)
+        .expect("closed cavity outer sphere construction failed");
+    let inner = FieldProgram::sphere(Vec3::ZERO, 0.24, 2)
+        .expect("closed cavity inner sphere construction failed");
+    FieldProgram::difference(outer, inner, 2)
+}
+
+fn closed_cavity_surfels() -> Vec<RenderSurfel> {
+    let field = closed_cavity_field();
+    let sampler = AdaptiveSurfelSampler::new(SamplerConfig::for_error(0.055))
+        .expect("closed cavity sampler configuration failed");
+    let sampled = sampler.sample(&field, bounds(1.5))
+        .expect("closed cavity sampling failed");
+    sampled_render_surfels(&sampled)
+}
+
+fn enclosed_channel_field() -> FieldProgram {
+    let outer = FieldProgram::sphere(Vec3::ZERO, 0.72, 1)
+        .expect("enclosed channel outer sphere construction failed");
+    let channel = FieldProgram::capsule(
+        Vec3::new(-0.28, 0.33, 0.0),
+        Vec3::new(0.28, 0.33, 0.0),
+        0.09,
+        2,
+    )
+    .expect("enclosed channel capsule construction failed");
+    FieldProgram::difference(outer, channel, 2)
+}
+
+fn enclosed_channel_surfels() -> Vec<RenderSurfel> {
+    let field = enclosed_channel_field();
+    let sampler = AdaptiveSurfelSampler::new(SamplerConfig::for_error(0.045))
+        .expect("enclosed channel sampler configuration failed");
+    let sampled = sampler.sample(&field, bounds(1.5))
+        .expect("enclosed channel sampling failed");
+    sampled_render_surfels(&sampled)
+}
+
+fn scale_sweep_surfels() -> Vec<RenderSurfel> {
+    let levels = [
+        (-0.90, 0.84, 1),
+        (-0.30, 0.56, 2),
+        (0.30, 0.36, 3),
+        (0.90, 0.20, 4),
+    ];
+    let mut group = SceneNode::new(SceneTransform::IDENTITY);
+    for (center_x, uniform_scale, material_id) in levels {
+        let field = FieldProgram::sphere(Vec3::ZERO, 0.5, material_id)
+            .expect("scale sweep sphere construction failed");
+        group.add_child(SceneNode::with_geometry(
+            ProceduralGeometry::new(field),
+            SceneTransform::new(
+                Vec3::new(center_x, 0.0, 0.0),
+                Vec3::ZERO,
+                uniform_scale,
+            ),
+        ));
+    }
+
+    let mut scene = ProceduralScene::new();
+    scene.add_root(group);
+    let sampler = AdaptiveSurfelSampler::new(SamplerConfig::for_error(0.045))
+        .expect("scale sweep sampler configuration failed");
+    scene.rebuild_surfels(&sampler, bounds(1.5))
+        .expect("scale sweep scene sampling failed");
+    scene.cached_surfels(&sampler, bounds(1.5))
+        .expect("scale sweep scene caches were stale")
+        .iter()
+        .map(|surfel| RenderSurfel {
+            position: SurfelVec3::new(
+                surfel.position.x,
+                surfel.position.y,
+                surfel.position.z,
+            ),
+            normal: SurfelVec3::new(
+                surfel.normal.x,
+                surfel.normal.y,
+                surfel.normal.z,
+            ),
+            radius: surfel.radius,
+            color: crate::geometry::demo::material_color(surfel.material_id),
+        })
+        .collect()
+}
+
+/// Three identical footprints with distinct colors make the depth tie rule visible.
+fn coplanar_depth_tie_surfels() -> Vec<RenderSurfel> {
+    [
+        [1.0, 0.0, 0.0, 1.0],
+        [0.0, 0.0, 1.0, 1.0],
+        [0.0, 1.0, 0.0, 1.0],
+    ]
+    .iter()
+    .map(|color| RenderSurfel {
+        position: SurfelVec3::new(0.0, 0.0, 0.0),
+        normal: SurfelVec3::new(0.0, 0.0, 1.0),
+        radius: 0.52,
+        color: *color,
+    })
+    .collect()
+}
+
+/// A glass-like foreground sample, a farther transparent layer, an opaque
+/// background, a transparent fragment behind it, and a fully transparent sample.
+fn translucent_material_surfels() -> Vec<RenderSurfel> {
+    [
+        (0.0, 0.0, -0.25, [0.0, 0.0, 1.0, 1.0]),
+        (0.0, 0.0, 0.25, [1.0, 0.0, 0.0, 0.5]),
+        (0.0, 0.0, 0.10, [0.0, 1.0, 0.0, 0.75]),
+        (0.0, 0.0, -0.45, [1.0, 1.0, 0.0, 0.6]),
+        (0.0, 0.0, 0.42, [1.0, 1.0, 1.0, 0.0]),
+    ]
+    .iter()
+    .map(|(x, y, z, color)| RenderSurfel {
+        position: SurfelVec3::new(*x, *y, *z),
+        normal: SurfelVec3::new(0.0, 0.0, 1.0),
+        radius: 0.62,
+        color: *color,
+    })
+    .collect()
+}
+
 fn cpu_bytes_to_rgba(bytes: &[u8]) -> Vec<u8> {
     assert_eq!(bytes.len() % 4, 0);
     let mut rgba = Vec::with_capacity(bytes.len());
@@ -2114,7 +2433,10 @@ fn gpu_stage_timing_json(samples: &[GpuStageTimings]) -> String {
             "\"transform\":{},",
             "\"depth\":{},",
             "\"owner\":{},",
-            "\"shade\":{}",
+            "\"shade\":{},",
+            "\"transparent_depth\":{},",
+            "\"transparent_owner\":{},",
+            "\"transparent_resolve\":{}",
             "}}"
         ),
         stats_json(|timing| timing.clear_ms),
@@ -2122,6 +2444,9 @@ fn gpu_stage_timing_json(samples: &[GpuStageTimings]) -> String {
         stats_json(|timing| timing.depth_ms),
         stats_json(|timing| timing.owner_ms),
         stats_json(|timing| timing.shade_ms),
+        stats_json(|timing| timing.transparent_depth_ms),
+        stats_json(|timing| timing.transparent_owner_ms),
+        stats_json(|timing| timing.transparent_resolve_ms),
     )
 }
 
@@ -2139,7 +2464,16 @@ fn run_gpu_surfel_comparison(
     output_directory: &str,
 ) -> String {
     assert!(width > 0 && height > 0 && measured > 0 && repeat_factor > 0);
-    let source_surfels = sampled_render_surfels(result);
+    let source_surfels = match shape {
+        "independent-overlap-layers" => independent_overlap_layer_surfels(),
+        "procedural-object-scene" => procedural_object_scene_surfels(),
+        "coplanar-depth-tie" => coplanar_depth_tie_surfels(),
+        "translucent-single-layer" => translucent_material_surfels(),
+        "scale-sweep" => scale_sweep_surfels(),
+        "closed-cavity-shell" => closed_cavity_surfels(),
+        "enclosed-channel" => enclosed_channel_surfels(),
+        _ => sampled_render_surfels(result),
+    };
     let mut surfels = Vec::with_capacity(source_surfels.len().saturating_mul(repeat_factor));
     for _ in 0..repeat_factor {
         surfels.extend(source_surfels.iter().copied());
@@ -2911,6 +3245,10 @@ mod tests {
         build_field, bounds, composite_query_field, coverage_metrics, field_query_points,
         median, parse_positive_f32_list, parse_positive_usize_list, percentile_nearest_rank,
         reference_surface_points, run_field_query_case, run_sampled_sdf_case,
+        independent_overlap_layer_surfels, procedural_object_scene_surfels,
+        coplanar_depth_tie_surfels, translucent_material_surfels,
+        closed_cavity_field, closed_cavity_surfels,
+        enclosed_channel_field, enclosed_channel_surfels, scale_sweep_surfels,
         run_cache_update_comparison, normal_error_metrics, cpu_bytes_to_rgba,
         surfel_bytes_to_rgba, mean_shading_byte_error, cpu_bytes_to_surfel_order,
         symmetric_contour_distance, analytic_fixture_normal,
@@ -3105,7 +3443,7 @@ mod tests {
 
     #[test]
     fn radial_reference_samples_lie_on_the_fixture_zero_set() {
-        for shape in ["sphere", "rounded-box", "capsule"] {
+        for shape in ["sphere", "rounded-box", "capsule", "hard-edge-box", "thin-cross", "thin-strip", "thin-rod", "narrow-bevel-box", "concave-notch", "overlap-lobes", "small-detail", "depth-scale"] {
             let field = build_field(shape);
             let points = reference_surface_points(&field, 1.5, 128);
             assert_eq!(points.len(), 128);
@@ -3116,6 +3454,206 @@ mod tests {
         }
     }
 
+
+    #[test]
+    fn phase11_fixtures_have_inside_origins_and_single_radial_exit_samples() {
+        let shapes = [
+            "hard-edge-box",
+            "thin-cross",
+            "thin-strip",
+            "thin-limit-slab",
+            "thin-rod",
+            "narrow-bevel-box",
+            "concave-notch",
+            "overlap-lobes",
+            "small-detail",
+            "depth-scale",
+            "lighting-material",
+            "independent-overlap-layers",
+            "procedural-object-scene",
+            "coplanar-depth-tie",
+            "translucent-single-layer",
+            "scale-sweep",
+            "closed-cavity-shell",
+            "enclosed-channel",
+        ];
+        for shape in shapes {
+            let field = build_field(shape);
+            assert!(field.sample(Vec3::ZERO).unwrap().value < 0.0, "{shape} origin must be inside");
+            let points = reference_surface_points(&field, 1.5, 256);
+            assert_eq!(points.len(), 256, "{shape} reference count changed");
+            for point in points {
+                let residual = field.sample(point).unwrap().value.abs();
+                assert!(residual <= 2.0e-5, "{shape} radial reference residual {residual}");
+            }
+        }
+    }
+
+    #[test]
+    fn phase11_independent_overlap_layers_preserve_distinct_depths_and_materials() {
+        let first = independent_overlap_layer_surfels();
+        let second = independent_overlap_layer_surfels();
+        assert!(!first.is_empty());
+        assert_eq!(first.len(), second.len());
+        let min_z = first.iter().map(|surfel| surfel.position.z)
+            .fold(f32::INFINITY, f32::min);
+        let max_z = first.iter().map(|surfel| surfel.position.z)
+            .fold(f32::NEG_INFINITY, f32::max);
+        assert!(max_z - min_z > 0.5, "independent layers lost depth separation");
+        for (a, b) in first.iter().zip(second.iter()) {
+            assert_eq!(a.position, b.position);
+            assert_eq!(a.normal, b.normal);
+            assert_eq!(a.radius, b.radius);
+            assert_eq!(a.color, b.color);
+        }
+        let mut distinct_colors = Vec::new();
+        for surfel in &first {
+            if !distinct_colors.contains(&surfel.color) {
+                distinct_colors.push(surfel.color);
+            }
+        }
+        assert_eq!(distinct_colors.len(), 3, "expected three material colors");
+    }
+
+    #[test]
+    fn phase11_fixtures_generate_repeatable_surfel_geometry() {
+        let sampler = AdaptiveSurfelSampler::new(SamplerConfig::for_error(0.15)).unwrap();
+        for shape in [
+            "hard-edge-box",
+            "thin-cross",
+            "thin-strip",
+            "thin-limit-slab",
+            "thin-rod",
+            "narrow-bevel-box",
+            "concave-notch",
+            "overlap-lobes",
+            "small-detail",
+            "depth-scale",
+            "lighting-material",
+            "procedural-object-scene",
+            "coplanar-depth-tie",
+            "translucent-single-layer",
+            "scale-sweep",
+            "closed-cavity-shell",
+            "enclosed-channel",
+        ] {
+            let field = build_field(shape);
+            let first = sampler.sample(&field, bounds(1.5)).unwrap();
+            let second = sampler.sample(&field, bounds(1.5)).unwrap();
+            assert!(!first.surfels.is_empty(), "{shape} produced no surfels");
+            assert_eq!(first.surfels.len(), second.surfels.len(), "{shape} count changed");
+            for (a, b) in first.surfels.iter().zip(second.surfels.iter()) {
+                assert_eq!(a.position, b.position, "{shape} position changed");
+                assert_eq!(a.normal, b.normal, "{shape} normal changed");
+                assert_eq!(a.radius, b.radius, "{shape} radius changed");
+                assert_eq!(a.material_id, b.material_id, "{shape} material changed");
+            }
+        }
+    }
+
+    #[test]
+    fn near_sampling_limit_slab_preserves_both_surface_faces() {
+        let field = build_field("thin-limit-slab");
+        let sampler = AdaptiveSurfelSampler::new(SamplerConfig::for_error(0.15)).unwrap();
+        let first = sampler.sample(&field, bounds(1.5)).unwrap();
+        let second = sampler.sample(&field, bounds(1.5)).unwrap();
+        assert!(!first.surfels.is_empty());
+        assert_eq!(first.surfels, second.surfels);
+
+        let min_y = first.surfels.iter()
+            .map(|surfel| surfel.position.y)
+            .fold(f32::INFINITY, f32::min);
+        let max_y = first.surfels.iter()
+            .map(|surfel| surfel.position.y)
+            .fold(f32::NEG_INFINITY, f32::max);
+        assert!(min_y < -0.004, "lower slab face was not sampled: {min_y}");
+        assert!(max_y > 0.010, "upper slab face was not sampled: {max_y}");
+
+        for surfel in &first.surfels {
+            let residual = field.sample(surfel.position).unwrap().value.abs();
+            assert!(residual <= 2.0e-4, "near-limit surface residual {residual}");
+        }
+    }
+
+    #[test]
+    fn production_scene_fixture_combines_three_independent_cached_objects() {
+        let first = procedural_object_scene_surfels();
+        let second = procedural_object_scene_surfels();
+        assert!(!first.is_empty());
+        assert_eq!(first, second);
+        let mut materials = Vec::new();
+        for surfel in &first {
+            let color = surfel.color;
+            if !materials.contains(&color) {
+                materials.push(color);
+            }
+        }
+        assert_eq!(materials.len(), 3);
+    }
+
+    #[test]
+    fn closed_cavity_and_enclosed_channel_preserve_internal_surfaces() {
+        for (shape, field, surfels) in [
+            ("closed-cavity-shell", closed_cavity_field(), closed_cavity_surfels()),
+            ("enclosed-channel", enclosed_channel_field(), enclosed_channel_surfels()),
+        ] {
+            assert!(!surfels.is_empty(), "{shape} produced no surfels");
+            assert!(surfels.iter().any(|surfel| surfel.color == crate::geometry::demo::material_color(1)),
+                "{shape} lost its outer surface");
+            assert!(surfels.iter().any(|surfel| surfel.color == crate::geometry::demo::material_color(2)),
+                "{shape} lost its internal cavity/channel surface");
+            for surfel in surfels {
+                let residual = field.sample(Vec3::new(
+                    surfel.position.x,
+                    surfel.position.y,
+                    surfel.position.z,
+                )).unwrap().value.abs();
+                assert!(residual <= 2.0e-4, "{shape} surface residual {residual}");
+            }
+        }
+    }
+
+    #[test]
+    fn scene_scale_sweep_keeps_all_four_transformed_object_sizes() {
+        let surfels = scale_sweep_surfels();
+        assert!(!surfels.is_empty());
+        let expected = [
+            (-0.90, 0.42, 1),
+            (-0.30, 0.28, 2),
+            (0.30, 0.18, 3),
+            (0.90, 0.10, 4),
+        ];
+        for (center_x, radius, material_id) in expected {
+            let mut max_distance = 0.0_f32;
+            let mut count = 0usize;
+            for surfel in surfels.iter().filter(|surfel| {
+                surfel.color == crate::geometry::demo::material_color(material_id)
+            }) {
+                count += 1;
+                let dx = surfel.position.x - center_x;
+                let distance = (dx * dx
+                    + surfel.position.y * surfel.position.y
+                    + surfel.position.z * surfel.position.z).sqrt();
+                max_distance = max_distance.max(distance);
+            }
+            assert!(count > 0, "scale level {material_id} was lost");
+            assert!(max_distance > radius * 0.65, "scale level {material_id} collapsed: {max_distance}");
+            assert!(max_distance < radius * 1.25, "scale level {material_id} expanded: {max_distance}");
+        }
+    }
+
+    #[test]
+    fn render_only_fixtures_encode_coplanar_and_translucent_cases() {
+        let tied = coplanar_depth_tie_surfels();
+        assert_eq!(tied.len(), 3);
+        assert!(tied.iter().all(|surfel| surfel.position == tied[0].position));
+
+        let translucent = translucent_material_surfels();
+        assert_eq!(translucent.len(), 5);
+        assert_eq!(translucent[0].color[3], 1.0);
+        assert_eq!(translucent[1].color[3], 0.5);
+        assert_eq!(translucent[4].color[3], 0.0);
+    }
 
     #[test]
     fn analytic_fixture_gradients_match_known_cardinal_directions() {

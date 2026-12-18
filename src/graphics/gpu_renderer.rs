@@ -3,7 +3,10 @@ use async_std::task;
 use wesl_core::include_wesl;
 use sdl2::{pixels::PixelFormatEnum, render::TextureCreator, video::WindowContext};
 use wgpu::{util::DeviceExt, Buffer};
-use crate::types::{light::Light, pixel::Pixel, renderer::{Renderer, RendererDiagnostics}, uniforms::Uniforms, view_state::ViewState};
+use crate::{
+    graphics::hud::draw_hud,
+    types::{hud::HudState, light::Light, pixel::Pixel, renderer::{Renderer, RendererDiagnostics}, uniforms::Uniforms, view_state::ViewState},
+};
 
 struct FrameBuffers {
     raytracing_depth_buffer: Buffer,
@@ -44,6 +47,7 @@ pub struct GpuRenderer<'a> {
     diagnostics: RendererDiagnostics,
     last_frame_rgba: Vec<u8>,
     last_presentation_ms: f64,
+    hud: HudState,
 }
 
 impl GpuRenderer<'_> {
@@ -210,6 +214,7 @@ impl GpuRenderer<'_> {
             diagnostics,
             last_frame_rgba: Vec::new(),
             last_presentation_ms: 0.0,
+            hud: HudState::default(),
         })
     }
 }
@@ -469,12 +474,21 @@ impl Renderer<'_> for GpuRenderer<'_> {
         self.last_frame_rgba = pixel_data;
         self.canvas.clear();
         self.canvas.copy(&self.texture, None, None).unwrap();
+        draw_hud(&mut self.canvas, &self.hud);
         self.canvas.present();
         self.last_presentation_ms = presentation_started.elapsed().as_secs_f64() * 1000.0;
     }
 
     fn load_pixels(&mut self, new_pixels: Vec<Pixel>) {
         self.pixels.extend(new_pixels);
+    }
+
+    fn clear_scene(&mut self) {
+        self.pixels.clear();
+    }
+
+    fn set_hud(&mut self, hud: HudState) {
+        self.hud = hud;
     }
     
     fn readback_rgba(&self) -> Option<&[u8]> {

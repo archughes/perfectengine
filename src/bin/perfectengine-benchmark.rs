@@ -1,6 +1,4 @@
-#[path = "../types/mod.rs"] mod types;
-#[path = "../graphics/mod.rs"] mod graphics;
-#[path = "../helpers/mod.rs"] mod helpers;
+use perfectengine::{graphics, types};
 use std::{env, fs, path::PathBuf, time::Instant};
 use graphics::{
     cpu_renderer::{CpuRenderer, render_cpu_frame},

@@ -1,7 +1,12 @@
 /target
 
-# Local benchmark artifacts (generated; do not commit)
-/results/
+# Generated result captures and machine-readable measurements are local.
+# Keep concise, human-readable reports under results/ in version control.
+/results/**
+!/results/**/
+!/results/**/*.md
+
+# Local benchmark artifacts outside results/
 /benchmark-results/
 /benchmark-worker.json
 /benchmark-worker.frames.csv
