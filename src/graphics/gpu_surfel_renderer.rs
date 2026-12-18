@@ -1817,6 +1817,10 @@ mod tests {
         assert_eq!(size_of::<SurfelUniforms>(), 112);
         assert_eq!(std::mem::offset_of!(SurfelUniforms, lighting_model), 92);
         assert_eq!(std::mem::offset_of!(SurfelUniforms, _padding), 96);
+        assert_eq!(
+            SurfelUniforms::default().lighting_model,
+            LightingModel::Legacy as u32
+        );
     }
 
     #[test]
@@ -1849,6 +1853,10 @@ mod tests {
         assert!(transparent_resolve.contains("lighting_model: u32"));
         assert!(resolve.contains("fn shade_ggx("));
         assert!(transparent_resolve.contains("fn shade_ggx("));
+        assert!(resolve.contains("surface = material.surface;"));
+        assert!(transparent_resolve.contains("surface = materials[surfel.material_id.x].surface;"));
+        assert!(resolve.contains("let clamped_base_color = clamp(base_color"));
+        assert!(transparent_resolve.contains("let clamped_base_color = clamp(base_color"));
         assert!(resolve.contains("fn smith_ggx_g1("));
         assert!(transparent_resolve.contains("fn smith_ggx_g1("));
         assert!(resolve.contains("let distribution = alpha_squared"));
