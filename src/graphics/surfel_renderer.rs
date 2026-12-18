@@ -1082,8 +1082,15 @@ mod tests {
         renderer.has_translucent_surfels = true;
         let final_frame = renderer.render(&view_state(), &light()).to_vec();
         let new_center = (8 * 16 + 9) * 4;
+        let fresh_moved_frame =
+            render_surfel_frame(&[moved_transparent], &view_state(), &light(), 16, 16);
+
+        // The moved surfel is farther from the light than the first one, so
+        // compare against a fresh render instead of assuming full red intensity.
+        // This verifies that the reused buffers contain no stale third-frame data.
         assert_eq!(&final_frame[old_center..old_center + 4], &[0, 0, 0, 0]);
-        assert_eq!(&final_frame[new_center..new_center + 4], &[127, 0, 0, 255]);
+        assert!(final_frame[new_center] > 0);
+        assert_eq!(final_frame, fresh_moved_frame);
     }
 
     #[test]
