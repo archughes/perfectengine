@@ -704,7 +704,7 @@ mod tests {
         selector.set_source(&source);
         let mut view = view_state();
         view.camera_z = view.ref_z;
-        let (selected, stats, _) = selector.select(&view, 64, 64);
+        let (selected, stats, _) = selector.select(&view, 64, 64, false);
         assert_eq!(selected, source);
         assert_eq!(stats.output_surfels, source.len());
     }
