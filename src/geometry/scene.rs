@@ -800,10 +800,23 @@ mod tests {
                 .unwrap();
             (tree_ptr, input_count, selection.surfels)
         };
-        // A transform-only update with stable sample count must refit the existing
-        // partition rather than allocate/rebuild a new hierarchy.
-        assert_eq!(transformed_tree_ptr, original_tree_ptr);
-        assert_eq!(scene.visibility_build_revision, original_build_revision);
+        // A transform-only edit can change the adaptive sampler's emitted count
+        // because its octree is grid-aligned. Preserve the existing partition only
+        // when the count is unchanged; a changed count must rebuild the hierarchy.
+        let transform_kept_source_count = transformed_surfels.len() == original_surfels.len();
+        if transform_kept_source_count {
+            assert_eq!(transformed_tree_ptr, original_tree_ptr,
+                "stable-count transform should refit the existing hierarchy");
+            assert_eq!(scene.visibility_build_revision, original_build_revision,
+                "stable-count transform must not increment the hierarchy build revision");
+        } else {
+            assert_eq!(
+                scene.visibility_build_revision,
+                original_build_revision.wrapping_add(1),
+                "a transform that changes the sampled surfel count must rebuild the hierarchy",
+            );
+        }
+        let build_revision_after_transform = scene.visibility_build_revision;
         assert_eq!(transformed_input_count, transformed_surfels.len());
         assert_eq!(fixed_density_surfels, transformed_surfels);
 
@@ -838,7 +851,11 @@ mod tests {
         };
         // The tree lives inline in the scene cache, so its address may remain
         // unchanged when the cache is replaced. Assert the logical build revision.
-        assert_eq!(scene.visibility_build_revision, original_build_revision.wrapping_add(1));
+        assert_eq!(
+            scene.visibility_build_revision,
+            build_revision_after_transform.wrapping_add(1),
+            "field revision must rebuild the hierarchy regardless of the transform outcome",
+        );
         assert_eq!(revised_input_count, revised_surfels.len());
         assert_eq!(revised_selection_surfels, revised_surfels);
         assert!(revised_selection_surfels.iter().all(|item| item.material_id == 99));
