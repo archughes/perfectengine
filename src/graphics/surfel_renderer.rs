@@ -212,7 +212,8 @@ impl SurfelRenderer<'_> {
 /// Off-screen reference renderer used by benchmarks and image-quality fixtures.
 /// Surfel preparation and framebuffer allocation happen once; repeated calls to
 /// render() exercise only the per-frame transform/raster/resolve path.
-pub(crate) struct SurfelFrameRenderer {
+/// Off-screen oriented-surfel reference renderer used by benchmarks and image-quality fixtures.
+pub struct SurfelFrameRenderer {
     surfels: Vec<PreparedSurfel>,
     has_translucent_surfels: bool,
     normal_lighting: bool,
@@ -226,7 +227,7 @@ pub(crate) struct SurfelFrameRenderer {
 }
 
 impl SurfelFrameRenderer {
-    pub(crate) fn new(
+    pub fn new(
         surfels: &[RenderSurfel],
         canvas_width: u32,
         canvas_height: u32,
@@ -253,7 +254,12 @@ impl SurfelFrameRenderer {
         }
     }
 
-    pub(crate) fn render<'a>(
+    /// Number of source surfels accepted during preparation.
+    pub fn surfel_count(&self) -> usize {
+        self.surfels.len()
+    }
+
+    pub fn render<'a>(
         &'a mut self,
         view_state: &ViewState,
         light: &Light,
