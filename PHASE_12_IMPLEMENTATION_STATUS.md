@@ -654,3 +654,33 @@ User-reported Windows test run after the eight-proxy change:
 - Corrective change: increase the diagnostic fixture to 12 mixed-material surfels and set leaf capacity to 12. This preserves a single root node above the nine-source minimum, so mixed material remains the first failing gate. No selector behavior or production code was changed.
 - Fix committed as e487d90b4d6d9bde1aaa16bb7726067a4294ce34.
 - The full test suite and Sphere render comparison have NOT yet completed with this correction. Re-run the same full validation command before drawing conclusions about the eight-proxy representation.
+
+
+### Sphere — eight source-preserving proxies pass tests and improve image coverage
+
+User-reported Windows validation of the eight-proxy implementation:
+
+- Full `cargo test --all-targets` completed successfully across all binaries:
+  - geometry benchmark: 125 passed, 0 failed.
+  - application: 104 passed, 0 failed.
+  - general benchmark: 53 passed, 0 failed.
+  - Phase 12 visibility benchmark: 81 passed, 0 failed.
+  - Total: **363 passed, 0 failed**.
+- Sphere CPU render comparison at target diameter 24 px, depth span 301, normal cosine 0.975, default silhouette guard:
+  - Source: 5,067 surfels; 511 hierarchy nodes; hierarchy build 5.321 ms.
+  - Per-view outputs: 3,606 / 3,572 / 3,587 / 3,480.
+  - Aggregate output: 14,245 versus 20,268 visible fixed-density samples, or **29.72% reduction**.
+  - Collapsed clusters: 124 / 127 / 126 / 135 across the four views.
+- Image fidelity improved over the prior four-representative result at the same gates:
+  - Front: recall/IoU 0.970302; precision 1.000000; contour p95 23.000 px.
+  - Three-quarter: recall/IoU 0.979277; precision 1.000000; contour p95 37.736 px.
+  - Grazing: recall/IoU 0.980936; precision 1.000000; contour p95 42.544 px.
+  - Rotated: recall/IoU 0.981088; precision 1.000000; contour p95 39.319 px.
+  - Candidate coverage: 10,782–10,960 pixels versus 11,112–11,173 reference pixels.
+  - Maximum shared-pixel shading error: 2 bytes; mean byte error: 0.0358–0.0557. Maximum alpha error remains 255 because a small amount of reference coverage is still absent.
+- Aggregate fixed/adaptive selector query time: 8.658 / 7.486 ms (adaptive about 13.5% faster in this run). This excludes 5.321 ms hierarchy construction and renderer work.
+- Orbit: maximum adjacent count delta 152; maximum Jaccard membership churn 24.89%. This remains a selector-membership diagnostic, not a perceptual popping measurement.
+
+Interpretation: source-preserving representatives materially improve coverage compared with averaged subgroup proxies. Recall is now 97.0–98.1% and selector query time was faster in this run, with a 29.72% sample reduction. However, contour p95 remains 23–43 px, hierarchy construction adds cost, and no native WGPU or end-to-end result exists. The eight-proxy representation is promising but not qualified for production.
+
+Next preserve the same selection gates and test a denser **sixteen source-preserving proxy** representation (4-by-4 screen-space quantile bins). This should test whether the remaining contour gaps are caused by insufficient representative coverage, at the expected cost of lower reduction. Run the full test suite and the same Sphere eight-image comparison. Do not integrate into production even if the CPU result improves.
