@@ -94,10 +94,9 @@ pub fn evaluate_ggx_direct(
     let v_dot_h = v.dot(h).clamp(0.0, 1.0);
     let alpha = roughness.max(MIN_PERCEPTUAL_ROUGHNESS).powi(2);
     let alpha_squared = alpha * alpha;
-    let distribution_denominator =
-        n_dot_h * n_dot_h * (alpha_squared - 1.0) + 1.0;
-    let distribution = alpha_squared
-        / (PI * distribution_denominator * distribution_denominator).max(1.0e-8);
+    let distribution_denominator = n_dot_h * n_dot_h * (alpha_squared - 1.0) + 1.0;
+    let distribution =
+        alpha_squared / (PI * distribution_denominator * distribution_denominator).max(1.0e-8);
 
     let geometry_view = smith_ggx_g1(n_dot_v, alpha);
     let geometry_light = smith_ggx_g1(n_dot_l, alpha);
@@ -122,10 +121,8 @@ pub fn evaluate_ggx_direct(
     ];
 
     let diffuse_scale = (1.0 - metallic) / PI;
-    let specular_scale =
-        distribution * geometry / (4.0 * n_dot_v * n_dot_l).max(1.0e-6);
-    let attenuation =
-        (light_intensity / distance.max(1.0e-6)).clamp(0.0, 1.0);
+    let specular_scale = distribution * geometry / (4.0 * n_dot_v * n_dot_l).max(1.0e-6);
+    let attenuation = (light_intensity / distance.max(1.0e-6)).clamp(0.0, 1.0);
     let cosine_weight = n_dot_l * attenuation;
 
     let mut output = [0.0; 3];
@@ -150,7 +147,7 @@ fn smith_ggx_g1(n_dot_direction: f32, alpha: f32) -> f32 {
 
 #[cfg(test)]
 mod tests {
-    use super::{evaluate_ggx_direct, MIN_PERCEPTUAL_ROUGHNESS};
+    use super::{MIN_PERCEPTUAL_ROUGHNESS, evaluate_ggx_direct};
     use crate::graphics::surfel_renderer::SurfelVec3;
 
     fn evaluate(roughness: f32, metallic: f32, specular: f32) -> [f32; 3] {
@@ -170,7 +167,11 @@ mod tests {
     #[test]
     fn front_lit_dielectric_produces_finite_positive_energy() {
         let output = evaluate(0.55, 0.0, 0.5);
-        assert!(output.iter().all(|channel| channel.is_finite() && *channel > 0.0));
+        assert!(
+            output
+                .iter()
+                .all(|channel| channel.is_finite() && *channel > 0.0)
+        );
     }
 
     #[test]

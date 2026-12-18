@@ -34,7 +34,10 @@ impl RendererMode {
     }
 
     pub fn uses_oriented_surfels(self) -> bool {
-        matches!(self, Self::OrientedSurfelCpu | Self::AdaptiveSurfelCpu | Self::OrientedSurfelGpu)
+        matches!(
+            self,
+            Self::OrientedSurfelCpu | Self::AdaptiveSurfelCpu | Self::OrientedSurfelGpu
+        )
     }
 
     pub fn label(self) -> &'static str {
@@ -98,7 +101,7 @@ pub fn parse_renderer_mode(args: &[String]) -> Result<RendererMode, String> {
             "surfel-demo" => {
                 has_field_demo = true;
                 has_cpu_surfel_demo_alias = true;
-            },
+            }
             _ => {}
         }
     }
@@ -118,14 +121,18 @@ pub fn parse_renderer_mode(args: &[String]) -> Result<RendererMode, String> {
     }
 
     if explicit.is_some() && legacy_backend.is_some() {
-        return Err("Use either renderer=... or the legacy 'gpu'/'cpu' switch, not both.".to_string());
+        return Err(
+            "Use either renderer=... or the legacy 'gpu'/'cpu' switch, not both.".to_string(),
+        );
     }
-    if explicit.is_none() && scene_alias == Some(RendererMode::OrientedSurfelGpu)
+    if explicit.is_none()
+        && scene_alias == Some(RendererMode::OrientedSurfelGpu)
         && legacy_backend == Some(RendererMode::LegacyCpu)
     {
         return Err("'gpu-surfel-demo' requires WGPU; do not combine it with 'cpu'.".to_string());
     }
-    if explicit.is_none() && scene_alias == Some(RendererMode::OrientedSurfelCpu)
+    if explicit.is_none()
+        && scene_alias == Some(RendererMode::OrientedSurfelCpu)
         && legacy_backend == Some(RendererMode::LegacyGpu)
     {
         return Err("'teapot-surfel' uses the CPU reference; use renderer=surfel-gpu to select native WGPU.".to_string());
@@ -145,7 +152,7 @@ pub fn parse_renderer_mode(args: &[String]) -> Result<RendererMode, String> {
 
 #[cfg(test)]
 mod tests {
-    use super::{parse_renderer_mode, RendererMode};
+    use super::{RendererMode, parse_renderer_mode};
 
     fn args(values: &[&str]) -> Vec<String> {
         values.iter().map(|value| (*value).to_string()).collect()
@@ -153,32 +160,86 @@ mod tests {
 
     #[test]
     fn all_renderer_modes_have_stable_explicit_names() {
-        assert_eq!(RendererMode::parse("legacy-gpu").unwrap(), RendererMode::LegacyGpu);
-        assert_eq!(RendererMode::parse("legacy-cpu").unwrap(), RendererMode::LegacyCpu);
-        assert_eq!(RendererMode::parse("surfel-cpu").unwrap(), RendererMode::OrientedSurfelCpu);
-        assert_eq!(RendererMode::parse("surfel-adaptive-cpu").unwrap(), RendererMode::AdaptiveSurfelCpu);
-        assert_eq!(RendererMode::parse("surfel-gpu").unwrap(), RendererMode::OrientedSurfelGpu);
+        assert_eq!(
+            RendererMode::parse("legacy-gpu").unwrap(),
+            RendererMode::LegacyGpu
+        );
+        assert_eq!(
+            RendererMode::parse("legacy-cpu").unwrap(),
+            RendererMode::LegacyCpu
+        );
+        assert_eq!(
+            RendererMode::parse("surfel-cpu").unwrap(),
+            RendererMode::OrientedSurfelCpu
+        );
+        assert_eq!(
+            RendererMode::parse("surfel-adaptive-cpu").unwrap(),
+            RendererMode::AdaptiveSurfelCpu
+        );
+        assert_eq!(
+            RendererMode::parse("surfel-gpu").unwrap(),
+            RendererMode::OrientedSurfelGpu
+        );
     }
 
     #[test]
     fn application_launch_defaults_to_native_wgpu_surfels() {
-        assert_eq!(parse_renderer_mode(&args(&[])).unwrap(), RendererMode::OrientedSurfelGpu);
-        assert_eq!(parse_renderer_mode(&args(&["gpu"])).unwrap(), RendererMode::LegacyGpu);
-        assert_eq!(parse_renderer_mode(&args(&["cpu"])).unwrap(), RendererMode::LegacyCpu);
+        assert_eq!(
+            parse_renderer_mode(&args(&[])).unwrap(),
+            RendererMode::OrientedSurfelGpu
+        );
+        assert_eq!(
+            parse_renderer_mode(&args(&["gpu"])).unwrap(),
+            RendererMode::LegacyGpu
+        );
+        assert_eq!(
+            parse_renderer_mode(&args(&["cpu"])).unwrap(),
+            RendererMode::LegacyCpu
+        );
     }
 
     #[test]
     fn historical_surfel_aliases_keep_their_previous_renderer_choice() {
-        assert_eq!(parse_renderer_mode(&args(&["surfel-demo"])).unwrap(), RendererMode::OrientedSurfelCpu);
-        assert_eq!(parse_renderer_mode(&args(&["gpu-surfel-demo"])).unwrap(), RendererMode::OrientedSurfelGpu);
-        assert_eq!(parse_renderer_mode(&args(&["teapot"])).unwrap(), RendererMode::LegacyGpu);
-        assert_eq!(parse_renderer_mode(&args(&["renderer=surfel-gpu", "teapot"])).unwrap(), RendererMode::OrientedSurfelGpu);
-        assert_eq!(parse_renderer_mode(&args(&["teapot-surfel"])).unwrap(), RendererMode::OrientedSurfelCpu);
-        assert_eq!(parse_renderer_mode(&args(&["gpu", "surfel-demo"])).unwrap(), RendererMode::LegacyGpu);
-        assert_eq!(parse_renderer_mode(&args(&["surfel-demo", "cpu"])).unwrap(), RendererMode::OrientedSurfelCpu);
-        assert_eq!(parse_renderer_mode(&args(&["surfel-demo", "gpu"])).unwrap(), RendererMode::LegacyGpu);
-        assert_eq!(parse_renderer_mode(&args(&["cpu", "surfel-demo"])).unwrap(), RendererMode::OrientedSurfelCpu);
-        assert_eq!(parse_renderer_mode(&args(&["gpu", "gpu-surfel-demo"])).unwrap(), RendererMode::OrientedSurfelGpu);
+        assert_eq!(
+            parse_renderer_mode(&args(&["surfel-demo"])).unwrap(),
+            RendererMode::OrientedSurfelCpu
+        );
+        assert_eq!(
+            parse_renderer_mode(&args(&["gpu-surfel-demo"])).unwrap(),
+            RendererMode::OrientedSurfelGpu
+        );
+        assert_eq!(
+            parse_renderer_mode(&args(&["teapot"])).unwrap(),
+            RendererMode::LegacyGpu
+        );
+        assert_eq!(
+            parse_renderer_mode(&args(&["renderer=surfel-gpu", "teapot"])).unwrap(),
+            RendererMode::OrientedSurfelGpu
+        );
+        assert_eq!(
+            parse_renderer_mode(&args(&["teapot-surfel"])).unwrap(),
+            RendererMode::OrientedSurfelCpu
+        );
+        assert_eq!(
+            parse_renderer_mode(&args(&["gpu", "surfel-demo"])).unwrap(),
+            RendererMode::LegacyGpu
+        );
+        assert_eq!(
+            parse_renderer_mode(&args(&["surfel-demo", "cpu"])).unwrap(),
+            RendererMode::OrientedSurfelCpu
+        );
+        assert_eq!(
+            parse_renderer_mode(&args(&["surfel-demo", "gpu"])).unwrap(),
+            RendererMode::LegacyGpu
+        );
+        assert_eq!(
+            parse_renderer_mode(&args(&["cpu", "surfel-demo"])).unwrap(),
+            RendererMode::OrientedSurfelCpu
+        );
+        assert_eq!(
+            parse_renderer_mode(&args(&["gpu", "gpu-surfel-demo"])).unwrap(),
+            RendererMode::OrientedSurfelGpu
+        );
         assert!(parse_renderer_mode(&args(&["cpu", "gpu-surfel-demo"])).is_err());
         assert!(parse_renderer_mode(&args(&["surfel-demo", "gpu-surfel-demo"])).is_err());
         assert!(parse_renderer_mode(&args(&["gpu-surfel-demo", "surfel-demo"])).is_err());
@@ -199,11 +260,26 @@ mod tests {
 
     #[test]
     fn gpu_modes_have_deterministic_matching_cpu_fallbacks() {
-        assert_eq!(RendererMode::LegacyGpu.cpu_fallback(), RendererMode::LegacyCpu);
-        assert_eq!(RendererMode::OrientedSurfelGpu.cpu_fallback(), RendererMode::OrientedSurfelCpu);
-        assert_eq!(RendererMode::LegacyCpu.cpu_fallback(), RendererMode::LegacyCpu);
-        assert_eq!(RendererMode::OrientedSurfelCpu.cpu_fallback(), RendererMode::OrientedSurfelCpu);
-        assert_eq!(RendererMode::AdaptiveSurfelCpu.cpu_fallback(), RendererMode::AdaptiveSurfelCpu);
+        assert_eq!(
+            RendererMode::LegacyGpu.cpu_fallback(),
+            RendererMode::LegacyCpu
+        );
+        assert_eq!(
+            RendererMode::OrientedSurfelGpu.cpu_fallback(),
+            RendererMode::OrientedSurfelCpu
+        );
+        assert_eq!(
+            RendererMode::LegacyCpu.cpu_fallback(),
+            RendererMode::LegacyCpu
+        );
+        assert_eq!(
+            RendererMode::OrientedSurfelCpu.cpu_fallback(),
+            RendererMode::OrientedSurfelCpu
+        );
+        assert_eq!(
+            RendererMode::AdaptiveSurfelCpu.cpu_fallback(),
+            RendererMode::AdaptiveSurfelCpu
+        );
         assert!(!RendererMode::AdaptiveSurfelCpu.uses_gpu());
         assert!(RendererMode::AdaptiveSurfelCpu.uses_oriented_surfels());
     }
@@ -222,7 +298,9 @@ mod tests {
     fn ambiguous_or_unknown_selection_is_rejected() {
         assert!(parse_renderer_mode(&args(&["gpu", "cpu"])).is_err());
         assert!(parse_renderer_mode(&args(&["renderer=surfel-cpu", "gpu"])).is_err());
-        assert!(parse_renderer_mode(&args(&["renderer=surfel-cpu", "renderer=legacy-gpu"])).is_err());
+        assert!(
+            parse_renderer_mode(&args(&["renderer=surfel-cpu", "renderer=legacy-gpu"])).is_err()
+        );
         assert!(parse_renderer_mode(&args(&["renderer=not-a-renderer"])).is_err());
     }
 }

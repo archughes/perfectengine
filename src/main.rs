@@ -1,36 +1,36 @@
 use perfectengine::{events, geometry, graphics, helpers, renderer_mode, types};
 
+use async_std::print;
+use async_std::task;
+use geometry::demo::{
+    build_interactive_fixture, build_surfel_demo_scene, interactive_fixture_names,
+};
+use graphics::adaptive_surfel_renderer::AdaptiveSurfelRenderer;
+use graphics::cpu_renderer::CpuRenderer;
+use graphics::gpu_renderer::GpuRenderer;
+use graphics::gpu_surfel_renderer::GpuSurfelRenderer;
+use graphics::surfel_renderer::{MaterialRenderSurfel, RenderSurfel, SurfelRenderer, SurfelVec3};
+use regex::Regex;
+use renderer_mode::{RendererMode, parse_renderer_mode};
+use sdl2::{
+    render::{Canvas, TextureCreator},
+    video::{Window, WindowContext},
+};
 use std::{
     env,
     sync::Arc,
     time::{Duration, Instant},
 };
-use async_std::print;
-use async_std::task;
-use geometry::demo::{
-    build_interactive_fixture,
-    build_surfel_demo_scene,
-    interactive_fixture_names,
-};
-use graphics::cpu_renderer::CpuRenderer;
-use graphics::gpu_renderer::GpuRenderer;
-use graphics::surfel_renderer::{
-    MaterialRenderSurfel, RenderSurfel, SurfelRenderer, SurfelVec3,
-};
-use types::material::MaterialId;
-use graphics::adaptive_surfel_renderer::AdaptiveSurfelRenderer;
-use graphics::gpu_surfel_renderer::GpuSurfelRenderer;
 use types::hud::HudState;
-use regex::Regex;
-use renderer_mode::{parse_renderer_mode, RendererMode};
+use types::material::MaterialId;
 use types::{pixel::Pixel, renderer::Renderer};
-use sdl2::{
-    render::{Canvas, TextureCreator},
-    video::{Window, WindowContext},
-};
 
-use types::{view_state::ViewState, light::{Light, LightingModel}, event_callback::EventCallback};
 use events::event_handler::EventHandler;
+use types::{
+    event_callback::EventCallback,
+    light::{Light, LightingModel},
+    view_state::ViewState,
+};
 
 const DEFAULT_WIDTH: u32 = 800;
 const DEFAULT_HEIGHT: u32 = 600;
@@ -74,21 +74,19 @@ async fn create_renderer<'a>(
             }
         }
         RendererMode::LegacyCpu => Box::new(CpuRenderer::new(canvas, texture_creator)),
-        RendererMode::LegacyGpu => {
-            match GpuRenderer::try_new(canvas, texture_creator).await {
-                Ok(renderer) => Box::new(renderer),
-                Err((canvas, error)) => {
-                    println!("RENDERER FALLBACK: {error}");
-                    match mode.cpu_fallback() {
-                        RendererMode::LegacyCpu => {
-                            println!("RENDERER FALLBACK: using legacy CPU Pixel renderer.");
-                            Box::new(CpuRenderer::new(canvas, texture_creator))
-                        }
-                        _ => unreachable!("legacy WGPU mode must fall back to legacy CPU"),
+        RendererMode::LegacyGpu => match GpuRenderer::try_new(canvas, texture_creator).await {
+            Ok(renderer) => Box::new(renderer),
+            Err((canvas, error)) => {
+                println!("RENDERER FALLBACK: {error}");
+                match mode.cpu_fallback() {
+                    RendererMode::LegacyCpu => {
+                        println!("RENDERER FALLBACK: using legacy CPU Pixel renderer.");
+                        Box::new(CpuRenderer::new(canvas, texture_creator))
                     }
+                    _ => unreachable!("legacy WGPU mode must fall back to legacy CPU"),
                 }
             }
-        }
+        },
         RendererMode::OrientedSurfelCpu => Box::new(cpu_surfel_renderer(
             canvas,
             texture_creator,
@@ -123,7 +121,9 @@ async fn create_renderer<'a>(
                     println!("RENDERER FALLBACK: {error}");
                     match mode.cpu_fallback() {
                         RendererMode::OrientedSurfelCpu => {
-                            println!("RENDERER FALLBACK: using CPU oriented-surfel reference renderer.");
+                            println!(
+                                "RENDERER FALLBACK: using CPU oriented-surfel reference renderer."
+                            );
                             Box::new(cpu_surfel_renderer(
                                 canvas,
                                 texture_creator,
@@ -140,12 +140,17 @@ async fn create_renderer<'a>(
 }
 
 fn field_scene_surfels(scene: &geometry::demo::SurfelDemoScene) -> Vec<MaterialRenderSurfel> {
-    scene.samples.surfels.iter().map(|surfel| MaterialRenderSurfel {
-        position: SurfelVec3::new(surfel.position.x, surfel.position.y, surfel.position.z),
-        normal: SurfelVec3::new(surfel.normal.x, surfel.normal.y, surfel.normal.z),
-        radius: surfel.radius,
-        material_id: MaterialId(surfel.material_id),
-    }).collect()
+    scene
+        .samples
+        .surfels
+        .iter()
+        .map(|surfel| MaterialRenderSurfel {
+            position: SurfelVec3::new(surfel.position.x, surfel.position.y, surfel.position.z),
+            normal: SurfelVec3::new(surfel.normal.x, surfel.normal.y, surfel.normal.z),
+            radius: surfel.radius,
+            material_id: MaterialId(surfel.material_id),
+        })
+        .collect()
 }
 
 /// Small deterministic scene used by the Phase 10 launch/render/resize smoke runner.
@@ -188,14 +193,18 @@ fn renderer_smoke_data() -> (Vec<Pixel>, Vec<RenderSurfel>) {
     (pixels, surfels)
 }
 
-
-fn geometry_surfels_to_render(surfels: Vec<geometry::sampling::Surfel>) -> Vec<MaterialRenderSurfel> {
-    surfels.into_iter().map(|surfel| MaterialRenderSurfel {
-        position: SurfelVec3::new(surfel.position.x, surfel.position.y, surfel.position.z),
-        normal: SurfelVec3::new(surfel.normal.x, surfel.normal.y, surfel.normal.z),
-        radius: surfel.radius,
-        material_id: MaterialId(surfel.material_id),
-    }).collect()
+fn geometry_surfels_to_render(
+    surfels: Vec<geometry::sampling::Surfel>,
+) -> Vec<MaterialRenderSurfel> {
+    surfels
+        .into_iter()
+        .map(|surfel| MaterialRenderSurfel {
+            position: SurfelVec3::new(surfel.position.x, surfel.position.y, surfel.position.z),
+            normal: SurfelVec3::new(surfel.normal.x, surfel.normal.y, surfel.normal.z),
+            radius: surfel.radius,
+            material_id: MaterialId(surfel.material_id),
+        })
+        .collect()
 }
 
 fn renderer_authored_fixture(scene_name: &str) -> Option<Vec<RenderSurfel>> {
@@ -205,12 +214,15 @@ fn renderer_authored_fixture(scene_name: &str) -> Option<Vec<RenderSurfel>> {
                 [1.0, 0.0, 0.0, 1.0],
                 [0.0, 0.0, 1.0, 1.0],
                 [0.0, 1.0, 0.0, 1.0],
-            ].iter().map(|color| RenderSurfel {
+            ]
+            .iter()
+            .map(|color| RenderSurfel {
                 position: SurfelVec3::new(0.0, 0.0, 0.0),
                 normal: SurfelVec3::new(0.0, 0.0, 1.0),
                 radius: 52.0,
                 color: *color,
-            }).collect()
+            })
+            .collect(),
         ),
         "Transparency: Single Layer" => Some(
             [
@@ -219,12 +231,15 @@ fn renderer_authored_fixture(scene_name: &str) -> Option<Vec<RenderSurfel>> {
                 (0.0, 0.0, 10.0, [0.0, 1.0, 0.0, 0.75]),
                 (0.0, 0.0, -45.0, [1.0, 1.0, 0.0, 0.6]),
                 (0.0, 0.0, 42.0, [1.0, 1.0, 1.0, 0.0]),
-            ].iter().map(|(x, y, z, color)| RenderSurfel {
+            ]
+            .iter()
+            .map(|(x, y, z, color)| RenderSurfel {
                 position: SurfelVec3::new(*x, *y, *z),
                 normal: SurfelVec3::new(0.0, 0.0, 1.0),
                 radius: 62.0,
                 color: *color,
-            }).collect()
+            })
+            .collect(),
         ),
         _ => None,
     }
@@ -261,20 +276,17 @@ async fn load_interactive_scene<'a>(
         }
         "Teapot" => {
             if renderer_mode.uses_oriented_surfels() {
-                let (surfels, count) =
-                    helpers::model_helper::load_msh_file_as_surfels(2).await;
+                let (surfels, count) = helpers::model_helper::load_msh_file_as_surfels(2).await;
                 renderer.load_surfels(surfels);
                 count
             } else {
-                let (pixels, count) =
-                    helpers::model_helper::load_msh_file_with_texture(2).await;
+                let (pixels, count) = helpers::model_helper::load_msh_file_with_texture(2).await;
                 renderer.load_pixels(pixels);
                 count
             }
         }
         "Cube" => {
-            let (pixels, count) =
-                helpers::test_helper::generate_cube_pixels(1, 1_000_000, 23.0);
+            let (pixels, count) = helpers::test_helper::generate_cube_pixels(1, 1_000_000, 23.0);
             renderer.load_pixels(pixels);
             count
         }
@@ -314,10 +326,7 @@ async fn load_interactive_scene<'a>(
                 .unwrap_or_else(|error| panic!("Failed to build {scene_name}: {error}"));
             let surfels = geometry_surfels_to_render(samples);
             let count = surfels.len();
-            renderer.load_material_surfels(
-                surfels,
-                geometry::demo::demo_material_table().clone(),
-            );
+            renderer.load_material_surfels(surfels, geometry::demo::demo_material_table().clone());
             count
         }
     }
@@ -359,7 +368,7 @@ async fn main() {
             "surfel-demo" | "gpu-surfel-demo" => {
                 field_demo = true;
                 initial_scene_index = 3;
-            },
+            }
             "renderer-smoke" => renderer_smoke = true,
             "force-gpu-fallback" => force_gpu_fallback = true,
             "teapot" => {
@@ -389,7 +398,9 @@ async fn main() {
                 }
             }
             _ if smoke_frames_regex.is_match(arg) => {
-                let frames = smoke_frames_regex.captures(arg).unwrap()[1].parse::<u32>().unwrap();
+                let frames = smoke_frames_regex.captures(arg).unwrap()[1]
+                    .parse::<u32>()
+                    .unwrap();
                 if frames == 0 {
                     panic!("smoke-test-frames must be greater than zero.");
                 }
@@ -423,7 +434,9 @@ async fn main() {
     }
 
     if field_demo && (teapot_only || renderer_smoke) {
-        panic!("Choose only one scene: 'renderer-smoke', 'surfel-demo', or 'teapot'/'teapot-surfel'.");
+        panic!(
+            "Choose only one scene: 'renderer-smoke', 'surfel-demo', or 'teapot'/'teapot-surfel'."
+        );
     }
     if renderer_smoke && teapot_only {
         panic!("Choose only one scene: 'renderer-smoke' or 'teapot'/'teapot-surfel'.");
@@ -449,17 +462,28 @@ async fn main() {
     let display_mode = video_subsystem.desktop_display_mode(0).unwrap();
 
     let width = width.unwrap_or_else(|| {
-        if fullscreen { display_mode.w as u32 } else { DEFAULT_WIDTH }
+        if fullscreen {
+            display_mode.w as u32
+        } else {
+            DEFAULT_WIDTH
+        }
     });
     let height = height.unwrap_or_else(|| {
-        if fullscreen { display_mode.h as u32 } else { DEFAULT_HEIGHT }
+        if fullscreen {
+            display_mode.h as u32
+        } else {
+            DEFAULT_HEIGHT
+        }
     });
 
     let scene_names = interactive_fixture_names();
     let scene_label = if renderer_smoke {
         "Renderer Smoke"
     } else {
-        scene_names.get(initial_scene_index).copied().unwrap_or("Default Scene")
+        scene_names
+            .get(initial_scene_index)
+            .copied()
+            .unwrap_or("Default Scene")
     };
     let window_title = format!("Perfect Engine - {scene_label} - {}", renderer_mode.label());
 
@@ -495,7 +519,8 @@ async fn main() {
                 &surfels,
                 false,
                 force_gpu_fallback,
-            ).await
+            )
+            .await
         } else {
             sample_count = pixels.len();
             let mut renderer = create_renderer(
@@ -505,7 +530,8 @@ async fn main() {
                 &[],
                 false,
                 force_gpu_fallback,
-            ).await;
+            )
+            .await;
             renderer.load_pixels(pixels);
             renderer
         }
@@ -517,7 +543,8 @@ async fn main() {
             &[],
             teapot_surfel_alias,
             force_gpu_fallback,
-        ).await
+        )
+        .await
     };
 
     renderer.set_lighting_model(lighting_model);
@@ -526,11 +553,7 @@ async fn main() {
 
     if !renderer_smoke {
         let scene_name = scene_names[initial_scene_index];
-        sample_count = load_interactive_scene(
-            renderer.as_mut(),
-            renderer_mode,
-            scene_name,
-        ).await;
+        sample_count = load_interactive_scene(renderer.as_mut(), renderer_mode, scene_name).await;
         println!("ACTIVE SCENE: {scene_name} ({sample_count} samples)");
     }
 
@@ -542,21 +565,36 @@ async fn main() {
                 println!("Device type: {}", info.device_type);
                 println!("Driver: {}", info.driver);
                 println!("Driver info: {}", info.driver_info);
-                println!("Vendor/device: {:#06x}/{:#06x}", info.vendor_id, info.device_id);
-                println!("Max 2D texture dimension: {}", info.max_texture_dimension_2d);
-                println!("Max storage binding: {} bytes", info.max_storage_buffer_binding_size);
+                println!(
+                    "Vendor/device: {:#06x}/{:#06x}",
+                    info.vendor_id, info.device_id
+                );
+                println!(
+                    "Max 2D texture dimension: {}",
+                    info.max_texture_dimension_2d
+                );
+                println!(
+                    "Max storage binding: {} bytes",
+                    info.max_storage_buffer_binding_size
+                );
                 println!("Max buffer: {} bytes", info.max_buffer_size);
                 println!(
                     "Max compute workgroups/dimension: {}",
                     info.max_compute_workgroups_per_dimension
                 );
-                println!("Max compute workgroup X: {}", info.max_compute_workgroup_size_x);
+                println!(
+                    "Max compute workgroup X: {}",
+                    info.max_compute_workgroup_size_x
+                );
                 println!(
                     "Max compute invocations/workgroup: {}",
                     info.max_compute_invocations_per_workgroup
                 );
                 println!("Enabled features: {}", info.enabled_features);
-                println!("Timestamp queries: {}", info.adapter_supports_timestamp_queries);
+                println!(
+                    "Timestamp queries: {}",
+                    info.adapter_supports_timestamp_queries
+                );
             }
             None => println!("GPU adapter diagnostics are unavailable for this renderer."),
         }
@@ -599,10 +637,16 @@ async fn main() {
         intensity: 500.0,
     };
 
-    println!("\nFULLSCREEN:   {}\t\tWIDTH: {}\t\tHEIGHT: {}", fullscreen, width, height);
+    println!(
+        "\nFULLSCREEN:   {}\t\tWIDTH: {}\t\tHEIGHT: {}",
+        fullscreen, width, height
+    );
     println!("FPS LIMIT: {:5}\t\tSAMPLE COUNT: {:10}", FPS, sample_count);
     if renderer_smoke {
-        println!("SMOKE TEST: rendering {} frames.", smoke_test_frames.unwrap());
+        println!(
+            "SMOKE TEST: rendering {} frames.",
+            smoke_test_frames.unwrap()
+        );
     }
     let mut rendered_frames = 0u32;
     let mut smoke_resize_applied = false;
@@ -633,11 +677,8 @@ async fn main() {
             }
             Some(EventCallback::SceneSelected(index)) => {
                 if let Some(scene_name) = scene_names.get(index) {
-                    sample_count = load_interactive_scene(
-                        renderer.as_mut(),
-                        renderer_mode,
-                        scene_name,
-                    ).await;
+                    sample_count =
+                        load_interactive_scene(renderer.as_mut(), renderer_mode, scene_name).await;
                     view_state.angle_x = 0.0;
                     view_state.angle_y = 0.0;
                     view_state.angle_z = 0.35;
@@ -668,7 +709,10 @@ async fn main() {
             }
         }
         if renderer_smoke && rendered_frames >= smoke_test_frames.unwrap() {
-            println!("SMOKE TEST COMPLETE: {} frames rendered; renderer shut down cleanly.", rendered_frames);
+            println!(
+                "SMOKE TEST COMPLETE: {} frames rendered; renderer shut down cleanly.",
+                rendered_frames
+            );
             break 'running;
         }
 

@@ -1,11 +1,6 @@
 use crate::types::hud::HudState;
 
-use sdl2::{
-    pixels::Color,
-    rect::Rect,
-    render::Canvas,
-    video::Window,
-};
+use sdl2::{pixels::Color, rect::Rect, render::Canvas, video::Window};
 
 const LEFT: i32 = 10;
 const FPS_TOP: i32 = 8;
@@ -26,24 +21,21 @@ pub fn draw_hud(canvas: &mut Canvas<Window>, hud: &HudState) {
 
     canvas.set_draw_color(Color::RGB(13, 19, 29));
     let _ = canvas.fill_rect(Rect::new(LEFT, FPS_TOP, FPS_WIDTH, FPS_HEIGHT));
-    draw_text(canvas, LEFT + 8, FPS_TOP + 6, &format!("FPS: {}", hud.fps), Color::RGB(245, 248, 252));
+    draw_text(
+        canvas,
+        LEFT + 8,
+        FPS_TOP + 6,
+        &format!("FPS: {}", hud.fps),
+        Color::RGB(245, 248, 252),
+    );
 
     canvas.set_draw_color(Color::RGB(20, 31, 45));
-    let _ = canvas.fill_rect(Rect::new(
-        LEFT,
-        SELECT_TOP,
-        SELECT_WIDTH,
-        SELECT_HEIGHT,
-    ));
+    let _ = canvas.fill_rect(Rect::new(LEFT, SELECT_TOP, SELECT_WIDTH, SELECT_HEIGHT));
     canvas.set_draw_color(Color::RGB(95, 139, 177));
-    let _ = canvas.draw_rect(Rect::new(
-        LEFT,
-        SELECT_TOP,
-        SELECT_WIDTH,
-        SELECT_HEIGHT,
-    ));
+    let _ = canvas.draw_rect(Rect::new(LEFT, SELECT_TOP, SELECT_WIDTH, SELECT_HEIGHT));
 
-    let selected = hud.options
+    let selected = hud
+        .options
         .get(hud.selected_index)
         .map(String::as_str)
         .unwrap_or("NO SCENE");
@@ -63,19 +55,9 @@ pub fn draw_hud(canvas: &mut Canvas<Window>, hud: &HudState) {
     let visible_rows = hud.options.len().min(MAX_VISIBLE_ROWS);
     let list_height = (visible_rows as i32 * ROW_HEIGHT) as u32;
     canvas.set_draw_color(Color::RGB(9, 14, 22));
-    let _ = canvas.fill_rect(Rect::new(
-        LEFT,
-        LIST_TOP,
-        SELECT_WIDTH,
-        list_height,
-    ));
+    let _ = canvas.fill_rect(Rect::new(LEFT, LIST_TOP, SELECT_WIDTH, list_height));
     canvas.set_draw_color(Color::RGB(95, 139, 177));
-    let _ = canvas.draw_rect(Rect::new(
-        LEFT,
-        LIST_TOP,
-        SELECT_WIDTH,
-        list_height,
-    ));
+    let _ = canvas.draw_rect(Rect::new(LEFT, LIST_TOP, SELECT_WIDTH, list_height));
 
     for row in 0..visible_rows {
         let option_index = hud.scroll_offset + row;

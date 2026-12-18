@@ -20,15 +20,10 @@ use geometry::{
 };
 use graphics::gpu_surfel_renderer::{GpuStageTimings, GpuSurfelFrameRenderer};
 use graphics::surfel_renderer::{
-    resolve_material_surfel_records, MaterialRenderSurfel, ResolvedMaterialSurfel,
-    SurfelFrameRenderer, SurfelVec3,
+    MaterialRenderSurfel, ResolvedMaterialSurfel, SurfelFrameRenderer, SurfelVec3,
+    resolve_material_surfel_records,
 };
-use std::{
-    collections::BTreeMap,
-    env, fs,
-    path::PathBuf,
-    time::Instant,
-};
+use std::{collections::BTreeMap, env, fs, path::PathBuf, time::Instant};
 use types::{
     light::{Light, LightingModel},
     material::{Material, MaterialId, MaterialTable},
@@ -134,16 +129,8 @@ fn append_surfels(
     material_id: MaterialId,
 ) {
     output.extend(surfels.iter().map(|surfel| MaterialRenderSurfel {
-        position: SurfelVec3::new(
-            surfel.position.x,
-            surfel.position.y,
-            surfel.position.z,
-        ),
-        normal: SurfelVec3::new(
-            surfel.normal.x,
-            surfel.normal.y,
-            surfel.normal.z,
-        ),
+        position: SurfelVec3::new(surfel.position.x, surfel.position.y, surfel.position.z),
+        normal: SurfelVec3::new(surfel.normal.x, surfel.normal.y, surfel.normal.z),
         radius: surfel.radius,
         material_id,
     }));
@@ -158,7 +145,10 @@ fn sample_sphere(
 ) {
     let field = FieldProgram::sphere(center, radius, material_id.0)
         .expect("material qualification sphere construction failed");
-    let sample_bounds = bounds(center, Vec3::new(radius + 0.12, radius + 0.12, radius + 0.12));
+    let sample_bounds = bounds(
+        center,
+        Vec3::new(radius + 0.12, radius + 0.12, radius + 0.12),
+    );
     let sampled = sampler
         .sample(&field, sample_bounds)
         .expect("material qualification sphere sampling failed");
@@ -166,27 +156,56 @@ fn sample_sphere(
 }
 
 fn build_material_table() -> (MaterialTable, BTreeMap<String, MaterialId>) {
-    let fallback = Material::new([0.72, 0.72, 0.72], 1.0, 0.9, 0.0, 1.0)
-        .expect("fallback material is valid");
+    let fallback =
+        Material::new([0.72, 0.72, 0.72], 1.0, 0.9, 0.0, 1.0).expect("fallback material is valid");
     let mut table = MaterialTable::with_default(fallback);
     let mut ids = BTreeMap::new();
 
     let specifications = [
         ("matte_dielectric", [0.72, 0.74, 0.78], 0.92, 0.0, 1.0, 1.0),
-        ("mid_rough_dielectric", [0.72, 0.74, 0.78], 0.45, 0.0, 1.0, 1.0),
-        ("polished_dielectric", [0.72, 0.74, 0.78], 0.10, 0.0, 1.0, 1.0),
+        (
+            "mid_rough_dielectric",
+            [0.72, 0.74, 0.78],
+            0.45,
+            0.0,
+            1.0,
+            1.0,
+        ),
+        (
+            "polished_dielectric",
+            [0.72, 0.74, 0.78],
+            0.10,
+            0.0,
+            1.0,
+            1.0,
+        ),
         ("smooth_metal", [0.82, 0.52, 0.20], 0.12, 1.0, 1.0, 1.0),
         ("rough_metal", [0.82, 0.52, 0.20], 0.76, 1.0, 1.0, 1.0),
-        ("boundary_dielectric", [0.78, 0.54, 0.22], 0.28, 0.0, 1.0, 1.0),
+        (
+            "boundary_dielectric",
+            [0.78, 0.54, 0.22],
+            0.28,
+            0.0,
+            1.0,
+            1.0,
+        ),
         ("boundary_metal", [0.78, 0.54, 0.22], 0.28, 1.0, 1.0, 1.0),
         ("thin_feature", [0.16, 0.78, 0.56], 0.62, 0.0, 0.8, 1.0),
-        ("transparent_front", [0.18, 0.58, 0.92], 0.18, 0.0, 1.0, 0.42),
+        (
+            "transparent_front",
+            [0.18, 0.58, 0.92],
+            0.18,
+            0.0,
+            1.0,
+            0.42,
+        ),
     ];
 
     for (name, color, roughness, metallic, specular, opacity) in specifications {
         let material = Material::new(color, opacity, roughness, metallic, specular)
             .expect("qualification material parameters are valid");
-        let id = table.insert(material)
+        let id = table
+            .insert(material)
             .expect("qualification material table has available IDs");
         ids.insert(name.to_owned(), id);
     }
@@ -231,10 +250,7 @@ fn build_qualification_fixture() -> (Vec<ResolvedMaterialSurfel>, MaterialTable)
         ids["boundary_dielectric"].0,
     )
     .expect("shared-boundary sphere construction failed");
-    let boundary_bounds = bounds(
-        boundary_center,
-        Vec3::new(0.90, 0.90, 0.90),
-    );
+    let boundary_bounds = bounds(boundary_center, Vec3::new(0.90, 0.90, 0.90));
     let boundary_samples = standard_sampler
         .sample(&boundary_field, boundary_bounds)
         .expect("shared-boundary sphere sampling failed");
@@ -283,7 +299,10 @@ fn build_qualification_fixture() -> (Vec<ResolvedMaterialSurfel>, MaterialTable)
     );
 
     let resolved = resolve_material_surfel_records(input, &materials);
-    assert!(!resolved.is_empty(), "material qualification fixture is empty");
+    assert!(
+        !resolved.is_empty(),
+        "material qualification fixture is empty"
+    );
     (resolved, materials)
 }
 
@@ -307,8 +326,8 @@ fn qualification_view(angles: (f32, f32, f32), width: u32, height: u32) -> ViewS
         ref_y: 0.0,
         ref_z: 0.0,
         z_offset: 1.0,
-        scale: scale * (width as f32 / DEFAULT_WIDTH as f32)
-            .min(height as f32 / DEFAULT_HEIGHT as f32),
+        scale: scale
+            * (width as f32 / DEFAULT_WIDTH as f32).min(height as f32 / DEFAULT_HEIGHT as f32),
     }
 }
 
@@ -472,14 +491,9 @@ fn run_qualification(
     let cpu_preparation_ms = cpu_prepare_started.elapsed().as_secs_f64() * 1000.0;
 
     let gpu_init_started = Instant::now();
-    let mut gpu = async_std::task::block_on(
-        GpuSurfelFrameRenderer::try_new_profiled_materials(
-            surfels,
-            materials,
-            width,
-            height,
-        ),
-    )
+    let mut gpu = async_std::task::block_on(GpuSurfelFrameRenderer::try_new_profiled_materials(
+        surfels, materials, width, height,
+    ))
     .unwrap_or_else(|error| panic!("native WGPU material qualification setup failed: {error}"));
     gpu.set_lighting_model(LightingModel::Ggx);
     let gpu_initialization_ms = gpu_init_started.elapsed().as_secs_f64() * 1000.0;
@@ -549,7 +563,9 @@ fn run_qualification(
         image::RgbaImage::from_raw(width, height, difference)
             .expect("difference frame dimensions match")
             .save(&difference_path)
-            .unwrap_or_else(|error| panic!("could not save {}: {error}", difference_path.display()));
+            .unwrap_or_else(|error| {
+                panic!("could not save {}: {error}", difference_path.display())
+            });
 
         let cpu_stats = summarize_timings(&cpu_timings);
         let gpu_stats = summarize_timings(&gpu_timings);
@@ -571,8 +587,12 @@ fn run_qualification(
                 "}}"
             ),
             json_string(view_name),
-            angles.0, angles.1, angles.2,
-            light_position.0, light_position.1, light_position.2,
+            angles.0,
+            angles.1,
+            angles.2,
+            light_position.0,
+            light_position.1,
+            light_position.2,
             timing_json(cpu_stats),
             timing_json(gpu_stats),
             stage_timing_json(&gpu_stage_samples),
@@ -626,10 +646,10 @@ fn run_qualification(
             "\"adapter\":{{\"name\":{},\"backend\":{},\"device_type\":{},\"driver\":{},\"driver_info\":{},",
             "\"vendor_id\":{},\"device_id\":{},\"timestamp_queries_supported\":{}}},",
             "\"fixtures\":[",
-                "\"five-sphere-roughness-sweep\",",
-                "\"shared-geometry-dielectric-metal-boundary\",",
-                "\"thin-rounded-strip\",",
-                "\"opaque-plus-transparent-overlap\"",
+            "\"five-sphere-roughness-sweep\",",
+            "\"shared-geometry-dielectric-metal-boundary\",",
+            "\"thin-rounded-strip\",",
+            "\"opaque-plus-transparent-overlap\"",
             "],",
             "\"material_table\":[{}],",
             "\"tangent_frame_note\":\"The existing orthonormal surfel tangent frame is exercised through rotated views; isotropic GGX intentionally does not consume tangent direction. Anisotropic GGX remains deferred.\",",
@@ -699,7 +719,8 @@ mod tests {
     #[test]
     fn qualification_fixture_covers_roughness_boundary_thin_and_transparency_cases() {
         let (surfels, materials) = build_qualification_fixture();
-        let ids = surfels.iter()
+        let ids = surfels
+            .iter()
             .map(|surfel| surfel.material_id.0)
             .collect::<BTreeSet<_>>();
         assert!(surfels.len() > 100);
@@ -709,8 +730,17 @@ mod tests {
         assert!(ids.contains(&6) && ids.contains(&7));
         assert!(ids.contains(&8) && ids.contains(&9));
         assert_eq!(materials.as_slice().len(), 10);
-        assert!(materials.resolve(surfels.iter()
-            .find(|surfel| surfel.material_id.0 == 9)
-            .unwrap().material_id).opacity() < 1.0);
+        assert!(
+            materials
+                .resolve(
+                    surfels
+                        .iter()
+                        .find(|surfel| surfel.material_id.0 == 9)
+                        .unwrap()
+                        .material_id
+                )
+                .opacity()
+                < 1.0
+        );
     }
 }

@@ -1,11 +1,14 @@
-use sdl2::{event::{Event, WindowEvent}, keyboard::Keycode, mouse::MouseButton, EventPump};
-use crate::{
-    types::{
-        event_callback::EventCallback,
-        hud::{HudClick, HudState},
-        light::Light,
-        view_state::ViewState,
-    },
+use crate::types::{
+    event_callback::EventCallback,
+    hud::{HudClick, HudState},
+    light::Light,
+    view_state::ViewState,
+};
+use sdl2::{
+    EventPump,
+    event::{Event, WindowEvent},
+    keyboard::Keycode,
+    mouse::MouseButton,
 };
 
 pub struct EventHandler {
@@ -43,7 +46,7 @@ impl EventHandler {
             r_move_backward: false,
             r_move_left: false,
             r_move_right: false,
-            ctrl: false
+            ctrl: false,
         }
     }
 
@@ -61,8 +64,16 @@ impl EventHandler {
                     ..
                 } => return Some(EventCallback::Resized(width as u32, height as u32)),
                 Event::Quit { .. }
-                | Event::KeyDown { keycode: Some(Keycode::Escape), .. } => return Some(EventCallback::Quit),
-                Event::KeyDown { keycode: Some(key), .. } | Event::KeyUp { keycode: Some(key), .. } => {
+                | Event::KeyDown {
+                    keycode: Some(Keycode::Escape),
+                    ..
+                } => return Some(EventCallback::Quit),
+                Event::KeyDown {
+                    keycode: Some(key), ..
+                }
+                | Event::KeyUp {
+                    keycode: Some(key), ..
+                } => {
                     let pressed = matches!(event, Event::KeyDown { .. });
                     match key {
                         Keycode::W => self.move_forward = pressed,
@@ -76,8 +87,10 @@ impl EventHandler {
                         Keycode::LCtrl => self.ctrl = pressed,
                         _ => {}
                     }
-                },
-                Event::MouseButtonDown { mouse_btn, x, y, .. } => match mouse_btn {
+                }
+                Event::MouseButtonDown {
+                    mouse_btn, x, y, ..
+                } => match mouse_btn {
                     MouseButton::Left => match hud.handle_click(x, y) {
                         HudClick::Consumed => {
                             self.drag = false;
@@ -100,12 +113,12 @@ impl EventHandler {
                         self.r_drag = true;
                         self.last_x = x;
                         self.last_y = y;
-                    },
+                    }
                     MouseButton::Middle => {
                         self.m_drag = true;
                         self.last_x = x;
                         self.last_y = y;
-                    },
+                    }
                     _ => {}
                 },
                 Event::MouseButtonUp { mouse_btn, .. } => match mouse_btn {
@@ -118,8 +131,10 @@ impl EventHandler {
                     if self.drag {
                         let dx = x - self.last_x;
                         let dy = y - self.last_y;
-                        view_state.angle_x = (view_state.angle_x + (dy as f32 * 0.01)).rem_euclid(2.0 * std::f32::consts::PI);
-                        view_state.angle_y = (view_state.angle_y + (dx as f32 * 0.01)).rem_euclid(2.0 * std::f32::consts::PI);
+                        view_state.angle_x = (view_state.angle_x + (dy as f32 * 0.01))
+                            .rem_euclid(2.0 * std::f32::consts::PI);
+                        view_state.angle_y = (view_state.angle_y + (dx as f32 * 0.01))
+                            .rem_euclid(2.0 * std::f32::consts::PI);
                         self.last_x = x;
                         self.last_y = y;
                     }
@@ -135,16 +150,20 @@ impl EventHandler {
                         let dx = x - self.last_x;
                         let dy = y - self.last_y;
                         if self.ctrl {
-                            view_state.l_angle_x = (view_state.l_angle_x - (dy as f32 * 0.01)).rem_euclid(2.0 * std::f32::consts::PI);
-                            view_state.l_angle_y = (view_state.l_angle_y - (dx as f32 * 0.01)).rem_euclid(2.0 * std::f32::consts::PI);
+                            view_state.l_angle_x = (view_state.l_angle_x - (dy as f32 * 0.01))
+                                .rem_euclid(2.0 * std::f32::consts::PI);
+                            view_state.l_angle_y = (view_state.l_angle_y - (dx as f32 * 0.01))
+                                .rem_euclid(2.0 * std::f32::consts::PI);
                         } else {
-                            view_state.c_angle_x = (view_state.c_angle_x - (dy as f32 * 0.01)).rem_euclid(2.0 * std::f32::consts::PI);
-                            view_state.c_angle_y = (view_state.c_angle_y - (dx as f32 * 0.01)).rem_euclid(2.0 * std::f32::consts::PI);
+                            view_state.c_angle_x = (view_state.c_angle_x - (dy as f32 * 0.01))
+                                .rem_euclid(2.0 * std::f32::consts::PI);
+                            view_state.c_angle_y = (view_state.c_angle_y - (dx as f32 * 0.01))
+                                .rem_euclid(2.0 * std::f32::consts::PI);
                         }
                         self.last_x = x;
                         self.last_y = y;
                     }
-                },
+                }
                 Event::MouseWheel { y, .. } => {
                     if !hud.scroll(y) {
                         light.intensity += y as f32 * 0.5;
@@ -152,19 +171,35 @@ impl EventHandler {
                             light.intensity = 0.0;
                         }
                     }
-                },
+                }
                 _ => {}
             }
         }
 
-        if self.move_forward { view_state.camera_z -= 2.0; }
-        if self.move_backward { view_state.camera_z += 2.0; }
-        if self.move_left { view_state.camera_x += 2.0; }
-        if self.move_right { view_state.camera_x -= 2.0; }
-        if self.r_move_forward { view_state.ref_z -= 2.0; }
-        if self.r_move_backward { view_state.ref_z += 2.0; }
-        if self.r_move_left { view_state.ref_x -= 2.0; }
-        if self.r_move_right { view_state.ref_x += 2.0; }
+        if self.move_forward {
+            view_state.camera_z -= 2.0;
+        }
+        if self.move_backward {
+            view_state.camera_z += 2.0;
+        }
+        if self.move_left {
+            view_state.camera_x += 2.0;
+        }
+        if self.move_right {
+            view_state.camera_x -= 2.0;
+        }
+        if self.r_move_forward {
+            view_state.ref_z -= 2.0;
+        }
+        if self.r_move_backward {
+            view_state.ref_z += 2.0;
+        }
+        if self.r_move_left {
+            view_state.ref_x -= 2.0;
+        }
+        if self.r_move_right {
+            view_state.ref_x += 2.0;
+        }
 
         selected_scene.map(EventCallback::SceneSelected)
     }

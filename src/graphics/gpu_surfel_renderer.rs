@@ -1,4 +1,3 @@
-use std::time::Instant;
 use async_std::task;
 use flume;
 use sdl2::{
@@ -7,14 +6,15 @@ use sdl2::{
     video::{Window, WindowContext},
 };
 use std::mem::size_of;
+use std::time::Instant;
 use wesl_core::include_wesl;
-use wgpu::{util::DeviceExt, Buffer};
+use wgpu::{Buffer, util::DeviceExt};
 
 use crate::graphics::{
     hud::draw_hud,
     surfel_renderer::{
-        resolve_material_surfel_records, resolve_material_surfels, MaterialRenderSurfel,
-        RenderSurfel, ResolvedMaterialSurfel, SurfelVec3,
+        MaterialRenderSurfel, RenderSurfel, ResolvedMaterialSurfel, SurfelVec3,
+        resolve_material_surfel_records, resolve_material_surfels,
     },
 };
 use crate::types::{
@@ -125,9 +125,10 @@ impl GpuSurfel {
             surfel.metallic,
             surfel.specular,
         ];
-        if !parameters.iter().all(|value| {
-            value.is_finite() && (0.0..=1.0).contains(value)
-        }) {
+        if !parameters
+            .iter()
+            .all(|value| value.is_finite() && (0.0..=1.0).contains(value))
+        {
             return None;
         }
         let material_id = if materials.get(surfel.material_id).is_some() {
@@ -361,11 +362,7 @@ pub struct GpuSurfelFrameRenderer {
 }
 
 impl GpuSurfelFrameRenderer {
-    pub async fn new(
-        surfels: &[RenderSurfel],
-        canvas_width: u32,
-        canvas_height: u32,
-    ) -> Self {
+    pub async fn new(surfels: &[RenderSurfel], canvas_width: u32, canvas_height: u32) -> Self {
         Self::new_with_options(surfels, canvas_width, canvas_height, false, true).await
     }
 
@@ -402,9 +399,14 @@ impl GpuSurfelFrameRenderer {
         group_batch_dispatches: bool,
     ) -> Self {
         Self::try_new_with_options(
-            surfels, canvas_width, canvas_height,
-            enable_timestamp_profiling, group_batch_dispatches,
-        ).await.unwrap_or_else(|error| panic!("{error}"))
+            surfels,
+            canvas_width,
+            canvas_height,
+            enable_timestamp_profiling,
+            group_batch_dispatches,
+        )
+        .await
+        .unwrap_or_else(|error| panic!("{error}"))
     }
 
     async fn try_new_with_options(
@@ -429,7 +431,11 @@ impl GpuSurfelFrameRenderer {
                 ..Default::default()
             })
             .await
-            .map_err(|error| format!("No compatible Vulkan WGPU adapter is available for native surfels: {error}"))?;
+            .map_err(|error| {
+                format!(
+                    "No compatible Vulkan WGPU adapter is available for native surfels: {error}"
+                )
+            })?;
 
         let adapter_info = adapter.get_info();
         let timestamp_queries = adapter.features().contains(wgpu::Features::TIMESTAMP_QUERY);
@@ -486,10 +492,16 @@ impl GpuSurfelFrameRenderer {
             || limits.max_compute_workgroup_size_y < CLEAR_WORKGROUP_SIZE
             || limits.max_compute_invocations_per_workgroup < WORKGROUP_SIZE as u32
         {
-            return Err("Adapter does not support the native surfel renderer's compute workgroups.".to_string());
+            return Err(
+                "Adapter does not support the native surfel renderer's compute workgroups."
+                    .to_string(),
+            );
         }
         if limits.max_storage_buffers_per_shader_stage < 4 {
-            return Err("Adapter does not support the native surfel pipeline's four storage bindings.".to_string());
+            return Err(
+                "Adapter does not support the native surfel pipeline's four storage bindings."
+                    .to_string(),
+            );
         }
 
         let batch_capacity = max_surfel_batch_size(
@@ -503,20 +515,14 @@ impl GpuSurfelFrameRenderer {
 
         device.push_error_scope(wgpu::ErrorFilter::Validation);
         let pipelines = create_pipelines(&device);
-        let frame_buffers = FrameBuffers::new(
-            &device,
-            canvas_width as usize * canvas_height as usize,
-        );
+        let frame_buffers =
+            FrameBuffers::new(&device, canvas_width as usize * canvas_height as usize);
         let uniforms = create_uniform_buffer(&device);
         let clear_params = create_clear_params_buffer(&device, canvas_width, canvas_height, false);
         let default_materials = MaterialTable::new();
         let material_buffer = create_material_buffer(&device, &default_materials);
-        let clear_bind_group = create_clear_bind_group(
-            &device,
-            &pipelines.clear,
-            &frame_buffers,
-            &clear_params,
-        );
+        let clear_bind_group =
+            create_clear_bind_group(&device, &pipelines.clear, &frame_buffers, &clear_params);
 
         let mut renderer = Self {
             device,
@@ -544,7 +550,9 @@ impl GpuSurfelFrameRenderer {
         };
         renderer.set_surfels(surfels);
         if let Some(error) = renderer.device.pop_error_scope().await {
-            return Err(format!("Native surfel WGPU pipeline/resource validation failed: {error}"));
+            return Err(format!(
+                "Native surfel WGPU pipeline/resource validation failed: {error}"
+            ));
         }
         Ok(renderer)
     }
@@ -557,7 +565,9 @@ impl GpuSurfelFrameRenderer {
         surfels: &[ResolvedMaterialSurfel],
         materials: &MaterialTable,
     ) -> Result<(), String> {
-        let material_bytes = materials.as_slice().len()
+        let material_bytes = materials
+            .as_slice()
+            .len()
             .checked_mul(size_of::<Material>())
             .ok_or_else(|| "Native surfel material table size overflowed.".to_string())?;
         let limits = self.device.limits();
@@ -568,14 +578,18 @@ impl GpuSurfelFrameRenderer {
             return Err("Native surfel material table exceeds adapter storage limits.".to_string());
         }
         self.material_buffer = create_material_buffer(&self.device, materials);
-        self.surfels = surfels.iter().copied()
+        self.surfels = surfels
+            .iter()
+            .copied()
             .filter_map(|surfel| GpuSurfel::from_resolved_material_surfel(surfel, materials))
             .collect();
         assert!(
             self.surfels.len() <= u32::MAX as usize,
             "native GPU surfel index space exceeds u32"
         );
-        self.has_translucent_surfels = self.surfels.iter()
+        self.has_translucent_surfels = self
+            .surfels
+            .iter()
             .any(|surfel| surfel.color[3] > 0.0 && surfel.color[3] < 1.0);
         self.write_clear_params();
         self.rebuild_batches();
@@ -602,14 +616,8 @@ impl GpuSurfelFrameRenderer {
         canvas_width: u32,
         canvas_height: u32,
     ) -> Result<Self, String> {
-        let mut renderer = Self::try_new_with_options(
-            &[],
-            canvas_width,
-            canvas_height,
-            true,
-            true,
-        )
-        .await?;
+        let mut renderer =
+            Self::try_new_with_options(&[], canvas_width, canvas_height, true, true).await?;
         renderer.replace_material_surfels(surfels, materials)?;
         Ok(renderer)
     }
@@ -644,7 +652,10 @@ impl GpuSurfelFrameRenderer {
             self.surfels.len().saturating_add(valid.len()) <= u32::MAX as usize,
             "native GPU surfel index space exceeds u32"
         );
-        if valid.iter().any(|surfel| surfel.color[3] > 0.0 && surfel.color[3] < 1.0) {
+        if valid
+            .iter()
+            .any(|surfel| surfel.color[3] > 0.0 && surfel.color[3] < 1.0)
+        {
             self.has_translucent_surfels = true;
             self.write_clear_params();
         }
@@ -679,9 +690,21 @@ impl GpuSurfelFrameRenderer {
             light_y: if light_valid { light.y } else { 0.0 },
             light_z: if light_valid { light.z } else { 0.0 },
             intensity: brdf_light_intensity,
-            camera_x: if view_state.camera_x.is_finite() { view_state.camera_x } else { 0.0 },
-            camera_y: if view_state.camera_y.is_finite() { view_state.camera_y } else { 0.0 },
-            camera_z: if view_state.camera_z.is_finite() { view_state.camera_z } else { 0.0 },
+            camera_x: if view_state.camera_x.is_finite() {
+                view_state.camera_x
+            } else {
+                0.0
+            },
+            camera_y: if view_state.camera_y.is_finite() {
+                view_state.camera_y
+            } else {
+                0.0
+            },
+            camera_z: if view_state.camera_z.is_finite() {
+                view_state.camera_z
+            } else {
+                0.0
+            },
             ref_x: view_state.ref_x,
             ref_y: view_state.ref_y,
             ref_z: view_state.ref_z,
@@ -689,11 +712,14 @@ impl GpuSurfelFrameRenderer {
             lighting_model: self.lighting_model as u32,
             _padding: [0; 4],
         };
-        self.queue.write_buffer(&self.uniforms, 0, bytemuck::cast_slice(&[uniforms]));
+        self.queue
+            .write_buffer(&self.uniforms, 0, bytemuck::cast_slice(&[uniforms]));
 
-        let mut encoder = self.device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
-            label: Some("Native Surfel Frame Encoder"),
-        });
+        let mut encoder = self
+            .device
+            .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                label: Some("Native Surfel Frame Encoder"),
+            });
         let profiler = self.timestamp_profiler.as_ref();
 
         // One pass per stage batches all surfel dispatches together. The prior
@@ -727,7 +753,11 @@ impl GpuSurfelFrameRenderer {
             let batch_count = self.batches.len();
             for (index, batch) in self.batches.iter().enumerate() {
                 let beginning = if index == 0 { Some(2) } else { None };
-                let end = if index + 1 == batch_count { Some(3) } else { None };
+                let end = if index + 1 == batch_count {
+                    Some(3)
+                } else {
+                    None
+                };
                 let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
                     label: Some("Transform Native Surfels"),
                     timestamp_writes: compute_pass_timestamp_writes(profiler, beginning, end),
@@ -737,8 +767,6 @@ impl GpuSurfelFrameRenderer {
                 pass.dispatch_workgroups(workgroups_for(batch.surfel_count), 1, 1);
             }
         }
-
-
 
         // Atomic max selects nearest depth independently of workgroup scheduling.
         if self.group_batch_dispatches || self.batches.is_empty() {
@@ -755,7 +783,11 @@ impl GpuSurfelFrameRenderer {
             let batch_count = self.batches.len();
             for (index, batch) in self.batches.iter().enumerate() {
                 let beginning = if index == 0 { Some(4) } else { None };
-                let end = if index + 1 == batch_count { Some(5) } else { None };
+                let end = if index + 1 == batch_count {
+                    Some(5)
+                } else {
+                    None
+                };
                 let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
                     label: Some("Rasterize Native Surfel Depth"),
                     timestamp_writes: compute_pass_timestamp_writes(profiler, beginning, end),
@@ -765,8 +797,6 @@ impl GpuSurfelFrameRenderer {
                 pass.dispatch_workgroups(workgroups_for(batch.surfel_count), 1, 1);
             }
         }
-
-
 
         // Resolve equal-depth ties to the lowest stable global surfel index.
         if self.group_batch_dispatches || self.batches.is_empty() {
@@ -783,7 +813,11 @@ impl GpuSurfelFrameRenderer {
             let batch_count = self.batches.len();
             for (index, batch) in self.batches.iter().enumerate() {
                 let beginning = if index == 0 { Some(6) } else { None };
-                let end = if index + 1 == batch_count { Some(7) } else { None };
+                let end = if index + 1 == batch_count {
+                    Some(7)
+                } else {
+                    None
+                };
                 let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
                     label: Some("Resolve Native Surfel Ownership"),
                     timestamp_writes: compute_pass_timestamp_writes(profiler, beginning, end),
@@ -793,8 +827,6 @@ impl GpuSurfelFrameRenderer {
                 pass.dispatch_workgroups(workgroups_for(batch.surfel_count), 1, 1);
             }
         }
-
-
 
         // Each pixel has exactly one winning global surfel index, so these
         // resolve writes are disjoint and do not require color atomics.
@@ -812,7 +844,11 @@ impl GpuSurfelFrameRenderer {
             let batch_count = self.batches.len();
             for (index, batch) in self.batches.iter().enumerate() {
                 let beginning = if index == 0 { Some(8) } else { None };
-                let end = if index + 1 == batch_count { Some(9) } else { None };
+                let end = if index + 1 == batch_count {
+                    Some(9)
+                } else {
+                    None
+                };
                 let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
                     label: Some("Shade Native Surfel Pixels"),
                     timestamp_writes: compute_pass_timestamp_writes(profiler, beginning, end),
@@ -843,7 +879,11 @@ impl GpuSurfelFrameRenderer {
                 let batch_count = self.batches.len();
                 for (index, batch) in self.batches.iter().enumerate() {
                     let beginning = if index == 0 { Some(10) } else { None };
-                    let end = if index + 1 == batch_count { Some(11) } else { None };
+                    let end = if index + 1 == batch_count {
+                        Some(11)
+                    } else {
+                        None
+                    };
                     let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
                         label: Some("Rasterize Native Transparent Depth"),
                         timestamp_writes: compute_pass_timestamp_writes(profiler, beginning, end),
@@ -873,7 +913,11 @@ impl GpuSurfelFrameRenderer {
                 let batch_count = self.batches.len();
                 for (index, batch) in self.batches.iter().enumerate() {
                     let beginning = if index == 0 { Some(12) } else { None };
-                    let end = if index + 1 == batch_count { Some(13) } else { None };
+                    let end = if index + 1 == batch_count {
+                        Some(13)
+                    } else {
+                        None
+                    };
                     let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
                         label: Some("Resolve Native Transparent Ownership"),
                         timestamp_writes: compute_pass_timestamp_writes(profiler, beginning, end),
@@ -903,7 +947,11 @@ impl GpuSurfelFrameRenderer {
                 let batch_count = self.batches.len();
                 for (index, batch) in self.batches.iter().enumerate() {
                     let beginning = if index == 0 { Some(14) } else { None };
-                    let end = if index + 1 == batch_count { Some(15) } else { None };
+                    let end = if index + 1 == batch_count {
+                        Some(15)
+                    } else {
+                        None
+                    };
                     let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
                         label: Some("Blend Native Transparent Pixels"),
                         timestamp_writes: compute_pass_timestamp_writes(profiler, beginning, end),
@@ -966,7 +1014,8 @@ impl GpuSurfelFrameRenderer {
             Ok(Ok(())) => {
                 let mapped = slice.get_mapped_range();
                 self.frame_bytes.clear();
-                self.frame_bytes.extend_from_slice(bytemuck::cast_slice(&mapped));
+                self.frame_bytes
+                    .extend_from_slice(bytemuck::cast_slice(&mapped));
                 drop(mapped);
                 self.frame_buffers.staging.unmap();
             }
@@ -988,7 +1037,8 @@ impl GpuSurfelFrameRenderer {
                     }
                     let elapsed_ms = |start: usize| {
                         values[start + 1].wrapping_sub(values[start]) as f64
-                            * profiler.timestamp_period_ns as f64 / 1_000_000.0
+                            * profiler.timestamp_period_ns as f64
+                            / 1_000_000.0
                     };
                     self.last_stage_timings = Some(GpuStageTimings {
                         clear_ms: elapsed_ms(0),
@@ -1032,13 +1082,9 @@ impl GpuSurfelFrameRenderer {
 
         self.canvas_width = width;
         self.canvas_height = height;
-        self.frame_buffers = FrameBuffers::new(
-            &self.device,
-            width as usize * height as usize,
-        );
-        self.clear_params = create_clear_params_buffer(
-            &self.device, width, height, self.has_translucent_surfels,
-        );
+        self.frame_buffers = FrameBuffers::new(&self.device, width as usize * height as usize);
+        self.clear_params =
+            create_clear_params_buffer(&self.device, width, height, self.has_translucent_surfels);
         self.clear_bind_group = create_clear_bind_group(
             &self.device,
             &self.pipelines.clear,
@@ -1046,7 +1092,8 @@ impl GpuSurfelFrameRenderer {
             &self.clear_params,
         );
         self.frame_bytes.clear();
-        self.frame_bytes.reserve(width as usize * height as usize * size_of::<u32>());
+        self.frame_bytes
+            .reserve(width as usize * height as usize * size_of::<u32>());
         // Rebind the existing, immutable geometry buffers to the new frame buffers.
         // A window resize must not re-upload surfel records or rebuild tangent data.
         self.rebind_batches();
@@ -1067,7 +1114,9 @@ impl GpuSurfelFrameRenderer {
             self.surfels.len() <= u32::MAX as usize,
             "native GPU surfel index space exceeds u32"
         );
-        self.has_translucent_surfels = self.surfels.iter()
+        self.has_translucent_surfels = self
+            .surfels
+            .iter()
             .any(|surfel| surfel.color[3] > 0.0 && surfel.color[3] < 1.0);
         self.write_clear_params();
         self.rebuild_batches();
@@ -1079,11 +1128,8 @@ impl GpuSurfelFrameRenderer {
             height: self.canvas_height,
             _padding: [if self.has_translucent_surfels { 1 } else { 0 }, 0],
         };
-        self.queue.write_buffer(
-            &self.clear_params,
-            0,
-            bytemuck::cast_slice(&[params]),
-        );
+        self.queue
+            .write_buffer(&self.clear_params, 0, bytemuck::cast_slice(&[params]));
     }
 
     fn rebuild_batches(&mut self) {
@@ -1172,17 +1218,26 @@ impl GpuSurfelRenderer<'_> {
     ) -> Result<GpuSurfelRenderer<'a>, (Canvas<Window>, String)> {
         let (width, height) = match canvas.output_size() {
             Ok(size) => size,
-            Err(error) => return Err((canvas, format!("Could not query SDL output size: {error}"))),
+            Err(error) => {
+                return Err((canvas, format!("Could not query SDL output size: {error}")));
+            }
         };
         let frame = match GpuSurfelFrameRenderer::try_new(surfels, width, height).await {
             Ok(frame) => frame,
             Err(error) => return Err((canvas, error)),
         };
         let texture = match texture_creator.create_texture_streaming(
-            PixelFormatEnum::RGBA8888, width, height
+            PixelFormatEnum::RGBA8888,
+            width,
+            height,
         ) {
             Ok(texture) => texture,
-            Err(error) => return Err((canvas, format!("Could not create native surfel SDL texture: {error}"))),
+            Err(error) => {
+                return Err((
+                    canvas,
+                    format!("Could not create native surfel SDL texture: {error}"),
+                ));
+            }
         };
         Ok(GpuSurfelRenderer {
             frame,
@@ -1207,8 +1262,11 @@ impl Renderer<'_> for GpuSurfelRenderer<'_> {
     ) {
         let resolved = resolve_material_surfel_records(surfels.iter().copied(), &materials);
         if let Err(error) = self.frame.replace_material_surfels(&resolved, &materials) {
-            eprintln!("Native GPU material upload failed; retaining legacy RGBA compatibility: {error}");
-            self.frame.append_surfels(&resolve_material_surfels(surfels, &materials));
+            eprintln!(
+                "Native GPU material upload failed; retaining legacy RGBA compatibility: {error}"
+            );
+            self.frame
+                .append_surfels(&resolve_material_surfels(surfels, &materials));
         }
     }
 
@@ -1269,7 +1327,10 @@ impl Renderer<'_> for GpuSurfelRenderer<'_> {
         ) {
             Ok(texture) => texture,
             Err(error) => {
-                eprintln!("Ignoring resize to {}x{}: SDL texture creation failed: {error}", width, height);
+                eprintln!(
+                    "Ignoring resize to {}x{}: SDL texture creation failed: {error}",
+                    width, height
+                );
                 return;
             }
         };
@@ -1278,8 +1339,7 @@ impl Renderer<'_> for GpuSurfelRenderer<'_> {
         } else {
             eprintln!(
                 "Ignoring resize to {}x{}: exceeds native surfel adapter limits; retaining the previous framebuffer.",
-                width,
-                height,
+                width, height,
             );
         }
     }
@@ -1321,16 +1381,36 @@ fn create_pipelines(device: &wgpu::Device) -> SurfelPipelines {
     );
 
     SurfelPipelines {
-        clear: create_pipeline(device, "Native Surfel Clear Pipeline", &clear_module, "main"),
+        clear: create_pipeline(
+            device,
+            "Native Surfel Clear Pipeline",
+            &clear_module,
+            "main",
+        ),
         transform: create_pipeline(
             device,
             "Native Surfel Transform Pipeline",
             &transform_module,
             "main",
         ),
-        depth: create_pipeline(device, "Native Surfel Depth Pipeline", &raster_module, "depth_main"),
-        owner: create_pipeline(device, "Native Surfel Owner Pipeline", &raster_module, "owner_main"),
-        resolve: create_pipeline(device, "Native Surfel Resolve Pipeline", &resolve_module, "main"),
+        depth: create_pipeline(
+            device,
+            "Native Surfel Depth Pipeline",
+            &raster_module,
+            "depth_main",
+        ),
+        owner: create_pipeline(
+            device,
+            "Native Surfel Owner Pipeline",
+            &raster_module,
+            "owner_main",
+        ),
+        resolve: create_pipeline(
+            device,
+            "Native Surfel Resolve Pipeline",
+            &resolve_module,
+            "main",
+        ),
         transparent_depth: create_pipeline(
             device,
             "Native Surfel Transparent Depth Pipeline",
@@ -1368,11 +1448,7 @@ fn create_pipeline(
     })
 }
 
-fn create_shader_module(
-    label: &str,
-    device: &wgpu::Device,
-    source: &str,
-) -> wgpu::ShaderModule {
+fn create_shader_module(label: &str, device: &wgpu::Device, source: &str) -> wgpu::ShaderModule {
     device.create_shader_module(wgpu::ShaderModuleDescriptor {
         label: Some(label),
         source: wgpu::ShaderSource::Wgsl(source.into()),
@@ -1381,13 +1457,29 @@ fn create_shader_module(
 
 fn create_uniform_buffer(device: &wgpu::Device) -> Buffer {
     let zeroed = SurfelUniforms {
-        angle_x: 0.0, angle_y: 0.0, angle_z: 0.0,
-        c_angle_x: 0.0, c_angle_y: 0.0, c_angle_z: 0.0,
-        l_angle_x: 0.0, l_angle_y: 0.0, l_angle_z: 0.0,
-        scale: 1.0, canvas_width: 1.0, canvas_height: 1.0,
-        light_x: 0.0, light_y: 0.0, light_z: 1.0, intensity: 1.0,
-        camera_x: 0.0, camera_y: 0.0, camera_z: 1.0,
-        ref_x: 0.0, ref_y: 0.0, ref_z: 0.0, z_offset: 0.0,
+        angle_x: 0.0,
+        angle_y: 0.0,
+        angle_z: 0.0,
+        c_angle_x: 0.0,
+        c_angle_y: 0.0,
+        c_angle_z: 0.0,
+        l_angle_x: 0.0,
+        l_angle_y: 0.0,
+        l_angle_z: 0.0,
+        scale: 1.0,
+        canvas_width: 1.0,
+        canvas_height: 1.0,
+        light_x: 0.0,
+        light_y: 0.0,
+        light_z: 1.0,
+        intensity: 1.0,
+        camera_x: 0.0,
+        camera_y: 0.0,
+        camera_z: 1.0,
+        ref_x: 0.0,
+        ref_y: 0.0,
+        ref_z: 0.0,
+        z_offset: 0.0,
         lighting_model: LightingModel::Legacy as u32,
         _padding: [0; 4],
     };
@@ -1435,11 +1527,26 @@ fn create_clear_bind_group(
         label: Some("Native Surfel Clear Bind Group"),
         layout: &layout,
         entries: &[
-            wgpu::BindGroupEntry { binding: 0, resource: buffers.depth.as_entire_binding() },
-            wgpu::BindGroupEntry { binding: 1, resource: buffers.owners.as_entire_binding() },
-            wgpu::BindGroupEntry { binding: 2, resource: buffers.image.as_entire_binding() },
-            wgpu::BindGroupEntry { binding: 3, resource: params.as_entire_binding() },
-            wgpu::BindGroupEntry { binding: 4, resource: buffers.transparency.as_entire_binding() },
+            wgpu::BindGroupEntry {
+                binding: 0,
+                resource: buffers.depth.as_entire_binding(),
+            },
+            wgpu::BindGroupEntry {
+                binding: 1,
+                resource: buffers.owners.as_entire_binding(),
+            },
+            wgpu::BindGroupEntry {
+                binding: 2,
+                resource: buffers.image.as_entire_binding(),
+            },
+            wgpu::BindGroupEntry {
+                binding: 3,
+                resource: params.as_entire_binding(),
+            },
+            wgpu::BindGroupEntry {
+                binding: 4,
+                resource: buffers.transparency.as_entire_binding(),
+            },
         ],
     })
 }
@@ -1467,9 +1574,18 @@ fn create_batch_bind_groups(
         label: Some("Native Surfel Transform Bind Group"),
         layout: &transform_layout,
         entries: &[
-            wgpu::BindGroupEntry { binding: 0, resource: uniforms.as_entire_binding() },
-            wgpu::BindGroupEntry { binding: 1, resource: input.as_entire_binding() },
-            wgpu::BindGroupEntry { binding: 2, resource: transformed.as_entire_binding() },
+            wgpu::BindGroupEntry {
+                binding: 0,
+                resource: uniforms.as_entire_binding(),
+            },
+            wgpu::BindGroupEntry {
+                binding: 1,
+                resource: input.as_entire_binding(),
+            },
+            wgpu::BindGroupEntry {
+                binding: 2,
+                resource: transformed.as_entire_binding(),
+            },
         ],
     });
 
@@ -1479,12 +1595,30 @@ fn create_batch_bind_groups(
             label: Some(label),
             layout: &layout,
             entries: &[
-                wgpu::BindGroupEntry { binding: 0, resource: uniforms.as_entire_binding() },
-                wgpu::BindGroupEntry { binding: 1, resource: transformed.as_entire_binding() },
-                wgpu::BindGroupEntry { binding: 2, resource: frame_buffers.depth.as_entire_binding() },
-                wgpu::BindGroupEntry { binding: 3, resource: frame_buffers.owners.as_entire_binding() },
-                wgpu::BindGroupEntry { binding: 4, resource: params_buffer.as_entire_binding() },
-                wgpu::BindGroupEntry { binding: 5, resource: frame_buffers.transparency.as_entire_binding() },
+                wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: uniforms.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 1,
+                    resource: transformed.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 2,
+                    resource: frame_buffers.depth.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 3,
+                    resource: frame_buffers.owners.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 4,
+                    resource: params_buffer.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 5,
+                    resource: frame_buffers.transparency.as_entire_binding(),
+                },
             ],
         })
     };
@@ -1504,12 +1638,30 @@ fn create_batch_bind_groups(
         label: Some("Native Surfel Resolve Bind Group"),
         layout: &resolve_layout,
         entries: &[
-            wgpu::BindGroupEntry { binding: 0, resource: uniforms.as_entire_binding() },
-            wgpu::BindGroupEntry { binding: 1, resource: transformed.as_entire_binding() },
-            wgpu::BindGroupEntry { binding: 2, resource: frame_buffers.owners.as_entire_binding() },
-            wgpu::BindGroupEntry { binding: 3, resource: frame_buffers.image.as_entire_binding() },
-            wgpu::BindGroupEntry { binding: 4, resource: params_buffer.as_entire_binding() },
-            wgpu::BindGroupEntry { binding: 5, resource: material_buffer.as_entire_binding() },
+            wgpu::BindGroupEntry {
+                binding: 0,
+                resource: uniforms.as_entire_binding(),
+            },
+            wgpu::BindGroupEntry {
+                binding: 1,
+                resource: transformed.as_entire_binding(),
+            },
+            wgpu::BindGroupEntry {
+                binding: 2,
+                resource: frame_buffers.owners.as_entire_binding(),
+            },
+            wgpu::BindGroupEntry {
+                binding: 3,
+                resource: frame_buffers.image.as_entire_binding(),
+            },
+            wgpu::BindGroupEntry {
+                binding: 4,
+                resource: params_buffer.as_entire_binding(),
+            },
+            wgpu::BindGroupEntry {
+                binding: 5,
+                resource: material_buffer.as_entire_binding(),
+            },
         ],
     });
 
@@ -1518,12 +1670,30 @@ fn create_batch_bind_groups(
         label: Some("Native Surfel Transparent Resolve Bind Group"),
         layout: &transparent_resolve_layout,
         entries: &[
-            wgpu::BindGroupEntry { binding: 0, resource: uniforms.as_entire_binding() },
-            wgpu::BindGroupEntry { binding: 1, resource: transformed.as_entire_binding() },
-            wgpu::BindGroupEntry { binding: 2, resource: frame_buffers.transparency.as_entire_binding() },
-            wgpu::BindGroupEntry { binding: 3, resource: frame_buffers.image.as_entire_binding() },
-            wgpu::BindGroupEntry { binding: 4, resource: params_buffer.as_entire_binding() },
-            wgpu::BindGroupEntry { binding: 5, resource: material_buffer.as_entire_binding() },
+            wgpu::BindGroupEntry {
+                binding: 0,
+                resource: uniforms.as_entire_binding(),
+            },
+            wgpu::BindGroupEntry {
+                binding: 1,
+                resource: transformed.as_entire_binding(),
+            },
+            wgpu::BindGroupEntry {
+                binding: 2,
+                resource: frame_buffers.transparency.as_entire_binding(),
+            },
+            wgpu::BindGroupEntry {
+                binding: 3,
+                resource: frame_buffers.image.as_entire_binding(),
+            },
+            wgpu::BindGroupEntry {
+                binding: 4,
+                resource: params_buffer.as_entire_binding(),
+            },
+            wgpu::BindGroupEntry {
+                binding: 5,
+                resource: material_buffer.as_entire_binding(),
+            },
         ],
     });
 
@@ -1547,8 +1717,14 @@ fn build_batches(
     material_buffer: &Buffer,
     batch_capacity: usize,
 ) -> Vec<SurfelBatch> {
-    assert!(batch_capacity > 0, "native surfel batch capacity must be non-zero");
-    assert!(surfels.len() <= u32::MAX as usize, "native GPU surfel index space exceeds u32");
+    assert!(
+        batch_capacity > 0,
+        "native surfel batch capacity must be non-zero"
+    );
+    assert!(
+        surfels.len() <= u32::MAX as usize,
+        "native GPU surfel index space exceeds u32"
+    );
     let mut batches = Vec::with_capacity(surfels.len().div_ceil(batch_capacity));
     for (batch_number, chunk) in surfels.chunks(batch_capacity).enumerate() {
         let base_index = batch_number * batch_capacity;
@@ -1581,15 +1757,15 @@ fn build_batches(
             transparent_owner_bind_group,
             transparent_resolve_bind_group,
         ) = create_batch_bind_groups(
-                device,
-                pipelines,
-                uniforms,
-                frame_buffers,
-                &input,
-                &transformed,
-                &params_buffer,
-                material_buffer,
-            );
+            device,
+            pipelines,
+            uniforms,
+            frame_buffers,
+            &input,
+            &transformed,
+            &params_buffer,
+            material_buffer,
+        );
 
         batches.push(SurfelBatch {
             input,
@@ -1613,9 +1789,8 @@ fn max_surfel_batch_size(
     max_storage_buffer_binding_size: u32,
     max_buffer_size: u64,
 ) -> usize {
-    let workgroup_capacity = max_workgroups_per_dimension
-        .min(MAX_BATCH_WORKGROUPS as u32) as usize
-        * WORKGROUP_SIZE;
+    let workgroup_capacity =
+        max_workgroups_per_dimension.min(MAX_BATCH_WORKGROUPS as u32) as usize * WORKGROUP_SIZE;
     let binding_bytes = (max_storage_buffer_binding_size as u64).min(max_buffer_size);
     let bytes_per_surfel = GPU_SURFEL_STRIDE.max(TRANSFORMED_SURFEL_STRIDE) as u64;
     let storage_capacity = (binding_bytes / bytes_per_surfel) as usize;
@@ -1650,7 +1825,11 @@ fn framebuffer_fits_limits(
     max_storage_buffer_binding_size: u32,
     max_buffer_size: u64,
 ) -> bool {
-    if width == 0 || height == 0 || width > max_texture_dimension_2d || height > max_texture_dimension_2d {
+    if width == 0
+        || height == 0
+        || width > max_texture_dimension_2d
+        || height > max_texture_dimension_2d
+    {
         return false;
     }
     let Some(bytes) = (width as u64)
@@ -1697,10 +1876,9 @@ async fn request_device(
 #[cfg(test)]
 mod tests {
     use super::{
-        clear_dispatch_fits_limits, framebuffer_fits_limits, max_surfel_batch_size,
-        ordered_depth_key, workgroups_for, GpuSurfel, SurfelUniforms,
-        BatchParams, ClearParams, GPU_SURFEL_STRIDE, MAX_BATCH_WORKGROUPS,
-        TRANSFORMED_SURFEL_STRIDE, WORKGROUP_SIZE,
+        BatchParams, ClearParams, GPU_SURFEL_STRIDE, GpuSurfel, MAX_BATCH_WORKGROUPS,
+        SurfelUniforms, TRANSFORMED_SURFEL_STRIDE, WORKGROUP_SIZE, clear_dispatch_fits_limits,
+        framebuffer_fits_limits, max_surfel_batch_size, ordered_depth_key, workgroups_for,
     };
     use crate::graphics::surfel_renderer::{RenderSurfel, ResolvedMaterialSurfel, SurfelVec3};
     use crate::types::{
@@ -1728,8 +1906,14 @@ mod tests {
         assert_eq!(offset_of!(ClearParams, _padding), 8);
         assert_eq!(TRANSFORMED_SURFEL_STRIDE, 7 * 16);
         assert_eq!(TRANSFORMED_SURFEL_STRIDE % 16, 0);
-        assert_eq!(size_of::<crate::types::uniforms::Uniforms>(), 23 * size_of::<f32>());
-        assert_eq!(offset_of!(crate::types::uniforms::Uniforms, z_offset), 22 * size_of::<f32>());
+        assert_eq!(
+            size_of::<crate::types::uniforms::Uniforms>(),
+            23 * size_of::<f32>()
+        );
+        assert_eq!(
+            offset_of!(crate::types::uniforms::Uniforms, z_offset),
+            22 * size_of::<f32>()
+        );
     }
 
     #[test]
@@ -1775,8 +1959,10 @@ mod tests {
         let normal = &prepared.normal;
         let dot_tn = tangent[0] * normal[0] + tangent[1] * normal[1] + tangent[2] * normal[2];
         let dot_bn = bitangent[0] * normal[0] + bitangent[1] * normal[1] + bitangent[2] * normal[2];
-        let dot_tb = tangent[0] * bitangent[0] + tangent[1] * bitangent[1] + tangent[2] * bitangent[2];
-        let tangent_length = (tangent[0] * tangent[0] + tangent[1] * tangent[1] + tangent[2] * tangent[2]).sqrt();
+        let dot_tb =
+            tangent[0] * bitangent[0] + tangent[1] * bitangent[1] + tangent[2] * bitangent[2];
+        let tangent_length =
+            (tangent[0] * tangent[0] + tangent[1] * tangent[1] + tangent[2] * tangent[2]).sqrt();
         assert!(dot_tn.abs() < 1.0e-6);
         assert!(dot_bn.abs() < 1.0e-6);
         assert!(dot_tb.abs() < 1.0e-6);
@@ -1806,13 +1992,27 @@ mod tests {
 
     #[test]
     fn framebuffer_validation_catches_overflow_and_limits() {
-        assert!(framebuffer_fits_limits(800, 600, 4096, 8_000_000, 16_000_000));
-        assert!(!framebuffer_fits_limits(5000, 600, 4096, 8_000_000, 16_000_000));
-        assert!(!framebuffer_fits_limits(800, 600, 4096, 1_000_000, 16_000_000));
+        assert!(framebuffer_fits_limits(
+            800, 600, 4096, 8_000_000, 16_000_000
+        ));
+        assert!(!framebuffer_fits_limits(
+            5000, 600, 4096, 8_000_000, 16_000_000
+        ));
+        assert!(!framebuffer_fits_limits(
+            800, 600, 4096, 1_000_000, 16_000_000
+        ));
         // The two-u32-per-pixel transparency surface can exceed the limit
         // even when the one-u32 opaque buffers still fit.
-        assert!(!framebuffer_fits_limits(800, 600, 4096, 3_000_000, 16_000_000));
-        assert!(!framebuffer_fits_limits(u32::MAX, u32::MAX, 4096, u32::MAX, u64::MAX));
+        assert!(!framebuffer_fits_limits(
+            800, 600, 4096, 3_000_000, 16_000_000
+        ));
+        assert!(!framebuffer_fits_limits(
+            u32::MAX,
+            u32::MAX,
+            4096,
+            u32::MAX,
+            u64::MAX
+        ));
         assert!(clear_dispatch_fits_limits(512, 512, 65535));
         assert!(!clear_dispatch_fits_limits(512, 512, 32));
         assert!(!clear_dispatch_fits_limits(0, 512, 65535));
@@ -1831,7 +2031,9 @@ mod tests {
         let raster = include_str!("surfel_raster_shader.wesl");
         assert!(raster.contains("minor_radius < 0.5"));
         assert!(raster.contains("max(i32(floor(center_x - extent_x)), 0)"));
-        assert!(raster.contains("min(i32(ceil(center_x + extent_x)), i32(uniforms.canvas_width) - 1)"));
+        assert!(
+            raster.contains("min(i32(ceil(center_x + extent_x)), i32(uniforms.canvas_width) - 1)")
+        );
         assert!(raster.contains("dot(error, error) <= 0.25"));
     }
 
@@ -1865,10 +2067,19 @@ mod tests {
         assert!(raster.contains("fn transparent_owner_main"));
         assert!(raster.contains("atomicMin(&transparency_buffer[pixel_count + index]"));
         assert!(transparent_resolve.contains("fn blend_owned_pixel"));
-        assert!(transparent_resolve.contains("fn material_color_opacity(surfel: TransformedSurfel) -> vec4<f32>"));
-        assert!(transparent_resolve.contains("return materials[surfel.material_id.x].base_color_opacity;"));
+        assert!(
+            transparent_resolve
+                .contains("fn material_color_opacity(surfel: TransformedSurfel) -> vec4<f32>")
+        );
+        assert!(
+            transparent_resolve
+                .contains("return materials[surfel.material_id.x].base_color_opacity;")
+        );
         assert!(transparent_resolve.contains("return surfel.color;"));
-        assert!(transparent_resolve.contains("let alpha = clamp(material_color_opacity(surfel).a, 0.0, 1.0);"));
+        assert!(
+            transparent_resolve
+                .contains("let alpha = clamp(material_color_opacity(surfel).a, 0.0, 1.0);")
+        );
         assert!(transparent_resolve.contains("output_image[index] ="));
         assert!(transform.contains("lighting_model: u32"));
         assert!(raster.contains("lighting_model: u32"));

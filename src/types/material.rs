@@ -53,8 +53,13 @@ impl Material {
         specular: f32,
     ) -> Result<Self, MaterialError> {
         let values = [
-            base_color[0], base_color[1], base_color[2], opacity,
-            roughness, metallic, specular,
+            base_color[0],
+            base_color[1],
+            base_color[2],
+            opacity,
+            roughness,
+            metallic,
+            specular,
         ];
         if !values.iter().all(|value| value.is_finite()) {
             return Err(MaterialError::NonFinite);
@@ -93,11 +98,21 @@ impl Material {
         )
     }
 
-    pub const fn base_color(&self) -> [f32; 3] { self.base_color }
-    pub const fn opacity(&self) -> f32 { self.opacity }
-    pub const fn roughness(&self) -> f32 { self.roughness }
-    pub const fn metallic(&self) -> f32 { self.metallic }
-    pub const fn specular(&self) -> f32 { self.specular }
+    pub const fn base_color(&self) -> [f32; 3] {
+        self.base_color
+    }
+    pub const fn opacity(&self) -> f32 {
+        self.opacity
+    }
+    pub const fn roughness(&self) -> f32 {
+        self.roughness
+    }
+    pub const fn metallic(&self) -> f32 {
+        self.metallic
+    }
+    pub const fn specular(&self) -> f32 {
+        self.specular
+    }
 }
 
 impl Default for Material {
@@ -127,17 +142,21 @@ impl Default for MaterialTable {
 }
 
 impl MaterialTable {
-    pub fn new() -> Self { Self::default() }
+    pub fn new() -> Self {
+        Self::default()
+    }
 
     /// Creates a table with a caller-selected fallback material at reserved ID zero.
     pub fn with_default(default: Material) -> Self {
-        Self { materials: vec![default] }
+        Self {
+            materials: vec![default],
+        }
     }
 
     /// Appends a material and returns its permanent table index.
     pub fn insert(&mut self, material: Material) -> Result<MaterialId, MaterialError> {
-        let id = u32::try_from(self.materials.len())
-            .map_err(|_| MaterialError::MaterialIdExhausted)?;
+        let id =
+            u32::try_from(self.materials.len()).map_err(|_| MaterialError::MaterialIdExhausted)?;
         // u32::MAX is reserved by the GPU legacy-RGBA path as "no material ID".
         if id == u32::MAX {
             return Err(MaterialError::MaterialIdExhausted);
@@ -147,10 +166,7 @@ impl MaterialTable {
     }
 
     /// Appends a compatibility material converted from legacy RGBA.
-    pub fn insert_legacy_rgba(
-        &mut self,
-        rgba: [f32; 4],
-    ) -> Result<MaterialId, MaterialError> {
+    pub fn insert_legacy_rgba(&mut self, rgba: [f32; 4]) -> Result<MaterialId, MaterialError> {
         self.insert(Material::from_legacy_rgba(rgba)?)
     }
 
@@ -163,7 +179,9 @@ impl MaterialTable {
         self.get(id).unwrap_or(&self.materials[0])
     }
 
-    pub fn as_slice(&self) -> &[Material] { &self.materials }
+    pub fn as_slice(&self) -> &[Material] {
+        &self.materials
+    }
 }
 
 #[cfg(test)]

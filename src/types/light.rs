@@ -49,7 +49,12 @@ mod tests {
 
     #[test]
     fn light_rejects_non_finite_position_and_negative_or_non_finite_intensity() {
-        let mut light = Light { x: 0.0, y: 1.0, z: 2.0, intensity: 3.0 };
+        let mut light = Light {
+            x: 0.0,
+            y: 1.0,
+            z: 2.0,
+            intensity: 3.0,
+        };
         assert_eq!(light.validate(), Ok(()));
         light.x = f32::NAN;
         assert_eq!(light.validate(), Err(LightError::NonFinitePosition));
