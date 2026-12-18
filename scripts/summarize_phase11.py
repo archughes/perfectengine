@@ -57,6 +57,7 @@ def main():
             "independent-overlap-layers",
             "procedural-object-scene",
             "coplanar-depth-tie",
+            "translucent-single-layer",
         }
         records.append({
             "path": path,
@@ -131,10 +132,10 @@ def main():
         "",
         "## Manual qualification status",
         "",
-        "- Historical Phase 8/9 captures: pending user-side inventory and visual review.",
-        "- Native and legacy GPU camera/light interaction: pending Windows target-machine check.",
-        "- Resize, minimize/restore, and shutdown: pending Windows target-machine check.",
-        "- Production object composition and coplanar tie-breaking have dedicated fixtures; translucent-material coverage is reported separately.",
+        "- The user reports the original Phase 8/9 visual review and interactive camera/light/resize/minimize/restore/shutdown checks complete.",
+        "- This report's added production-object, coplanar-tie, and translucent-layer captures still require visual inspection after the expanded run.",
+        "- Translucency contract: alpha 0 is invisible; alpha 1 is opaque; one nearest fractional-alpha surface blends over the nearest opaque surface. Equal-depth ties select the earliest input surfel.",
+        "- Multiple translucent layers are not composited; only the nearest translucent layer contributes per pixel.",
         "",
         "## Validation limitations",
         "",
@@ -144,8 +145,8 @@ def main():
     ]
     if errors:
         lines += ["## Artifact errors", ""] + [f"- {error}" for error in errors] + [""]
-    if len(records) != 13:
-        lines += [f"**Incomplete fixture set:** found {len(records)} of 13 expected GPU fixture reports.", ""]
+    if len(records) != 14:
+        lines += [f"**Incomplete fixture set:** found {len(records)} of 14 expected GPU fixture reports.", ""]
     if any(len(item["views"]) != 8 for item in records):
         lines += ["**Incomplete view set:** one or more fixtures did not produce all eight camera/light comparisons.", ""]
     if missing_images:
@@ -154,7 +155,7 @@ def main():
     output.parent.mkdir(parents=True, exist_ok=True)
     output.write_text("\n".join(lines), encoding="utf-8")
     print(f"Wrote {output}")
-    if len(records) != 13 or any(len(item["views"]) != 8 for item in records) or missing_images or errors:
+    if len(records) != 14 or any(len(item["views"]) != 8 for item in records) or missing_images or errors:
         raise SystemExit(1)
 
 
