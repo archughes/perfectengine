@@ -1,6 +1,6 @@
 # Phase 12 — Adaptive Surfel Density and Visibility
 
-**Status:** 12A/12B deterministic CPU prototype implemented; dropdown and benchmark fixture coverage expanded; CPU image-comparison and selector-orbit diagnostics implemented. Windows validation completed: all 76 tests pass, both release binaries build, and the Native WGPU application launches. Target-machine image metrics, temporal stability, native GPU cost, and end-to-end performance qualification remain pending.  
+**Status:** 12A/12B deterministic CPU prototype implemented; dropdown and benchmark fixture coverage expanded; CPU image-comparison and selector-orbit diagnostics implemented. Windows baseline validation completed before the temporal-sweep addition: 76 tests passed, both release binaries built, and the Native WGPU application launched. The new temporal-comparison code adds two regression tests and needs a fresh Windows run. Target-machine image metrics, temporal behavior, native GPU cost, and end-to-end performance qualification remain pending.  
 **Branch:** phase/12-adaptive-surfel-density-visibility  
 **Parent commit:** fc9ea6b9c92cb28cd178ce64bab7f5257b15a266
 
@@ -29,7 +29,8 @@
 
 - Expanded `phase12-visibility-benchmark` from three primitive-only inputs to the geometry-backed Phase 11 fixture family plus synthetic stress profiles and the coplanar depth-tie fixture.
 - Retained `--shape sphere|rounded-box|capsule` for compatibility; added `--fixture <name>` and `--all-fixtures`.
-- Added a deterministic 32-step orbit that reports adjacent selected-set Jaccard churn and selected-count changes. This is a selector-membership diagnostic only, not an image-space popping metric.
+- Added a deterministic 32-step orbit that reports adjacent selected-set Jaccard churn and selected-count changes.
+- Added optional `-TemporalComparison` / `--temporal-comparison`: the same 32 camera poses render fixed-density and adaptive CPU frames, then compare signed per-channel frame-to-frame changes. It reports mean fixed/adaptive motion deltas plus mean, p95, and max temporal delta divergence. This is a diagnostic, not a perceptual metric or approved pass threshold.
 - Added optional CPU image comparison (`-RenderComparison`) using the production off-screen oriented-surfel rasterizer. It compares the visible fixed-density result with adaptive output across four Phase 11 camera orientations and two light placements, reporting IoU, recall, precision, contour p95, byte/shading errors, and comparison time.
 - Image comparison uses the fixed-density renderer output as its reference; it does not establish agreement with the analytic surface, native WGPU parity, or end-to-end performance.
 - The all-fixture selector sweep intentionally excludes Teapot/Cube asset loading and `Transparency: Single Layer`; the latter's alpha values are not represented by the current `Surfel` record.
@@ -40,7 +41,7 @@
 - The selector is not connected to the CPU or native WGPU production renderer.
 - The CPU fixed-density versus adaptive image-comparison path is implemented, but no target-machine image metrics have been run or reviewed yet.
 - No analytic-reference comparison or native WGPU fixed-density/adaptive image comparison exists yet.
-- No image-space camera-motion temporal stability sweep has been run; the current membership orbit is diagnostic only.
+- Image-space temporal comparison is now implemented but has not yet been run on the target machine; inspect its per-step output and compare it with the existing membership orbit.
 - GPU input re-upload, GPU stage, memory, and end-to-end frame costs have not been measured.
 - No production/default behavior has changed.
 
@@ -53,6 +54,7 @@ cargo test --all-targets
 cargo build --release --bin perfectengine
 cargo build --release --bin phase12-visibility-benchmark
 .\scripts\benchmark-phase12-visibility.ps1 -Fixture "Thin Limit Slab" -RenderComparison
+.\scripts\benchmark-phase12-visibility.ps1 -Fixture "Thin Limit Slab" -TemporalComparison
 ~~~
 
 Run the full geometry-backed Phase 11 and synthetic stress matrix:
@@ -61,4 +63,4 @@ Run the full geometry-backed Phase 11 and synthetic stress matrix:
 .\scripts\benchmark-phase12-visibility.ps1 -AllFixtures -RenderComparison
 ~~~
 
-The complete matrix is intentionally heavier, especially for the 350k-sphere and 8x-overlap cases. Review image metrics and the orbit diagnostic together; neither sample reduction nor Jaccard churn alone is a pass. Phase 12 still requires image-space temporal testing, native WGPU cost/quality comparison, memory/upload accounting, and end-to-end savings before promotion.
+The complete matrix is intentionally heavier, especially for the 350k-sphere and 8x-overlap cases. Review image metrics, the selector-membership orbit, and temporal frame-delta divergence together; none is a pass by itself. Phase 12 still requires image-space temporal testing, native WGPU cost/quality comparison, memory/upload accounting, and end-to-end savings before promotion.
