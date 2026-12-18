@@ -245,6 +245,7 @@ fn build_field(shape: &str) -> FieldProgram {
         "independent-overlap-layers" => FieldProgram::sphere(Vec3::ZERO, 0.56, 1),
         "procedural-object-scene" => FieldProgram::sphere(Vec3::ZERO, 0.56, 1),
         "coplanar-depth-tie" => FieldProgram::sphere(Vec3::ZERO, 1.0, 1),
+        "translucent-single-layer" => FieldProgram::sphere(Vec3::ZERO, 1.0, 1),
         _ => panic!("unknown analytic fixture: {shape}"),
     }
     .expect("benchmark field construction failed")
@@ -1518,6 +1519,26 @@ fn coplanar_depth_tie_surfels() -> Vec<RenderSurfel> {
     .collect()
 }
 
+/// A glass-like foreground sample, a farther transparent layer, an opaque
+/// background, a transparent fragment behind it, and a fully transparent sample.
+fn translucent_material_surfels() -> Vec<RenderSurfel> {
+    [
+        (0.0, 0.0, -0.25, [0.0, 0.0, 1.0, 1.0]),
+        (0.0, 0.0, 0.25, [1.0, 0.0, 0.0, 0.5]),
+        (0.0, 0.0, 0.10, [0.0, 1.0, 0.0, 0.75]),
+        (0.0, 0.0, -0.45, [1.0, 1.0, 0.0, 0.6]),
+        (0.0, 0.0, 0.42, [1.0, 1.0, 1.0, 0.0]),
+    ]
+    .iter()
+    .map(|(x, y, z, color)| RenderSurfel {
+        position: SurfelVec3::new(*x, *y, *z),
+        normal: SurfelVec3::new(0.0, 0.0, 1.0),
+        radius: 0.62,
+        color: *color,
+    })
+    .collect()
+}
+
 fn cpu_bytes_to_rgba(bytes: &[u8]) -> Vec<u8> {
     assert_eq!(bytes.len() % 4, 0);
     let mut rgba = Vec::with_capacity(bytes.len());
@@ -2289,7 +2310,10 @@ fn gpu_stage_timing_json(samples: &[GpuStageTimings]) -> String {
             "\"transform\":{},",
             "\"depth\":{},",
             "\"owner\":{},",
-            "\"shade\":{}",
+            "\"shade\":{},",
+            "\"transparent_depth\":{},",
+            "\"transparent_owner\":{},",
+            "\"transparent_resolve\":{}",
             "}}"
         ),
         stats_json(|timing| timing.clear_ms),
@@ -2297,6 +2321,9 @@ fn gpu_stage_timing_json(samples: &[GpuStageTimings]) -> String {
         stats_json(|timing| timing.depth_ms),
         stats_json(|timing| timing.owner_ms),
         stats_json(|timing| timing.shade_ms),
+        stats_json(|timing| timing.transparent_depth_ms),
+        stats_json(|timing| timing.transparent_owner_ms),
+        stats_json(|timing| timing.transparent_resolve_ms),
     )
 }
 
@@ -2318,6 +2345,7 @@ fn run_gpu_surfel_comparison(
         "independent-overlap-layers" => independent_overlap_layer_surfels(),
         "procedural-object-scene" => procedural_object_scene_surfels(),
         "coplanar-depth-tie" => coplanar_depth_tie_surfels(),
+        "translucent-single-layer" => translucent_material_surfels(),
         _ => sampled_render_surfels(result),
     };
     let mut surfels = Vec::with_capacity(source_surfels.len().saturating_mul(repeat_factor));
@@ -3313,6 +3341,7 @@ mod tests {
             "independent-overlap-layers",
             "procedural-object-scene",
             "coplanar-depth-tie",
+            "translucent-single-layer",
         ];
         for shape in shapes {
             let field = build_field(shape);
@@ -3366,6 +3395,9 @@ mod tests {
             "small-detail",
             "depth-scale",
             "lighting-material",
+            "procedural-object-scene",
+            "coplanar-depth-tie",
+            "translucent-single-layer",
         ] {
             let field = build_field(shape);
             let first = sampler.sample(&field, bounds(1.5)).unwrap();
@@ -3379,6 +3411,35 @@ mod tests {
                 assert_eq!(a.material_id, b.material_id, "{shape} material changed");
             }
         }
+    }
+
+    #[test]
+    fn production_scene_fixture_combines_three_independent_cached_objects() {
+        let first = procedural_object_scene_surfels();
+        let second = procedural_object_scene_surfels();
+        assert!(!first.is_empty());
+        assert_eq!(first, second);
+        let mut materials = Vec::new();
+        for surfel in &first {
+            let color = surfel.color;
+            if !materials.contains(&color) {
+                materials.push(color);
+            }
+        }
+        assert_eq!(materials.len(), 3);
+    }
+
+    #[test]
+    fn render_only_fixtures_encode_coplanar_and_translucent_cases() {
+        let tied = coplanar_depth_tie_surfels();
+        assert_eq!(tied.len(), 3);
+        assert!(tied.iter().all(|surfel| surfel.position == tied[0].position));
+
+        let translucent = translucent_material_surfels();
+        assert_eq!(translucent.len(), 5);
+        assert_eq!(translucent[0].color[3], 1.0);
+        assert_eq!(translucent[1].color[3], 0.5);
+        assert_eq!(translucent[4].color[3], 0.0);
     }
 
     #[test]
