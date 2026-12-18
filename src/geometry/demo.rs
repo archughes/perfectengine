@@ -155,14 +155,7 @@ pub fn build_interactive_fixture(name: &str) -> Result<Vec<Surfel>, String> {
         "Benchmark: Large Splats" => {
             Ok(benchmark_stress_surfels(name, 100_000))
         }
-        "Benchmark: 8x Duplicate Overlap" => {
-            let base = independent_overlap_surfel_samples(3.0)?;
-            let mut repeated = Vec::with_capacity(base.len() * 8);
-            for _ in 0..8 {
-                repeated.extend_from_slice(&base);
-            }
-            Ok(repeated)
-        }
+        "Benchmark: 8x Duplicate Overlap" => duplicate_overlap_surfel_samples(3.0)
         "Sphere" | "Rounded Box" | "Capsule" | "CSG Composite"
         | "Hard Edge Box" | "Narrow Bevel Box" | "Thin Cross"
         | "Thin Strip" | "Thin Limit Slab" | "Thin Rod" | "Concave Notch"
@@ -180,30 +173,10 @@ pub fn build_interactive_fixture(name: &str) -> Result<Vec<Surfel>, String> {
         "Procedural Object Scene" => procedural_scene_surfel_samples(2.4),
         "Scale Sweep" => scale_sweep_surfel_samples(2.2),
         "Closed Cavity Shell" => {
-            let outer = FieldProgram::sphere(Vec3::ZERO, 0.64, 1)
-                .map_err(|error| format!("cavity outer field failed: {error:?}"))?;
-            let inner = FieldProgram::sphere(Vec3::ZERO, 0.24, 2)
-                .map_err(|error| format!("cavity inner field failed: {error:?}"))?;
-            sample_scaled_interactive_field(
-                FieldProgram::difference(outer, inner, 2),
-                100.0,
-                2.4,
-            )
+            sample_scaled_interactive_field(closed_cavity_field()?, 100.0, 2.4)
         }
         "Enclosed Channel" => {
-            let outer = FieldProgram::sphere(Vec3::ZERO, 0.72, 1)
-                .map_err(|error| format!("channel outer field failed: {error:?}"))?;
-            let channel = FieldProgram::capsule(
-                Vec3::new(-0.28, 0.33, 0.0),
-                Vec3::new(0.28, 0.33, 0.0),
-                0.09,
-                2,
-            ).map_err(|error| format!("channel capsule field failed: {error:?}"))?;
-            sample_scaled_interactive_field(
-                FieldProgram::difference(outer, channel, 2),
-                100.0,
-                2.0,
-            )
+            sample_scaled_interactive_field(enclosed_channel_field()?, 100.0, 2.0)
         }
         "Coplanar Depth Tie" | "Translucent Single Layer" => {
             Err(format!("{name} is a renderer-authored fixture"))
@@ -249,30 +222,10 @@ pub fn build_interactive_fixture_for_qualification(
         "Procedural Object Scene" => procedural_scene_surfel_samples(world_error),
         "Scale Sweep" => scale_sweep_surfel_samples(world_error),
         "Closed Cavity Shell" => {
-            let outer = FieldProgram::sphere(Vec3::ZERO, 0.64, 1)
-                .map_err(|error| format!("cavity outer field failed: {error:?}"))?;
-            let inner = FieldProgram::sphere(Vec3::ZERO, 0.24, 2)
-                .map_err(|error| format!("cavity inner field failed: {error:?}"))?;
-            sample_scaled_interactive_field(
-                FieldProgram::difference(outer, inner, 2),
-                100.0,
-                world_error,
-            )
+            sample_scaled_interactive_field(closed_cavity_field()?, 100.0, world_error)
         }
         "Enclosed Channel" => {
-            let outer = FieldProgram::sphere(Vec3::ZERO, 0.72, 1)
-                .map_err(|error| format!("channel outer field failed: {error:?}"))?;
-            let channel = FieldProgram::capsule(
-                Vec3::new(-0.28, 0.33, 0.0),
-                Vec3::new(0.28, 0.33, 0.0),
-                0.09,
-                2,
-            ).map_err(|error| format!("channel capsule field failed: {error:?}"))?;
-            sample_scaled_interactive_field(
-                FieldProgram::difference(outer, channel, 2),
-                100.0,
-                world_error,
-            )
+            sample_scaled_interactive_field(enclosed_channel_field()?, 100.0, world_error)
         }
         "Benchmark: Synthetic Sphere (350k)"
         | "Benchmark: Synthetic Cube"
@@ -281,12 +234,7 @@ pub fn build_interactive_fixture_for_qualification(
             build_interactive_fixture(name)
         }
         "Benchmark: 8x Duplicate Overlap" => {
-            let base = independent_overlap_surfel_samples(world_error)?;
-            let mut repeated = Vec::with_capacity(base.len() * 8);
-            for _ in 0..8 {
-                repeated.extend_from_slice(&base);
-            }
-            Ok(repeated)
+            duplicate_overlap_surfel_samples(world_error)
         }
         _ => Err(format!(
             "{name} is not a geometry-backed Phase 12 qualification fixture"
@@ -503,6 +451,35 @@ fn benchmark_stress_surfels(name: &str, count: usize) -> Vec<Surfel> {
     }
 
     surfels
+}
+
+fn closed_cavity_field() -> Result<FieldProgram, String> {
+    let outer = FieldProgram::sphere(Vec3::ZERO, 0.64, 1)
+        .map_err(|error| format!("cavity outer field failed: {error:?}"))?;
+    let inner = FieldProgram::sphere(Vec3::ZERO, 0.24, 2)
+        .map_err(|error| format!("cavity inner field failed: {error:?}"))?;
+    Ok(FieldProgram::difference(outer, inner, 2))
+}
+
+fn enclosed_channel_field() -> Result<FieldProgram, String> {
+    let outer = FieldProgram::sphere(Vec3::ZERO, 0.72, 1)
+        .map_err(|error| format!("channel outer field failed: {error:?}"))?;
+    let channel = FieldProgram::capsule(
+        Vec3::new(-0.28, 0.33, 0.0),
+        Vec3::new(0.28, 0.33, 0.0),
+        0.09,
+        2,
+    ).map_err(|error| format!("channel capsule field failed: {error:?}"))?;
+    Ok(FieldProgram::difference(outer, channel, 2))
+}
+
+fn duplicate_overlap_surfel_samples(target_error: f32) -> Result<Vec<Surfel>, String> {
+    let base = independent_overlap_surfel_samples(target_error)?;
+    let mut repeated = Vec::with_capacity(base.len() * 8);
+    for _ in 0..8 {
+        repeated.extend_from_slice(&base);
+    }
+    Ok(repeated)
 }
 
 fn independent_overlap_surfel_samples(target_error: f32) -> Result<Vec<Surfel>, String> {
