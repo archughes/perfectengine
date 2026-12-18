@@ -628,9 +628,13 @@ mod tests {
             64,
             64,
             fixed_density,
-            false,
+            true,
         );
         assert!(nodes > 0);
+        assert!(
+            !stats.rejections_by_depth.is_empty(),
+            "diagnostic selection should report the visited hierarchy depths"
+        );
         assert_eq!(stats.input_surfels, source_count);
         assert_eq!(selected.len(), stats.output_surfels);
         assert!(selected.iter().all(|surfel| surfel.color == material_color(3)));
