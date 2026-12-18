@@ -601,11 +601,12 @@ fn cluster_metadata(source: &[Surfel], indices: &[usize]) -> ClusterMetadata {
     let representative_radius = indices
         .iter()
         .map(|&index| {
-            let radius = source[index].radius;
+            let radius = source[index].radius as f64;
             radius * radius
         })
-        .sum::<f32>()
-        .sqrt();
+        .sum::<f64>()
+        .sqrt()
+        .min(f32::MAX as f64) as f32;
 
     ClusterMetadata {
         representative: Surfel {
