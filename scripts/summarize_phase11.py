@@ -53,14 +53,15 @@ def main():
             (view.get("symmetric_contour_distance_pixels") or {}).get("p95")
             for view in views
         ]
+        is_independent_layers = record.get("shape") == "independent-overlap-layers"
         records.append({
             "path": path,
             "record": record,
             "views": views,
             "sampling": sampling,
-            "coverage_p95": (sampling.get("coverage_distance") or {}).get("p95"),
-            "coverage_max": (sampling.get("coverage_distance") or {}).get("max"),
-            "within_target_fraction": sampling.get("coverage_within_target_error_fraction"),
+            "coverage_p95": None if is_independent_layers else (sampling.get("coverage_distance") or {}).get("p95"),
+            "coverage_max": None if is_independent_layers else (sampling.get("coverage_distance") or {}).get("max"),
+            "within_target_fraction": None if is_independent_layers else sampling.get("coverage_within_target_error_fraction"),
             "min_iou": min((v.get("mask_iou", 0.0) for v in views), default=None),
             "min_recall": min((v.get("cpu_reference_recall", 0.0) for v in views), default=None),
             "min_precision": minimum(v.get("gpu_precision") for v in views),
