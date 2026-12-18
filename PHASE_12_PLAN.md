@@ -2,7 +2,7 @@
 
 **Branch:** phase/12-adaptive-surfel-density-visibility  
 **Parent:** Phase 11 renderer stabilization  
-**Status:** 12A/12B prototype and CPU qualification tools implemented. Thin Limit Slab passed conservative-retention checks with no reduction. Synthetic Cube single-disk collapse at 16 px and 8 px failed image quality; 4 px retained all samples and produced no reduction. Four-quadrant proxies using maximum source radius now pass the focused 8 px Windows run (79 tests): front-view IoU 0.964, recall 0.966, precision 0.998, and contour p95 0 px. They reduce front-view selected count by 21.11%, but do not reduce the other three views; aggregate reduction is 5.28% and query time improves only about 1.2% before hierarchy construction. This is a promising image result, not yet a useful performance result or production qualification. Native WGPU and end-to-end costs remain pending.
+**Status:** 12A/12B prototype and CPU qualification tools implemented. Thin Limit Slab passed conservative-retention checks with no reduction. Synthetic Cube single-disk collapse at 16 px and 8 px failed image quality; 4 px retained all samples and produced no reduction. Four-quadrant proxies using maximum source radius pass the focused 8 px Windows run (79 tests): front-view IoU 0.964, recall 0.966, precision 0.998, contour p95 0 px. They reduce front-view selected count by 21.11%, but not the other views; aggregate reduction is 5.28% and query time improves only about 1.2% before hierarchy construction. A new unverified benchmark-tool update separates alpha/coverage error from shared-pixel RGB error and adds batched fixture qualification. Native WGPU and end-to-end costs remain pending.
 
 ## Goal
 
@@ -55,7 +55,7 @@ The selector is still not connected to either production renderer. The CPU image
 
 ## Error budget and promotion gates
 
-The current selector is experimental, not yet assigned a passing image-error budget. Promotion requires all of the following:
+The current selector is experimental, not yet assigned a passing image-error budget. The comparison now reports alpha/coverage error separately from RGB shading error on pixels covered by both renderings, because the renderer stores pixels as [alpha, red, green, blue] and the legacy max-byte metric conflates coverage and shading. Promotion requires all of the following:
 
 - No unexplained missing visible clusters or false culls in adversarial/offscreen/near-plane tests.
 - Full-density Phase 11 mode remains bit-for-bit available as a reference.
@@ -77,7 +77,7 @@ Latest user-reported Windows qualification for maximum-source-radius quadrant pr
 - Aggregate reduction: 5.28%. Query totals: 176.358 ms fixed vs. 174.234 ms adaptive (about 1.2% improvement), before the 182.866 ms hierarchy build. Per-view timing was mixed.
 - Orbit membership churn reached 28.14%, with adjacent selected-count changes up to 21,121. No temporal image comparison was run.
 
-This reverses most of the area-equivalent-radius regression (front IoU 0.486 to 0.964; candidate coverage 17,663 down to 8,304 pixels), but recall remains 0.966 and the rare max-byte difference remains 255. Set explicit image acceptance tolerances before calling it a quality pass. The selector still reduces samples in only one of four camera orientations and shows no useful aggregate query-time gain; hierarchy build is additional. Do not promote this to production or add hysteresis solely from membership churn. Next, qualify representative geometry-backed fixtures, then run a focused temporal image comparison only after agreeing on the image-quality gate. Measure native WGPU upload/render and end-to-end costs before deciding whether adaptive selection is worthwhile. Until all gates pass, fixed-density remains the production path and fallback.
+This reverses most of the area-equivalent-radius regression (front IoU 0.486 to 0.964; candidate coverage 17,663 down to 8,304 pixels), but recall remains 0.966 and the rare max-byte difference remains 255. Set explicit image acceptance tolerances before calling it a quality pass. The selector still reduces samples in only one of four camera orientations and shows no useful aggregate query-time gain; hierarchy build is additional. Do not promote this to production or add hysteresis solely from membership churn. Next, qualify the representative geometry-backed set (Sphere, Hard Edge Box, Thin Cross, Overlap Lobes, Depth Scale, Closed Cavity Shell, Enclosed Channel, and Benchmark: Large Splats) with the new batch option and separated alpha/RGB maxima. Run a focused temporal image comparison only after reviewing those image-quality results. Measure native WGPU upload/render and end-to-end costs before deciding whether adaptive selection is worthwhile. Until all gates pass, fixed-density remains the production path and fallback.
 
 ## Non-goals
 
