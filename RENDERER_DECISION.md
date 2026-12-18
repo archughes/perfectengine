@@ -1,23 +1,23 @@
 # Renderer Adoption Decision — Phase 10
 
 **Decision date:** 2026-12-17  
-**Decision:** Keep legacy WGPU Pixel/WESL as the application default. Ship the native oriented-surfel renderer as an explicit opt-in mode.  
+**Decision:** GO — native WGPU oriented surfels are the application default. Legacy WGPU Pixel/WESL and both CPU renderers remain selectable.  
 **Target evidence:** NVIDIA GeForce GTX 650, Vulkan, NVIDIA driver 475.14
 
 ## Decision summary
 
 The Phase 9 numerical performance gate passed on the target GTX 650. The hidden-window comparison met the predeclared native-versus-legacy requirement on high-overlap, 350,000 samples, 1280x720, and no other core configuration exceeded the 5% regression limit. Exact paired percentages and per-run timings are retained in the local `results/phase9/REPORT.md`.
 
-That is enough to expose the native renderer as a supported selectable path on this tested adapter. The Phase 10 Windows target qualification has since passed: all-target tests, release build, four renderer modes, resize, clean shutdown, and both forced GPU-to-CPU fallback mappings succeeded on the GTX 650/Vulkan adapter. A subsequent user-run application comparison at 800x600 reported 30 ms / 33 FPS for legacy WGPU and 23 ms / 43 FPS for native WGPU surfels at the same 383,941 samples; the user also judged the native lighting better. This single-run observation is encouraging but is not a repeated controlled benchmark. Full camera/light controls, ordinary interactive resizing, and the Phase 8/9 PNG visual review remain outstanding. Keeping the original default is therefore still the current go/no-go result.
+That evidence is sufficient for a GO on promoting native WGPU surfels as the default on the qualified target. The Phase 10 Windows target qualification passed all-target tests, release build, four renderer modes, resize, clean shutdown, and both forced GPU-to-CPU fallback mappings on the GTX 650/Vulkan adapter. A user-run application comparison at 800x600 reported 30 ms / 33 FPS for legacy WGPU and 23 ms / 43 FPS for native WGPU surfels at the same 383,941 samples; the user also judged the native lighting better. This single-run observation supplements rather than replaces the repeated Phase 9 benchmark. Manual camera/light controls, ordinary interactive resizing, and Phase 8/9 PNG review remain post-merge follow-ups, not blockers to the user's adoption decision.
 
 ## Renderer modes
 
 | CLI selection | Renderer | Geometry behavior | Hardware evidence / fallback |
 |---|---|---|---|
-| `renderer=legacy-gpu` | Legacy WGPU Pixel/WESL | Original Pixel pipeline and application scene | Existing default; falls back to legacy CPU Pixel if WGPU initialization or required limits fail |
+| `renderer=legacy-gpu` | Legacy WGPU Pixel/WESL | Original Pixel pipeline and application scene | Explicit legacy option; falls back to legacy CPU Pixel if WGPU initialization or required limits fail |
 | `renderer=legacy-cpu` | Legacy CPU Pixel | Original Pixel pipeline on CPU | CPU-only |
 | `renderer=surfel-cpu` | CPU oriented-surfel reference | Direct tangent-frame surfels; MSH teapot uses element-derived normals | CPU-only reference path |
-| `renderer=surfel-gpu` | Native WGPU oriented surfels | Direct oriented-surfel buffers and native compute stages | Numerically qualified on GTX 650/Vulkan; falls back to CPU oriented surfels if WGPU adapter/device/limits are unavailable |
+| `renderer=surfel-gpu` | Native WGPU oriented surfels | Direct oriented-surfel buffers and native compute stages | **Application default**; numerically qualified on GTX 650/Vulkan; falls back to CPU oriented surfels if WGPU adapter/device/limits are unavailable |
 
 The generic legacy Pixel scene does not contain surface normals. When routed through a surfel mode, those Pixel records are adapted as front-facing (+Z) surfels. The field demo supplies sampled normals directly; the MSH teapot path derives normals from its surface elements. The legacy Pixel compatibility route is not described as a native oriented-surfel renderer.
 
@@ -67,7 +67,7 @@ WGPU initialization now has a fallible path. If adapter selection, device creati
 - Native WGPU oriented surfels fall back to the CPU oriented-surfel renderer.
 - The selected mode and fallback reason are printed to the console.
 - CPU-selected modes do not attempt WGPU initialization.
-- The original launch command still selects legacy WGPU Pixel/WESL by default.
+- The original no-argument launch now selects native WGPU oriented surfels; `gpu` and `renderer=legacy-gpu` remain available for the legacy WGPU path.
 - All four modes preserve their last valid render target when SDL texture reallocation or GPU adapter limits reject a resize; zero-sized minimized-window events are ignored.
 
 ## Outstanding validation
@@ -75,4 +75,4 @@ WGPU initialization now has a fallible path. If adapter selection, device creati
 1. Review the Phase 8/9 PNG captures manually. They remain in the local `results/phase9/quality` tree and were not committed.
 2. Confirm mouse camera/light interaction and ordinary interactive resize behavior in the integrated application. The automated four-frame smoke confirms renderer startup, rendering, resize, and shutdown but does not exercise these controls.
 
-Until those checks are complete, keep the legacy renderer as default. The legacy CPU and GPU implementations remain available as selectable paths and fallback implementations. No numerical threshold has been relaxed and no unsupported cross-adapter speed or quality claim is made.
+These checks remain valuable post-merge follow-ups, but do not block the approved adoption decision. Native WGPU oriented surfels are the default on the qualified target; the legacy CPU and GPU implementations remain selectable, and CPU oriented surfels remain the deterministic native-surfel fallback. No numerical threshold has been relaxed and no unsupported cross-adapter speed or quality claim is made.
