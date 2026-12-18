@@ -518,6 +518,7 @@ fn benchmark_fixture(
         tree.cluster_count(),
     );
     println!("view,visible_fixed,adaptive_output,reduction_pct,culled_clusters,collapsed_clusters,represented_surfels,fixed_query_ms,adaptive_query_ms");
+    println!("gate_depth,view,depth,evaluated_visible,culled,accepted,depth_span,too_few_sources,material_mismatch,normal_cone,projected_diameter,silhouette,invalid_normal");
     if render_comparison {
         println!("image_view,view_name,mask_iou,reference_recall,candidate_precision,contour_p95_px,max_byte_error,max_alpha_error,max_shading_byte_error,mean_byte_error,mean_shading_byte_error,different_bytes,comparison_ms,reference_pixels,candidate_pixels");
     }
@@ -575,6 +576,25 @@ fn benchmark_fixture(
             adaptive.stats.collapsed_clusters,
             adaptive.stats.represented_surfels,
         );
+        for depth in &adaptive.stats.rejections_by_depth {
+            if depth.visited + depth.culled + depth.accepted == 0 {
+                continue;
+            }
+            println!(
+                "gate_depth,{view_index},{},{},{},{},{},{},{},{},{},{},{}",
+                depth.depth,
+                depth.visited,
+                depth.culled,
+                depth.accepted,
+                depth.depth_span,
+                depth.too_few_sources,
+                depth.material_mismatch,
+                depth.normal_cone,
+                depth.projected_diameter,
+                depth.silhouette,
+                depth.invalid_representative_normal,
+            );
+        }
 
         if render_comparison {
             for (light_name, light_position) in light_positions {
