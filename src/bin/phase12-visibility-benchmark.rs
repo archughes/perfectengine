@@ -797,7 +797,11 @@ fn main() {
     // The legacy --shape inputs remain unit-scale and retain their 18 px/unit default.
     let default_projection_scale = if fixture_mode { 0.64 } else { 18.0 };
     let projection_scale = positive_f32(&args, "--projection-scale", default_projection_scale);
-    let target_pixels = positive_f32(&args, "--target-pixels", 2.0);
+    let target_pixels = positive_f32(
+        &args,
+        "--maximum-proxy-coverage-error-pixels",
+        positive_f32(&args, "--target-pixels", 2.0),
+    );
     let maximum_depth_span = positive_f32(
         &args,
         "--maximum-depth-span",
