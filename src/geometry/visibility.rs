@@ -196,37 +196,38 @@ impl VisibilityView {
         maximum_depth - minimum_depth
     }
 
-    fn cluster_is_safely_coherent(
+    fn cluster_rejection_reason(
         self,
         node: &ClusterNode,
         config: SelectionConfig,
-    ) -> bool {
+    ) -> Option<RejectionReason> {
         let depth_span = self.cluster_depth_span(node);
         if !depth_span.is_finite()
             || depth_span > config.maximum_depth_span_world_units
         {
-            return false;
+            return Some(RejectionReason::DepthSpan);
         }
-
-        // Four representatives must actually reduce a cluster. Smaller groups
-        // are retained at full density rather than reported as collapsed.
-        if node.source_count < 5
-            || !node.uniform_material
-            || node.normal_cone_cos < config.minimum_normal_cosine
-            || 2.0 * node.support_radius * self.projection_scale.abs()
-                > config.target_projected_diameter_pixels
+        if node.source_count < 5 {
+            return Some(RejectionReason::TooFewSources);
+        }
+        if !node.uniform_material {
+            return Some(RejectionReason::MaterialMismatch);
+        }
+        if node.normal_cone_cos < config.minimum_normal_cosine {
+            return Some(RejectionReason::NormalCone);
+        }
+        if 2.0 * node.support_radius * self.projection_scale.abs()
+            > config.target_projected_diameter_pixels
         {
-            return false;
+            return Some(RejectionReason::ProjectedDiameter);
         }
 
         let normal = self.camera_normal(node.representative.normal);
         let Some(normal) = normal.normalized() else {
-            return false;
+            return Some(RejectionReason::InvalidRepresentativeNormal);
         };
 
         // Bound the view-facing component of every normal in the cluster's cone.
-        // If the interval approaches zero, the cluster may cross a silhouette and
-        // must be refined instead of replaced by a single broad surfel.
         let axis_dot = normal.z.clamp(-1.0, 1.0);
         let cone_cos = node.normal_cone_cos.clamp(-1.0, 1.0);
         let cone_sin = (1.0 - cone_cos * cone_cos).max(0.0).sqrt();
@@ -236,8 +237,13 @@ impl VisibilityView {
         let minimum_view_dot = center_component - uncertainty;
         let maximum_view_dot = center_component + uncertainty;
 
-        minimum_view_dot > config.silhouette_guard_cosine
+        if minimum_view_dot > config.silhouette_guard_cosine
             || maximum_view_dot < -config.silhouette_guard_cosine
+        {
+            None
+        } else {
+            Some(RejectionReason::Silhouette)
+        }
     }
 }
 
@@ -251,6 +257,32 @@ pub enum VisibilityError {
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct DepthRejectionStats {
+    pub depth: u8,
+    pub visited: usize,
+    pub culled: usize,
+    pub accepted: usize,
+    pub depth_span: usize,
+    pub too_few_sources: usize,
+    pub material_mismatch: usize,
+    pub normal_cone: usize,
+    pub projected_diameter: usize,
+    pub silhouette: usize,
+    pub invalid_representative_normal: usize,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum RejectionReason {
+    DepthSpan,
+    TooFewSources,
+    MaterialMismatch,
+    NormalCone,
+    ProjectedDiameter,
+    Silhouette,
+    InvalidRepresentativeNormal,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct VisibilityStats {
     pub input_surfels: usize,
     pub output_surfels: usize,
@@ -259,6 +291,8 @@ pub struct VisibilityStats {
     pub culled_surfels: usize,
     pub collapsed_clusters: usize,
     pub represented_surfels: usize,
+    /// First failing gate for each visible node that was not collapsed.
+    pub rejections_by_depth: Vec<DepthRejectionStats>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -281,6 +315,7 @@ struct ClusterNode {
     first_source_index: usize,
     bounds_minimum: Vec3,
     bounds_maximum: Vec3,
+    depth: u8,
 }
 
 /// A deterministic binary hierarchy built from a fixed, immutable surfel snapshot.
@@ -398,6 +433,7 @@ impl SurfelClusterTree {
             first_source_index: metadata.first_source_index,
             bounds_minimum: metadata.minimum,
             bounds_maximum: metadata.maximum,
+            depth,
         });
 
         if source_end - source_start <= config.leaf_capacity || depth >= config.max_depth {
@@ -501,10 +537,17 @@ impl SurfelClusterTree {
         if !view.sphere_is_visible(node.representative.position, node.support_radius) {
             stats.culled_clusters += 1;
             stats.culled_surfels += node.source_count;
+            rejection_stats_for_depth(&mut stats.rejections_by_depth, node.depth).culled += 1;
             return;
         }
 
-        if view.cluster_is_safely_coherent(&node, config) {
+        let rejection = view.cluster_rejection_reason(&node, config);
+        let depth_stats = rejection_stats_for_depth(&mut stats.rejections_by_depth, node.depth);
+        depth_stats.visited += 1;
+        if let Some(reason) = rejection {
+            record_rejection(depth_stats, reason);
+        } else {
+            depth_stats.accepted += 1;
             self.append_cluster_representatives(node, view, selected);
             stats.collapsed_clusters += 1;
             stats.represented_surfels += node.source_count;
@@ -527,6 +570,33 @@ impl SurfelClusterTree {
                     }
                 }
             }
+        }
+    }
+}
+
+fn rejection_stats_for_depth(
+    stats: &mut Vec<DepthRejectionStats>,
+    depth: u8,
+) -> &mut DepthRejectionStats {
+    while stats.len() <= depth as usize {
+        stats.push(DepthRejectionStats {
+            depth: stats.len() as u8,
+            ..DepthRejectionStats::default()
+        });
+    }
+    &mut stats[depth as usize]
+}
+
+fn record_rejection(stats: &mut DepthRejectionStats, reason: RejectionReason) {
+    match reason {
+        RejectionReason::DepthSpan => stats.depth_span += 1,
+        RejectionReason::TooFewSources => stats.too_few_sources += 1,
+        RejectionReason::MaterialMismatch => stats.material_mismatch += 1,
+        RejectionReason::NormalCone => stats.normal_cone += 1,
+        RejectionReason::ProjectedDiameter => stats.projected_diameter += 1,
+        RejectionReason::Silhouette => stats.silhouette += 1,
+        RejectionReason::InvalidRepresentativeNormal => {
+            stats.invalid_representative_normal += 1;
         }
     }
 }
@@ -714,6 +784,34 @@ mod tests {
             SurfelClusterTree::build(&invalid, ClusterBuildConfig::default()).err(),
             Some(VisibilityError::InvalidSurfel { index: 0 })
         );
+    }
+
+    #[test]
+    fn rejection_diagnostics_count_first_failure_at_each_visited_depth() {
+        let source: Vec<Surfel> = (0..8)
+            .map(|index| {
+                surfel(
+                    Vec3::new(index as f32 * 0.001, 0.0, 0.0),
+                    Vec3::new(0.0, 0.0, 1.0),
+                    0.001,
+                    if index % 2 == 0 { 1 } else { 2 },
+                )
+            })
+            .collect();
+        let tree = SurfelClusterTree::build(&source, build_config(8)).unwrap();
+        let result = tree.select(view(), SelectionConfig::default()).unwrap();
+
+        assert_eq!(result.stats.visited_clusters, 1);
+        assert_eq!(result.stats.collapsed_clusters, 0);
+        assert_eq!(result.stats.rejections_by_depth.len(), 1);
+        let root = result.stats.rejections_by_depth[0];
+        assert_eq!(root.depth, 0);
+        assert_eq!(root.visited, 1);
+        assert_eq!(root.material_mismatch, 1);
+        assert_eq!(root.depth_span, 0);
+        assert_eq!(root.normal_cone, 0);
+        assert_eq!(root.projected_diameter, 0);
+        assert_eq!(root.silhouette, 0);
     }
 
     #[test]
