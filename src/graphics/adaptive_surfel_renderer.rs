@@ -155,10 +155,11 @@ impl AdaptiveSurfelSelector {
             source_surfels: Vec::new(),
             material_colors: Vec::new(),
             build_config: ClusterBuildConfig::default(),
-            // Match the last measured twelve-representative Sphere operating point.
-            // This remains an opt-in experimental configuration, not a production default.
+            // Coverage-first live setting: the 24 px Sphere benchmark operating
+            // point produced visible holes on the denser composite Field Demo.
+            // Keep clusters tightly bounded until this runtime has scene-wide image QA.
             selection_config: SelectionConfig {
-                target_projected_diameter_pixels: 24.0,
+                target_projected_diameter_pixels: 4.0,
                 minimum_normal_cosine: 0.975,
                 maximum_depth_span_world_units: 301.0,
                 ..SelectionConfig::default()
@@ -350,6 +351,25 @@ mod tests {
         assert_eq!(selected.len(), 12);
         assert!(selected.iter().all(|surfel| surfel.color == source[0].color));
         assert!(selected.iter().all(|surfel| source.contains(surfel)));
+    }
+
+    #[test]
+    fn runtime_default_keeps_larger_projected_patches_at_source_density() {
+        let source = (0..4)
+            .flat_map(|y| {
+                (0..4).map(move |x| RenderSurfel {
+                    position: SurfelVec3::new(x as f32, y as f32, 0.0),
+                    normal: SurfelVec3::new(0.0, 0.0, 1.0),
+                    radius: 0.05,
+                    color: [0.3, 0.6, 0.9, 1.0],
+                })
+            })
+            .collect::<Vec<_>>();
+        let mut selector = AdaptiveSurfelSelector::new();
+        selector.set_source(&source);
+        let (selected, stats, _) = selector.select(&view_state(), 64, 64);
+        assert_eq!(stats.collapsed_clusters, 0);
+        assert_eq!(selected, source);
     }
 
     #[test]
