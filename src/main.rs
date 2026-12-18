@@ -11,7 +11,6 @@ use geometry::demo::{
     build_interactive_fixture,
     build_surfel_demo_scene,
     interactive_fixture_names,
-    demo_material_table,
 };
 use graphics::cpu_renderer::CpuRenderer;
 use graphics::gpu_renderer::GpuRenderer;
@@ -197,7 +196,7 @@ fn geometry_surfels_to_render(surfels: Vec<geometry::sampling::Surfel>) -> Vec<R
     resolve_material_surfels(
         surfels.into_iter().map(|surfel| MaterialRenderSurfel {
             position: SurfelVec3::new(surfel.position.x, surfel.position.y, surfel.position.z),
-            normal: SurfelVec3::new(surfel.normal.x, surfel.normal.y, surfel.position.z),
+            normal: SurfelVec3::new(surfel.normal.x, surfel.normal.y, surfel.normal.z),
             radius: surfel.radius,
             material_id: MaterialId(surfel.material_id),
         }),
