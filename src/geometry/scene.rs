@@ -138,6 +138,7 @@ struct SceneVisibilityCache {
 pub struct ProceduralScene {
     roots: Vec<SceneNode>,
     visibility_cache: Option<SceneVisibilityCache>,
+    visibility_build_revision: u64,
 }
 
 impl ProceduralScene {
@@ -295,6 +296,7 @@ impl ProceduralScene {
 
         if must_rebuild {
             let tree = SurfelClusterTree::build(&surfels, build_config)?;
+            self.visibility_build_revision = self.visibility_build_revision.wrapping_add(1);
             self.visibility_cache = Some(SceneVisibilityCache {
                 source_surfels: surfels,
                 field_revisions,
@@ -697,6 +699,7 @@ mod tests {
             .expect("valid scene should build a visibility tree");
         assert_eq!(original_tree.input_count(), original_surfels.len());
         let original_tree_ptr = original_tree as *const SurfelClusterTree;
+        let original_build_revision = scene.visibility_build_revision;
 
         let repeated_tree = scene
             .cached_visibility_tree(&sampler, bounds, build_config)
@@ -725,6 +728,7 @@ mod tests {
         // A transform-only update with stable sample count must refit the existing
         // partition rather than allocate/rebuild a new hierarchy.
         assert_eq!(transformed_tree as *const SurfelClusterTree, original_tree_ptr);
+        assert_eq!(scene.visibility_build_revision, original_build_revision);
         assert_eq!(transformed_tree.input_count(), transformed_surfels.len());
 
         let visibility_view = VisibilityView::new(
@@ -764,7 +768,9 @@ mod tests {
             .cached_visibility_tree(&sampler, bounds, build_config)
             .unwrap()
             .expect("revised geometry should build a fresh visibility hierarchy");
-        assert_ne!(revised_tree as *const SurfelClusterTree, original_tree_ptr);
+        // The tree lives inline in the scene cache, so its address may remain
+        // unchanged when the cache is replaced. Assert the logical build revision.
+        assert_eq!(scene.visibility_build_revision, original_build_revision.wrapping_add(1));
         assert_eq!(revised_tree.input_count(), revised_surfels.len());
         let revised_selection = revised_tree
             .select(
