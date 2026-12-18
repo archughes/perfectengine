@@ -189,6 +189,18 @@ fn build_field(shape: &str) -> FieldProgram {
             0.004,
             2,
         ),
+        "thin-limit-slab" => FieldProgram::rounded_box(
+            Vec3::ZERO,
+            Vec3::new(0.78, 0.012, 0.40),
+            0.002,
+            1,
+        )
+        .expect("near-sampling-limit slab construction failed")
+        .transformed(
+            Vec3::new(0.0, 0.003, 0.0),
+            Vec3::ZERO,
+            1.0,
+        ),
         "thin-rod" => FieldProgram::capsule(
             Vec3::new(-0.72, 0.0, 0.0),
             Vec3::new(0.72, 0.0, 0.0),
@@ -3449,6 +3461,7 @@ mod tests {
             "hard-edge-box",
             "thin-cross",
             "thin-strip",
+            "thin-limit-slab",
             "thin-rod",
             "narrow-bevel-box",
             "concave-notch",
@@ -3509,6 +3522,7 @@ mod tests {
             "hard-edge-box",
             "thin-cross",
             "thin-strip",
+            "thin-limit-slab",
             "thin-rod",
             "narrow-bevel-box",
             "concave-notch",
@@ -3534,6 +3548,30 @@ mod tests {
                 assert_eq!(a.radius, b.radius, "{shape} radius changed");
                 assert_eq!(a.material_id, b.material_id, "{shape} material changed");
             }
+        }
+    }
+
+    #[test]
+    fn near_sampling_limit_slab_preserves_both_surface_faces() {
+        let field = build_field("thin-limit-slab");
+        let sampler = AdaptiveSurfelSampler::new(SamplerConfig::for_error(0.15)).unwrap();
+        let first = sampler.sample(&field, bounds(1.5)).unwrap();
+        let second = sampler.sample(&field, bounds(1.5)).unwrap();
+        assert!(!first.surfels.is_empty());
+        assert_eq!(first.surfels, second.surfels);
+
+        let min_y = first.surfels.iter()
+            .map(|surfel| surfel.position.y)
+            .fold(f32::INFINITY, f32::min);
+        let max_y = first.surfels.iter()
+            .map(|surfel| surfel.position.y)
+            .fold(f32::NEG_INFINITY, f32::max);
+        assert!(min_y < -0.004, "lower slab face was not sampled: {min_y}");
+        assert!(max_y > 0.010, "upper slab face was not sampled: {max_y}");
+
+        for surfel in &first.surfels {
+            let residual = field.sample(surfel.position).unwrap().value.abs();
+            assert!(residual <= 2.0e-4, "near-limit surface residual {residual}");
         }
     }
 
