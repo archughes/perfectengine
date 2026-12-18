@@ -117,8 +117,8 @@ def main():
     ]
     if errors:
         lines += ["## Artifact errors", ""] + [f"- {error}" for error in errors] + [""]
-    if len(records) != 10:
-        lines += [f"**Incomplete fixture set:** found {len(records)} of 10 expected GPU fixture reports.", ""]
+    if len(records) != 11:
+        lines += [f"**Incomplete fixture set:** found {len(records)} of 11 expected GPU fixture reports.", ""]
     if any(len(item["views"]) != 8 for item in records):
         lines += ["**Incomplete view set:** one or more fixtures did not produce all eight camera/light comparisons.", ""]
 
