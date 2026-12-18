@@ -629,12 +629,21 @@ impl SurfelClusterTree {
                 // the nearest of all representatives can only be closer.
                 let representative_radius_pixels =
                     (self.source_surfels[best.0].radius * projection_scale).max(0.5);
+                if !representative_radius_pixels.is_finite() {
+                    return (Vec::new(), f32::INFINITY);
+                }
                 for source in group {
                     let source_radius_pixels =
                         (self.source_surfels[source.0].radius * projection_scale).max(0.5);
                     let distance = (source.1 - best.1).hypot(source.2 - best.2);
+                    if !source_radius_pixels.is_finite() || !distance.is_finite() {
+                        return (Vec::new(), f32::INFINITY);
+                    }
                     let uncovered_gap =
                         (distance + source_radius_pixels - representative_radius_pixels).max(0.0);
+                    if !uncovered_gap.is_finite() {
+                        return (Vec::new(), f32::INFINITY);
+                    }
                     maximum_uncovered_gap = maximum_uncovered_gap.max(uncovered_gap);
                 }
             }
