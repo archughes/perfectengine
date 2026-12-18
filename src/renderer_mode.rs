@@ -53,6 +53,7 @@ pub fn parse_renderer_mode(args: &[String]) -> Result<RendererMode, String> {
     let mut legacy_backend = None;
     let mut scene_alias = None;
     let mut has_field_demo = false;
+    let mut has_legacy_teapot_alias = false;
     let mut has_cpu_surfel_demo_alias = false;
     let mut has_native_surfel_demo_alias = false;
 
@@ -77,6 +78,11 @@ pub fn parse_renderer_mode(args: &[String]) -> Result<RendererMode, String> {
                     return Err("Do not combine 'gpu' and 'cpu'.".to_string());
                 }
                 legacy_backend = Some(RendererMode::LegacyCpu);
+            }
+            "teapot" => {
+                // Keep the historical teapot command on the legacy Pixel renderer.
+                // Users can select native surfels explicitly with renderer=surfel-gpu.
+                has_legacy_teapot_alias = true;
             }
             "gpu-surfel-demo" => {
                 scene_alias = Some(RendererMode::OrientedSurfelGpu);
@@ -127,8 +133,10 @@ pub fn parse_renderer_mode(args: &[String]) -> Result<RendererMode, String> {
         .or(legacy_backend)
         .unwrap_or(if has_field_demo {
             RendererMode::OrientedSurfelCpu
-        } else {
+        } else if has_legacy_teapot_alias {
             RendererMode::LegacyGpu
+        } else {
+            RendererMode::OrientedSurfelGpu
         }))
 }
 
@@ -149,8 +157,8 @@ mod tests {
     }
 
     #[test]
-    fn legacy_launch_defaults_to_legacy_wgpu() {
-        assert_eq!(parse_renderer_mode(&args(&[])).unwrap(), RendererMode::LegacyGpu);
+    fn application_launch_defaults_to_native_wgpu_surfels() {
+        assert_eq!(parse_renderer_mode(&args(&[])).unwrap(), RendererMode::OrientedSurfelGpu);
         assert_eq!(parse_renderer_mode(&args(&["gpu"])).unwrap(), RendererMode::LegacyGpu);
         assert_eq!(parse_renderer_mode(&args(&["cpu"])).unwrap(), RendererMode::LegacyCpu);
     }
@@ -159,6 +167,8 @@ mod tests {
     fn historical_surfel_aliases_keep_their_previous_renderer_choice() {
         assert_eq!(parse_renderer_mode(&args(&["surfel-demo"])).unwrap(), RendererMode::OrientedSurfelCpu);
         assert_eq!(parse_renderer_mode(&args(&["gpu-surfel-demo"])).unwrap(), RendererMode::OrientedSurfelGpu);
+        assert_eq!(parse_renderer_mode(&args(&["teapot"])).unwrap(), RendererMode::LegacyGpu);
+        assert_eq!(parse_renderer_mode(&args(&["renderer=surfel-gpu", "teapot"])).unwrap(), RendererMode::OrientedSurfelGpu);
         assert_eq!(parse_renderer_mode(&args(&["teapot-surfel"])).unwrap(), RendererMode::OrientedSurfelCpu);
         assert_eq!(parse_renderer_mode(&args(&["gpu", "surfel-demo"])).unwrap(), RendererMode::LegacyGpu);
         assert_eq!(parse_renderer_mode(&args(&["surfel-demo", "cpu"])).unwrap(), RendererMode::OrientedSurfelCpu);
