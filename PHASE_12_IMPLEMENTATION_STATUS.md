@@ -353,3 +353,31 @@ The selector's opt-in diagnostics now additionally report, per view and hierarch
 - minimum normal-cone cosine.
 
 These measurements are collected only by `select_with_diagnostics`; the timed `select` path remains unchanged. The corresponding CSV columns were added to the Phase 12 benchmark. This extension is pending the focused Windows test and one-fixture release run; prior 4.0 results above predate these numeric columns.
+
+## Numeric Sphere gate measurements — depth-span limit 4.0
+
+User-reported Windows release output after adding numeric diagnostics:
+
+- Source: 5,067 surfels; 511 hierarchy nodes; hierarchy build 5.565 ms.
+- The benchmark ran successfully in all four views; no nodes collapsed or were culled.
+- At the front view's depth-8 leaves, 249 nodes failed depth span and 7 proceeded to fail projected support diameter. At depth 0–7, every node failed depth span.
+- In the other three views, every node at every depth failed depth span.
+- Across all four views, the largest measured depth span at each level was:
+
+| Depth | Maximum depth span (world units) | Maximum projected support diameter (px) | Minimum normal-cone cosine |
+|---:|---:|---:|---:|
+| 0 | 300.721 | 124.004 | -0.999603 |
+| 1 | 245.355 | 136.977 | -0.009273 |
+| 2 | 219.622 | 147.670 | 0.021433 |
+| 3 | 151.491 | 107.866 | 0.570861 |
+| 4 | 132.942 | 94.494 | 0.686392 |
+| 5 | 97.303 | 67.409 | 0.854448 |
+| 6 | 65.669 | 49.176 | 0.929138 |
+| 7 | 53.942 | 40.013 | 0.955772 |
+| 8 | 35.242 | 31.098 | 0.975689 |
+
+The measurements are extrema across all visible nodes at a given depth, not paired per-node records. The minimum normal-cone values do not mean the normal gate was the first rejection; in this run the recorded first failures were depth span, or projected diameter for seven front-view leaves.
+
+Interpretation: the 4.0 depth limit is substantially below the measured AABB depth spans. A single threshold of **301** should clear the observed depth-span maxima across all depths and views, allowing the diagnostic to expose the next gates. This is an intentionally permissive diagnostic value, not a production recommendation. The next probe should keep target pixels at 8 and normal cosine at 0.985, and should omit image comparisons until accepted collapses are reported.
+
+The new numeric-diagnostic unit test initially failed because its synthetic mixed-material test fixture is planar, so its correct depth span is exactly zero. The assertion has been corrected to expect zero and to verify a perfectly coherent normal cone. The corrected test is pending Windows execution.
