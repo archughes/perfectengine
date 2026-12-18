@@ -208,7 +208,7 @@ fn renderer_authored_fixture(scene_name: &str) -> Option<Vec<RenderSurfel>> {
                 color: *color,
             }).collect()
         ),
-        "Translucent Single Layer" => Some(
+        "Transparency: Single Layer" => Some(
             [
                 (0.0, 0.0, -25.0, [0.0, 0.0, 1.0, 1.0]),
                 (0.0, 0.0, 25.0, [1.0, 0.0, 0.0, 0.5]),
