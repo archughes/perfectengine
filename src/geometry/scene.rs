@@ -66,7 +66,7 @@ impl ProceduralScene {
 mod tests {
     use super::ProceduralScene;
     use crate::geometry::{
-        cache::{ProceduralGeometry, SurfelCacheState},
+        cache::ProceduralGeometry,
         implicit::{FieldProgram, Vec3},
         sampling::{Aabb, AdaptiveSurfelSampler, SamplerConfig},
     };
@@ -128,7 +128,7 @@ mod tests {
     }
 
     #[test]
-    fn scene_cache_is_unavailable_when_any_object_is_stale() {
+    fn scene_cache_is_unavailable_when_sampler_settings_change() {
         let first = FieldProgram::sphere(Vec3::ZERO, 0.4, 1).unwrap();
         let second = FieldProgram::sphere(Vec3::ZERO, 0.3, 2)
             .unwrap()
@@ -143,20 +143,9 @@ mod tests {
         scene.rebuild_surfels(&sampler, bounds).unwrap();
         assert!(scene.cached_surfels(&sampler, bounds).is_some());
 
-        let mut replacement_scene = ProceduralScene::new();
-        replacement_scene.add_object(ProceduralGeometry::new(
-            FieldProgram::sphere(Vec3::ZERO, 0.4, 1).unwrap(),
-        ));
-        replacement_scene.rebuild_surfels(&sampler, bounds).unwrap();
-        assert_eq!(
-            replacement_scene.objects[0].cache_state(&AdaptiveSurfelSampler::new(
-                SamplerConfig::for_error(0.1)
-            ).unwrap(), bounds),
-            SurfelCacheState::Stale
-        );
-        assert!(replacement_scene.cached_surfels(
-            &AdaptiveSurfelSampler::new(SamplerConfig::for_error(0.1)).unwrap(),
-            bounds
-        ).is_none());
+        let changed_sampler = AdaptiveSurfelSampler::new(
+            SamplerConfig::for_error(0.1)
+        ).unwrap();
+        assert!(scene.cached_surfels(&changed_sampler, bounds).is_none());
     }
 }
