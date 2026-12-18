@@ -209,10 +209,9 @@ impl SurfelRenderer<'_> {
     }
 }
 
-/// Off-screen reference renderer used by benchmarks and image-quality fixtures.
+/// Off-screen oriented-surfel reference renderer used by benchmarks and image-quality fixtures.
 /// Surfel preparation and framebuffer allocation happen once; repeated calls to
 /// render() exercise only the per-frame transform/raster/resolve path.
-/// Off-screen oriented-surfel reference renderer used by benchmarks and image-quality fixtures.
 pub struct SurfelFrameRenderer {
     surfels: Vec<PreparedSurfel>,
     has_translucent_surfels: bool,
