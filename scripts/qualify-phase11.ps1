@@ -74,6 +74,7 @@ if ($branch -ne "phase/11-renderer-stabilization") {
 
 $outputPath = Join-Path $repoRoot $OutputRoot
 New-Item -ItemType Directory -Force -Path $outputPath | Out-Null
+New-Item -ItemType Directory -Force -Path (Join-Path $outputPath "diagnostics") | Out-Null
 Write-Host "Phase 11 commit: $commit"
 
 # The Phase 8 harness owns the established CPU/GPU parity metrics and thresholds.
