@@ -8,7 +8,7 @@
 
 The Phase 9 numerical performance gate passed on the target GTX 650. The hidden-window comparison met the predeclared native-versus-legacy requirement on high-overlap, 350,000 samples, 1280x720, and no other core configuration exceeded the 5% regression limit. Exact paired percentages and per-run timings are retained in the local `results/phase9/REPORT.md`.
 
-That is enough to expose the native renderer as a supported selectable path on this tested adapter. The Phase 10 Windows target qualification has since passed: all-target tests, release build, four renderer modes, resize, clean shutdown, and both forced GPU-to-CPU fallback mappings succeeded on the GTX 650/Vulkan adapter. This automated four-frame smoke does not exercise mouse camera or light controls. The Phase 8/9 PNG set also has not received the planned manual visual review. Keeping the original default is therefore still the current go/no-go result.
+That is enough to expose the native renderer as a supported selectable path on this tested adapter. The Phase 10 Windows target qualification has since passed: all-target tests, release build, four renderer modes, resize, clean shutdown, and both forced GPU-to-CPU fallback mappings succeeded on the GTX 650/Vulkan adapter. A subsequent user-run application comparison at 800x600 reported 30 ms / 33 FPS for legacy WGPU and 23 ms / 43 FPS for native WGPU surfels at the same 383,941 samples; the user also judged the native lighting better. This single-run observation is encouraging but is not a repeated controlled benchmark. Full camera/light controls, ordinary interactive resizing, and the Phase 8/9 PNG visual review remain outstanding. Keeping the original default is therefore still the current go/no-go result.
 
 ## Renderer modes
 
@@ -22,6 +22,17 @@ That is enough to expose the native renderer as a supported selectable path on t
 The generic legacy Pixel scene does not contain surface normals. When routed through a surfel mode, those Pixel records are adapted as front-facing (+Z) surfels. The field demo supplies sampled normals directly; the MSH teapot path derives normals from its surface elements. The legacy Pixel compatibility route is not described as a native oriented-surfel renderer.
 
 ## Target measurements
+
+### Initial integrated application comparison
+
+The user ran both GPU renderer modes in the integrated application at 800x600. Both reported 383,941 samples:
+
+| Renderer | Reported frame time | Reported frame rate |
+|---|---:|---:|
+| Legacy WGPU Pixel/WESL | 30 ms | 33 FPS |
+| Native WGPU oriented surfels | 23 ms | 43 FPS |
+
+The native path therefore showed about 23% lower reported frame time and 30% higher reported throughput in this observation. The user also reported that the changed lighting looks better. These are single-run application observations, not a statistical benchmark and not a substitute for the Phase 9 repeated hidden-window matrix. Full interaction and image-review checks remain outstanding.
 
 ### Native WGPU teapot comparison
 
