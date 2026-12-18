@@ -1124,7 +1124,7 @@ mod tests {
             .flat_map(|y| {
                 (0..5).map(move |x| {
                     surfel(
-                        Vec3::new(x as f32 * 0.006, y as f32 * 0.006, 0.0),
+                        Vec3::new(x as f32 * 0.006, -(y as f32) * 0.006, 0.0),
                         Vec3::new(0.0, 0.0, 1.0),
                         0.002,
                         7,
@@ -1158,7 +1158,7 @@ mod tests {
             .flat_map(|y| {
                 (0..5).map(move |x| {
                     surfel(
-                        Vec3::new(x as f32 * 0.006, y as f32 * 0.006, 0.0),
+                        Vec3::new(x as f32 * 0.006, -(y as f32) * 0.006, 0.0),
                         Vec3::new(0.0, 0.0, 1.0),
                         0.002,
                         7,
