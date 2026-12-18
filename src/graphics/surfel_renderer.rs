@@ -77,6 +77,34 @@ pub struct RenderSurfel {
     pub color: [f32; 4],
 }
 
+/// Geometry-facing surfel input that retains stable material identity until
+/// the shared material table is resolved at the renderer boundary.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct MaterialRenderSurfel {
+    pub position: SurfelVec3,
+    pub normal: SurfelVec3,
+    pub radius: f32,
+    pub material_id: crate::types::material::MaterialId,
+}
+
+/// Resolves material IDs through one canonical table while preserving the
+/// legacy RenderSurfel color API used by fixtures and existing renderers.
+pub fn resolve_material_surfels(
+    surfels: impl IntoIterator<Item = MaterialRenderSurfel>,
+    materials: &crate::types::material::MaterialTable,
+) -> Vec<RenderSurfel> {
+    surfels.into_iter().map(|surfel| {
+        let material = materials.resolve(surfel.material_id);
+        let [red, green, blue] = material.base_color();
+        RenderSurfel {
+            position: surfel.position,
+            normal: surfel.normal,
+            radius: surfel.radius,
+            color: [red, green, blue, material.opacity()],
+        }
+    }).collect()
+}
+
 #[derive(Clone, Copy, Debug)]
 struct PreparedSurfel {
     position: SurfelVec3,
@@ -786,6 +814,36 @@ mod tests {
 
     fn light() -> Light {
         Light { x: 0.0, y: 0.0, z: 10.0, intensity: 10.0 }
+    }
+
+    #[test]
+    fn material_surfels_resolve_stable_ids_and_default_fallback() {
+        use crate::types::material::{Material, MaterialId, MaterialTable};
+        use super::{resolve_material_surfels, MaterialRenderSurfel};
+
+        let red = Material::new([0.8, 0.1, 0.2], 0.5, 0.4, 0.0, 0.04).unwrap();
+        let mut table = MaterialTable::with_default(Material::default());
+        let red_id = table.insert(red).unwrap();
+        let inputs = [
+            MaterialRenderSurfel {
+                position: SurfelVec3::new(1.0, 2.0, 3.0),
+                normal: SurfelVec3::new(0.0, 0.0, 1.0),
+                radius: 1.0,
+                material_id: red_id,
+            },
+            MaterialRenderSurfel {
+                position: SurfelVec3::new(4.0, 5.0, 6.0),
+                normal: SurfelVec3::new(0.0, 1.0, 0.0),
+                radius: 2.0,
+                material_id: MaterialId(u32::MAX),
+            },
+        ];
+        let resolved = resolve_material_surfels(inputs, &table);
+        assert_eq!(resolved.len(), 2);
+        assert_eq!(resolved[0].color, [0.8, 0.1, 0.2, 0.5]);
+        assert_eq!(resolved[1].color, [1.0, 1.0, 1.0, 1.0]);
+        assert_eq!(resolved[0].position, inputs[0].position);
+        assert_eq!(resolved[0].radius, inputs[0].radius);
     }
 
     fn surfel(normal: SurfelVec3, z: f32) -> RenderSurfel {
