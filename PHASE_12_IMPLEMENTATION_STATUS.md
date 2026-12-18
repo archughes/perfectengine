@@ -823,3 +823,29 @@ Scene-cache follow-up hardening:
 ## Scene visibility cache steady-state update
 
 The scene-level visibility cache now checks its field, sampler, bounds, topology, and transform signatures before flattening geometry. An unchanged scene returns the existing hierarchy directly instead of allocating and copying a combined surfel vector on every visibility query. Transform-only changes still flatten the refreshed geometry once and refit the existing fixed partition when the source count is unchanged; field/topology/configuration changes rebuild it. Regression assertions verify stable hierarchy allocation across transform refits and a new hierarchy after field revision. This change is committed but awaits Windows test validation. It does not connect adaptive selection to a renderer or alter production behavior.
+
+
+## Experimental adaptive CPU renderer — first runtime connection
+
+Added an explicitly selected CPU runtime for the Phase 12 visibility hierarchy:
+
+- Launch with `renderer=surfel-adaptive-cpu`. Example: `cargo run --release -- renderer=surfel-adaptive-cpu surfel-demo`.
+- The runtime builds a hierarchy from the active scene's oriented-surfel snapshot and evaluates view-dependent visibility against the live object rotation, camera rotation/position, projection scale, near plane, and current viewport on every frame.
+- Selected source representatives are converted back to render surfels and replace the CPU renderer's active set each frame. The fixed-density `surfel-cpu` renderer and native `surfel-gpu` renderer are unchanged and remain separate modes; the application default is unchanged.
+- Exact RGBA colors are assigned stable material IDs before hierarchy construction. Mixed-color clusters therefore cannot collapse into one representative, preserving material and alpha boundaries.
+- Invalid source surfels are filtered using the oriented renderer's validity constraints. Invalid projection/view or hierarchy-selection failure falls back to the full valid source set rather than hiding geometry.
+- Added focused selector tests for a uniform planar patch collapsing to twelve source representatives, mixed-color preservation, and fail-open projection handling. Renderer-mode tests cover the new explicit name and confirm that it is CPU-only and uses oriented surfels.
+- The runtime reports source/output counts, hierarchy node count, collapsed clusters, and culled clusters once after each scene load.
+
+This is the first live renderer connection, not a production promotion. The current app builds a renderer-owned hierarchy from its loaded surfel snapshot; it does not yet consume the separate `ProceduralScene::cached_visibility_tree` cache. Selection runs on the CPU every frame, and no end-to-end speedup or image-quality qualification is claimed.
+
+Windows validation is pending for this integration. Run:
+
+```powershell
+git pull --ff-only
+cargo test --all-targets
+cargo build --release
+cargo run --release -- renderer=surfel-adaptive-cpu surfel-demo
+```
+
+Confirm the adaptive startup line reports a nonzero hierarchy-node count and inspect the orbit for missing patches, silhouette loss, or visible popping. Keep `renderer=surfel-adaptive-cpu` opt-in until those checks are complete.
