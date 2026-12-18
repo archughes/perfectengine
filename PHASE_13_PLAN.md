@@ -54,7 +54,7 @@ The binary writes CPU, native-WGPU, and difference PNGs plus `material-qualifica
 
 Run after the new binary passes local validation:
 ```powershell
-cargo run --release --bin material-qualification -- --width 1280 --height 720 --warmup-frames 3 --measure-frames 16 --output-dir results/phase13/material-qualification --commit-sha <current-branch-sha> --build-profile release
+cargo run --release --bin material-qualification -- --width 1280 --height 720 --warmup-frames 3 --measure-frames 16 --output-dir results/phase13/material-qualification --commit-sha "$(git rev-parse HEAD)" --build-profile release
 ```
 
 **Remaining 13C work:** rerun `cargo fmt --check` and `cargo test` after adding this binary/constructor, execute the capture on Windows, inspect all five CPU/GPU/difference sets, and review the JSON metrics. The benchmark implementation itself has not yet been compiled or run by the user.
