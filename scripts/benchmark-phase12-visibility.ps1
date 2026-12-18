@@ -40,12 +40,8 @@ else {
     )
 }
 
-cargo run --release --bin phase12-visibility-benchmark -- @benchmarkArgs
 if ($RenderComparison) {
     $benchmarkArgs += "--render-comparison"
-}
-
-if ($RenderComparison) {
     Write-Host "CPU fixed-density vs adaptive image comparison enabled (8 views per fixture)."
 }
 
