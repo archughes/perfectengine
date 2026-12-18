@@ -148,8 +148,8 @@ def main():
     ]
     if errors:
         lines += ["## Artifact errors", ""] + [f"- {error}" for error in errors] + [""]
-    if len(records) != 17:
-        lines += [f"**Incomplete fixture set:** found {len(records)} of 17 expected GPU fixture reports.", ""]
+    if len(records) != 18:
+        lines += [f"**Incomplete fixture set:** found {len(records)} of 18 expected GPU fixture reports.", ""]
     if any(len(item["views"]) != 8 for item in records):
         lines += ["**Incomplete view set:** one or more fixtures did not produce all eight camera/light comparisons.", ""]
     if missing_images:
@@ -158,7 +158,7 @@ def main():
     output.parent.mkdir(parents=True, exist_ok=True)
     output.write_text("\n".join(lines), encoding="utf-8")
     print(f"Wrote {output}")
-    if len(records) != 17 or any(len(item["views"]) != 8 for item in records) or missing_images or errors:
+    if len(records) != 18 or any(len(item["views"]) != 8 for item in records) or missing_images or errors:
         raise SystemExit(1)
 
 
