@@ -54,7 +54,7 @@ Opaque coplanar ownership is deterministic: the earliest input surfel wins. Frac
 - Inspected the renderer benchmark, analytic field constructors, Phase 7–10 scripts, Phase 8 summary tool, and renderer-mode smoke conventions.
 - Added a hierarchical procedural scene graph with nested transforms, independently revisioned per-object world caches, stable depth-first flattening, and ancestor-transform invalidation tests.
 - Added direct CPU coplanar-depth ownership tests; the native GPU pipeline resolves exact-depth ties to the lowest stable global input index.
-- Added a deterministic single-translucent-layer rule to CPU and native WGPU renderers, with straight-alpha output, opaque-only dispatch bypass, foreground blending, opaque occlusion, zero-alpha, and GPU shader-contract tests.
+- Added a deterministic single-translucent-layer rule to CPU and native WGPU renderers, with straight-alpha output, opaque-only fast paths, foreground blending, opaque occlusion, zero-alpha, and a translucent-to-opaque CPU buffer-reuse regression test.
 - Added six new capture fixtures: production object hierarchy, coplanar tie, translucency, 4.2:1 scale sweep, closed cavity, and enclosed channel. The expanded suite now has 17 fixture comparisons / 136 camera-light views.
 - Source was inspected through GitHub, but no Rust tests/build, PowerShell run, or new GPU capture has been executed in this environment. The current extension remains uncompiled and unqualified.
 
