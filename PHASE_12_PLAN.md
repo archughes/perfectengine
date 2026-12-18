@@ -108,3 +108,14 @@ This reverses most of the area-equivalent-radius regression (front IoU 0.486 to 
 - No full scene/asset pipeline or streaming work (Phases 19–20).
 - No assumption that GPU-side culling is automatically faster than CPU selection.
 - No general transparency changes; Phase 11's single-front-layer rule remains unchanged.
+
+
+## Follow-up — source-proxy coverage error gate
+
+The earlier experiments above used a projected support-sphere diameter gate. That gate has now been superseded in the implementation: total patch diameter is not a useful error measure for a cluster represented by twelve real source surfels. A large patch can still be closely represented by distributed source proxies, while a compact-looking patch with an isolated sample can have a large coverage hole.
+
+The selector now constructs its actual 4-by-3 quantile representatives before accepting a candidate and computes a conservative maximum source-footprint gap to each sample's assigned bin representative. The maximum assigned gap bounds the true nearest-proxy gap from above. Proxies remain unchanged source surfels, so the candidate coverage is a subset of the original source union. The support sphere remains exclusively responsible for conservative culling.
+
+`SelectionConfig::maximum_proxy_coverage_error_pixels` is the error budget. The runtime currently uses 4 px; that is a provisional threshold, not a quality approval. Material, normal-cone, depth-span, silhouette, and minimum-source gates remain in force. Fixed-density benchmark selection now disables collapsing explicitly.
+
+The new dense-patch and isolated-gap tests, explicit fixed-density control, and revised benchmark diagnostics are committed. **Windows tests and visual qualification are pending.** The old projected-diameter benchmark results remain historical evidence for the previous gate and must not be presented as results for this new acceptance method.
