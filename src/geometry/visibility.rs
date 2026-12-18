@@ -207,7 +207,7 @@ impl VisibilityView {
         {
             return Some(RejectionReason::DepthSpan);
         }
-        if node.source_count < 9 {
+        if node.source_count < 17 {
             return Some(RejectionReason::TooFewSources);
         }
         if !node.uniform_material {
@@ -489,9 +489,9 @@ impl SurfelClusterTree {
         node_index
     }
 
-    /// Replaces an accepted cluster with up to eight screen-space representatives.
+    /// Replaces an accepted cluster with up to sixteen screen-space representatives.
     /// The representatives are actual source surfels selected from deterministic
-    /// 4-by-2 quantile bins along the projected patch. This preserves each sample's
+    /// 4-by-4 quantile bins along the projected patch. This preserves each sample's
     /// surface position, normal, radius, and material instead of averaging a curved
     /// patch into an off-surface centroid. The node support radius remains the
     /// culling/acceptance envelope and is never used as a render-disk radius.
@@ -519,8 +519,8 @@ impl SurfelClusterTree {
         let split_x_first = maximum_x - minimum_x >= maximum_y - minimum_y;
 
         // Divide the longer projected axis into four quantile strips, then divide
-        // each strip into two along the shorter axis. Quantiles avoid empty fixed
-        // grid cells on irregularly sampled surfaces and produce at most eight bins.
+        // each strip into four along the shorter axis. Quantiles avoid empty fixed
+        // grid cells on irregularly sampled surfaces and produce at most sixteen bins.
         projected.sort_by(|left, right| {
             let (left_primary, left_secondary) = if split_x_first {
                 (left.1, left.2)
@@ -562,9 +562,9 @@ impl SurfelClusterTree {
                     .then_with(|| left.0.cmp(&right.0))
             });
 
-            for secondary_bin in 0..2 {
-                let secondary_start = primary_group.len() * secondary_bin / 2;
-                let secondary_end = primary_group.len() * (secondary_bin + 1) / 2;
+            for secondary_bin in 0..4 {
+                let secondary_start = primary_group.len() * secondary_bin / 4;
+                let secondary_end = primary_group.len() * (secondary_bin + 1) / 4;
                 if secondary_start >= secondary_end {
                     continue;
                 }
@@ -881,7 +881,7 @@ mod tests {
 
     #[test]
     fn rejection_diagnostics_count_first_failure_at_each_visited_depth() {
-        let source: Vec<Surfel> = (0..12)
+        let source: Vec<Surfel> = (0..20)
             .map(|index| {
                 surfel(
                     Vec3::new(index as f32 * 0.001, 0.0, 0.0),
@@ -891,9 +891,9 @@ mod tests {
                 )
             })
             .collect();
-        // Keep this mixed-material fixture above the nine-source collapse
+        // Keep this mixed-material fixture above the seventeen-source collapse
         // minimum so material mismatch remains the first failing gate.
-        let tree = SurfelClusterTree::build(&source, build_config(12)).unwrap();
+        let tree = SurfelClusterTree::build(&source, build_config(20)).unwrap();
         let normal = tree.select(view(), SelectionConfig::default()).unwrap();
         assert!(normal.stats.rejections_by_depth.is_empty());
 
@@ -945,10 +945,10 @@ mod tests {
     }
 
     #[test]
-    fn subpixel_planar_uniform_material_cluster_collapses() {
+    fn subpixel_planar_uniform_material_cluster_emits_sixteen_source_proxies() {
         let source: Vec<Surfel> = (0..4)
             .flat_map(|y| {
-                (0..4).map(move |x| {
+                (0..5).map(move |x| {
                     surfel(
                         Vec3::new(x as f32 * 0.006, y as f32 * 0.006, 0.0),
                         Vec3::new(0.0, 0.0, 1.0),
@@ -960,7 +960,7 @@ mod tests {
             .collect();
         let tree = SurfelClusterTree::build(&source, build_config(4)).unwrap();
         let result = tree.select(view(), SelectionConfig::default()).unwrap();
-        assert_eq!(result.surfels.len(), 8);
+        assert_eq!(result.surfels.len(), 16);
         assert_eq!(result.stats.collapsed_clusters, 1);
         assert_eq!(result.stats.represented_surfels, source.len());
         assert!(result.surfels.iter().all(|item| item.material_id == 7));
@@ -983,8 +983,8 @@ mod tests {
     }
 
     #[test]
-    fn clusters_with_fewer_than_nine_sources_remain_at_full_density() {
-        let source: Vec<Surfel> = (0..8)
+    fn clusters_with_fewer_than_seventeen_sources_remain_at_full_density() {
+        let source: Vec<Surfel> = (0..16)
             .map(|index| {
                 surfel(
                     Vec3::new(index as f32 * 0.002, 0.0, 0.0),
@@ -994,7 +994,7 @@ mod tests {
                 )
             })
             .collect();
-        let tree = SurfelClusterTree::build(&source, build_config(8)).unwrap();
+        let tree = SurfelClusterTree::build(&source, build_config(16)).unwrap();
         let result = tree.select(view(), SelectionConfig::default()).unwrap();
         assert_eq!(result.surfels, source);
         assert_eq!(result.stats.collapsed_clusters, 0);
