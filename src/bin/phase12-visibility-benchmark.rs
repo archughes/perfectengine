@@ -499,11 +499,11 @@ fn benchmark_fixture(
     let tree_build_ms = tree_started.elapsed().as_secs_f64() * 1000.0;
 
     let fixed_config = SelectionConfig {
-        target_projected_diameter_pixels: 0.000_001,
+        maximum_proxy_coverage_error_pixels: 0.000_001,
         ..SelectionConfig::default()
     };
     let adaptive_config = SelectionConfig {
-        target_projected_diameter_pixels: target_pixels,
+        maximum_proxy_coverage_error_pixels: target_pixels,
         maximum_depth_span_world_units: maximum_depth_span,
         minimum_normal_cosine,
         ..SelectionConfig::default()
@@ -512,7 +512,7 @@ fn benchmark_fixture(
     println!();
     println!("fixture={name}");
     println!(
-        "source_surfels={} source_bytes={} hierarchy_nodes={} projection_scale={projection_scale:.5} target_pixels={target_pixels:.3} maximum_depth_span={maximum_depth_span:.5} minimum_normal_cosine={minimum_normal_cosine:.5} hierarchy_build_ms={tree_build_ms:.3}",
+        "source_surfels={} source_bytes={} hierarchy_nodes={} projection_scale={projection_scale:.5} max_proxy_coverage_error_px={target_pixels:.3} maximum_depth_span={maximum_depth_span:.5} minimum_normal_cosine={minimum_normal_cosine:.5} hierarchy_build_ms={tree_build_ms:.3}",
         surfels.len(),
         surfels.len() * size_of::<Surfel>(),
         tree.cluster_count(),
