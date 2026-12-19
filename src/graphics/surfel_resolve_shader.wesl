@@ -22,6 +22,11 @@ struct Uniforms {
     ref_y: f32,
     ref_z: f32,
     z_offset: f32,
+    lighting_model: u32,
+    padding0: u32,
+    padding1: u32,
+    padding2: u32,
+    padding3: u32,
 };
 
 struct TransformedSurfel {
@@ -31,6 +36,12 @@ struct TransformedSurfel {
     axis_u: vec4<f32>,
     axis_v: vec4<f32>,
     color: vec4<f32>,
+    material_id: vec4<u32>,
+};
+
+struct Material {
+    base_color_opacity: vec4<f32>,
+    surface: vec4<f32>,
 };
 
 struct BatchParams {
@@ -45,21 +56,122 @@ struct BatchParams {
 @group(0) @binding(2) var<storage, read_write> owner_buffer: array<atomic<u32>>;
 @group(0) @binding(3) var<storage, read_write> output_image: array<u32>;
 @group(0) @binding(4) var<uniform> batch: BatchParams;
+@group(0) @binding(5) var<storage, read> materials: array<Material>;
+
+fn smith_ggx_g1(n_dot_direction: f32, alpha: f32) -> f32 {
+    let cosine = clamp(n_dot_direction, 0.0, 1.0);
+    let alpha_squared = alpha * alpha;
+    let root = sqrt(max(
+        alpha_squared + (1.0 - alpha_squared) * cosine * cosine,
+        0.0
+    ));
+    return (2.0 * cosine) / max(cosine + root, 1.0e-6);
+}
+
+fn shade_ggx(
+    position: vec3<f32>,
+    normal_input: vec3<f32>,
+    view_position: vec3<f32>,
+    light_position: vec3<f32>,
+    light_intensity: f32,
+    base_color: vec3<f32>,
+    surface: vec4<f32>
+) -> vec3<f32> {
+    let clamped_base_color = clamp(base_color, vec3<f32>(0.0), vec3<f32>(1.0));
+    let to_light = light_position - position;
+    let distance = length(to_light);
+    let to_view = view_position - position;
+    let view_distance = length(to_view);
+    if (distance <= 1.0e-6 || view_distance <= 1.0e-6) {
+        return vec3<f32>(0.0);
+    }
+
+    let normal = normalize(normal_input);
+    let light_direction = to_light / distance;
+    let view_direction = to_view / view_distance;
+    let n_dot_l = clamp(dot(normal, light_direction), 0.0, 1.0);
+    let n_dot_v = clamp(dot(normal, view_direction), 0.0, 1.0);
+    if (n_dot_l <= 0.0 || n_dot_v <= 0.0) {
+        return vec3<f32>(0.0);
+    }
+
+    let half_sum = view_direction + light_direction;
+    let half_length = length(half_sum);
+    if (half_length <= 1.0e-6) {
+        return vec3<f32>(0.0);
+    }
+    let half_vector = half_sum / half_length;
+    let n_dot_h = clamp(dot(normal, half_vector), 0.0, 1.0);
+    let v_dot_h = clamp(dot(view_direction, half_vector), 0.0, 1.0);
+
+    let perceptual_roughness = max(surface.x, 0.045);
+    let alpha = perceptual_roughness * perceptual_roughness;
+    let alpha_squared = alpha * alpha;
+    let distribution_denominator = n_dot_h * n_dot_h * (alpha_squared - 1.0) + 1.0;
+    let distribution = alpha_squared
+        / max(3.141592653589793 * distribution_denominator * distribution_denominator, 1.0e-8);
+
+    let geometry_view = smith_ggx_g1(n_dot_v, alpha);
+    let geometry_light = smith_ggx_g1(n_dot_l, alpha);
+    let geometry = geometry_view * geometry_light;
+
+    let metallic = clamp(surface.y, 0.0, 1.0);
+    let specular_control = clamp(surface.z, 0.0, 1.0);
+    let dielectric_f0 = 0.04 * specular_control;
+    let f0 = vec3<f32>(dielectric_f0) * (1.0 - metallic) + clamped_base_color * metallic;
+    let one_minus_v_dot_h = 1.0 - v_dot_h;
+    let fresnel_weight = one_minus_v_dot_h * one_minus_v_dot_h
+        * one_minus_v_dot_h * one_minus_v_dot_h * one_minus_v_dot_h;
+    let fresnel = f0 + (vec3<f32>(1.0) - f0) * fresnel_weight;
+
+    let diffuse = clamped_base_color * (1.0 - metallic) * (vec3<f32>(1.0) - fresnel)
+        / 3.141592653589793;
+    let specular_scale = distribution * geometry
+        / max(4.0 * n_dot_v * n_dot_l, 1.0e-6);
+    let specular = fresnel * specular_scale;
+    let attenuation = clamp(max(light_intensity, 0.0) / max(distance, 1.0e-6), 0.0, 1.0);
+    return (diffuse + specular) * n_dot_l * attenuation;
+}
 
 fn shade(surfel: TransformedSurfel) -> u32 {
     let position = surfel.world_position_radius.xyz;
     let normal = surfel.world_normal.xyz;
-    let to_light = vec3<f32>(uniforms.light_x, uniforms.light_y, uniforms.light_z) - position;
-    let distance_sq = dot(to_light, to_light);
-    let inverse_distance = inverseSqrt(max(distance_sq, 1.17549435e-38));
-    let diffuse = max(dot(normal, to_light) * inverse_distance, 0.0);
-    let attenuation = clamp(max(uniforms.intensity, 0.0) * inverse_distance, 0.0, 1.0);
-    let brightness = 0.18 + 0.82 * diffuse * attenuation;
-    let rgb = clamp(surfel.color.rgb * brightness, vec3<f32>(0.0), vec3<f32>(1.0));
+    var base_color = surfel.color.rgb;
+    var opacity = surfel.color.a;
+    var surface = vec4<f32>(1.0, 0.0, 0.0, 0.0);
+    if (surfel.material_id.x != 0xffffffffu) {
+        let material = materials[surfel.material_id.x];
+        base_color = material.base_color_opacity.rgb;
+        opacity = material.base_color_opacity.a;
+        surface = material.surface;
+    }
+
+    var rgb: vec3<f32>;
+    if (uniforms.lighting_model == 1u) {
+        rgb = shade_ggx(
+            position,
+            normal,
+            vec3<f32>(uniforms.camera_x, uniforms.camera_y, uniforms.camera_z),
+            vec3<f32>(uniforms.light_x, uniforms.light_y, uniforms.light_z),
+            uniforms.intensity,
+            base_color,
+            surface
+        );
+    } else {
+        let to_light = vec3<f32>(uniforms.light_x, uniforms.light_y, uniforms.light_z) - position;
+        let distance_sq = dot(to_light, to_light);
+        let inverse_distance = inverseSqrt(max(distance_sq, 1.17549435e-38));
+        let diffuse = max(dot(normal, to_light) * inverse_distance, 0.0);
+        let attenuation = clamp(max(uniforms.intensity, 0.0) * inverse_distance, 0.0, 1.0);
+        let brightness = 0.18 + 0.82 * diffuse * attenuation;
+        rgb = base_color * brightness;
+    }
+
+    rgb = clamp(rgb, vec3<f32>(0.0), vec3<f32>(1.0));
     let red = u32(rgb.r * 255.0);
     let green = u32(rgb.g * 255.0);
     let blue = u32(rgb.b * 255.0);
-    let alpha = u32(clamp(surfel.color.a, 0.0, 1.0) * 255.0);
+    let alpha = u32(clamp(opacity, 0.0, 1.0) * 255.0);
     // SDL RGBA8888 on little-endian hosts stores bytes as A,B,G,R.
     return (red << 24u) | (green << 16u) | (blue << 8u) | alpha;
 }

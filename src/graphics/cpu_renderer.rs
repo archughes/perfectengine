@@ -1,16 +1,10 @@
-use std::time::Instant;
-use sdl2::{pixels::PixelFormatEnum, render::TextureCreator, video::WindowContext};
+use super::operations::Operations;
 use crate::{
     graphics::hud::draw_hud,
-    types::{
-        hud::HudState,
-        light::Light,
-        pixel::Pixel,
-        renderer::Renderer,
-        view_state::ViewState,
-    },
+    types::{hud::HudState, light::Light, pixel::Pixel, renderer::Renderer, view_state::ViewState},
 };
-use super::operations::Operations;
+use sdl2::{pixels::PixelFormatEnum, render::TextureCreator, video::WindowContext};
+use std::time::Instant;
 
 pub struct CpuRenderer<'a> {
     canvas: sdl2::render::Canvas<sdl2::video::Window>,
@@ -117,8 +111,7 @@ pub fn render_cpu_frame(
 ) -> Vec<u8> {
     let size = canvas_width as usize * canvas_height as usize;
     let mut pixel_map: Vec<i32> = vec![-1; size];
-    let mut pixel_transformations: Vec<(f32, f32, f32)> =
-        Vec::with_capacity(pixels.len());
+    let mut pixel_transformations: Vec<(f32, f32, f32)> = Vec::with_capacity(pixels.len());
     let mut depth_buffer = vec![-f32::INFINITY; size];
 
     for (i, pixel) in pixels.iter().enumerate() {
@@ -205,11 +198,7 @@ pub fn render_cpu_frame(
 #[cfg(test)]
 mod tests {
     use super::render_cpu_frame;
-    use crate::types::{
-        light::Light,
-        pixel::Pixel,
-        view_state::ViewState,
-    };
+    use crate::types::{light::Light, pixel::Pixel, view_state::ViewState};
 
     fn view_state() -> ViewState {
         ViewState {

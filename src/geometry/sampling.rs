@@ -7,9 +7,18 @@ use super::implicit::{FieldError, FieldProgram, FieldSample, Vec3};
 pub const LEGACY_PIXEL_FOOTPRINT_SCALE: f32 = 0.65;
 
 const EDGE_INDICES: [(usize, usize); 12] = [
-    (0, 1), (2, 3), (4, 5), (6, 7),
-    (0, 2), (1, 3), (4, 6), (5, 7),
-    (0, 4), (1, 5), (2, 6), (3, 7),
+    (0, 1),
+    (2, 3),
+    (4, 5),
+    (6, 7),
+    (0, 2),
+    (1, 3),
+    (4, 6),
+    (5, 7),
+    (0, 4),
+    (1, 5),
+    (2, 6),
+    (3, 7),
 ];
 
 /// Object-local axis-aligned bounds used to limit adaptive field sampling.
@@ -21,13 +30,19 @@ pub struct Aabb {
 
 impl Aabb {
     pub fn new(min: Vec3, max: Vec3) -> Result<Self, SamplingError> {
-        let finite = min.x.is_finite() && min.y.is_finite() && min.z.is_finite()
-            && max.x.is_finite() && max.y.is_finite() && max.z.is_finite();
+        let finite = min.x.is_finite()
+            && min.y.is_finite()
+            && min.z.is_finite()
+            && max.x.is_finite()
+            && max.y.is_finite()
+            && max.z.is_finite();
         if !finite || min.x >= max.x || min.y >= max.y || min.z >= max.z {
             return Err(SamplingError::InvalidBounds);
         }
         let extent = max - min;
-        if !extent.x.is_finite() || !extent.y.is_finite() || !extent.z.is_finite()
+        if !extent.x.is_finite()
+            || !extent.y.is_finite()
+            || !extent.z.is_finite()
             || !extent.length().is_finite()
         {
             return Err(SamplingError::InvalidBounds);
@@ -197,20 +212,12 @@ impl SamplingResult {
     /// The legacy renderer has no normal or material system, so normals are
     /// intentionally discarded and callers provide the material-to-RGBA map.
     /// The surfel diameter is multiplied by the empirical legacy footprint scale.
-    pub fn to_pixels<F>(
-        &self,
-        object_id: u32,
-        material_color: F,
-    ) -> Vec<crate::types::pixel::Pixel>
+    pub fn to_pixels<F>(&self, object_id: u32, material_color: F) -> Vec<crate::types::pixel::Pixel>
     where
         F: FnMut(u32) -> [f32; 4],
     {
-        self.to_pixels_with_footprint_scale(
-            object_id,
-            LEGACY_PIXEL_FOOTPRINT_SCALE,
-            material_color,
-        )
-        .expect("the built-in legacy footprint scale is valid")
+        self.to_pixels_with_footprint_scale(object_id, LEGACY_PIXEL_FOOTPRINT_SCALE, material_color)
+            .expect("the built-in legacy footprint scale is valid")
     }
 
     /// Converts surfels with an explicit multiplier for controlled comparisons.
@@ -483,11 +490,7 @@ impl SamplingState<'_> {
         ]
     }
 
-    fn project_to_surface(
-        &self,
-        seed: Vec3,
-        cell: Aabb,
-    ) -> Result<Option<Vec3>, SamplingError> {
+    fn project_to_surface(&self, seed: Vec3, cell: Aabb) -> Result<Option<Vec3>, SamplingError> {
         let residual_tolerance = (self.config.target_error * 1.0e-4).max(1.0e-6);
         let mut position = seed;
 
@@ -534,8 +537,7 @@ impl SamplingState<'_> {
             });
         }
 
-        self.maximum_surface_residual =
-            self.maximum_surface_residual.max(sample.value.abs());
+        self.maximum_surface_residual = self.maximum_surface_residual.max(sample.value.abs());
         self.surfels.push(Surfel {
             position,
             normal,
@@ -544,7 +546,6 @@ impl SamplingState<'_> {
         });
         Ok(())
     }
-
 }
 
 fn quantize(value: f32, origin: f32, bin_width: f32) -> Result<i64, SamplingError> {
@@ -557,7 +558,9 @@ fn quantize(value: f32, origin: f32, bin_width: f32) -> Result<i64, SamplingErro
 
 #[cfg(test)]
 mod tests {
-    use super::{Aabb, AdaptiveSurfelSampler, SamplerConfig, SamplingError, LEGACY_PIXEL_FOOTPRINT_SCALE};
+    use super::{
+        Aabb, AdaptiveSurfelSampler, LEGACY_PIXEL_FOOTPRINT_SCALE, SamplerConfig, SamplingError,
+    };
     use crate::geometry::implicit::{FieldProgram, Vec3};
 
     fn bounds(radius: f32) -> Aabb {
@@ -576,13 +579,15 @@ mod tests {
         assert!(!surfels.is_empty(), "sampler returned no surfels");
         for surfel in surfels {
             let residual = field.sample(surfel.position).unwrap().value.abs();
-            assert!(residual <= tolerance, "surface residual {residual} exceeded {tolerance}");
+            assert!(
+                residual <= tolerance,
+                "surface residual {residual} exceeded {tolerance}"
+            );
             let normal_length = surfel.normal.length();
             assert!((normal_length - 1.0).abs() <= 1.0e-3);
             assert!(surfel.radius > 0.0);
         }
     }
-
 
     fn fibonacci_directions(count: usize) -> Vec<Vec3> {
         let golden_angle = 2.399_963_1_f32;
@@ -656,10 +661,15 @@ mod tests {
         assert_eq!(pixels.len(), result.surfels.len());
         for (pixel, surfel) in pixels.iter().zip(result.surfels.iter()) {
             assert_eq!(pixel.id, 42);
-            assert_eq!((pixel.x, pixel.y, pixel.z),
-                (surfel.position.x, surfel.position.y, surfel.position.z));
+            assert_eq!(
+                (pixel.x, pixel.y, pixel.z),
+                (surfel.position.x, surfel.position.y, surfel.position.z)
+            );
             assert_eq!((pixel.r, pixel.g, pixel.b, pixel.a), (0.1, 0.2, 0.3, 0.4));
-            assert_eq!(pixel.size_factor, surfel.radius * 2.0 * LEGACY_PIXEL_FOOTPRINT_SCALE);
+            assert_eq!(
+                pixel.size_factor,
+                surfel.radius * 2.0 * LEGACY_PIXEL_FOOTPRINT_SCALE
+            );
         }
     }
 
@@ -702,9 +712,7 @@ mod tests {
     fn sphere_samples_cover_a_deterministic_direction_set() {
         let sphere = FieldProgram::sphere(Vec3::ZERO, 1.0, 1).unwrap();
         let target_error = 0.25;
-        let result = sampler(target_error)
-            .sample(&sphere, bounds(1.5))
-            .unwrap();
+        let result = sampler(target_error).sample(&sphere, bounds(1.5)).unwrap();
 
         for x in -1..=1 {
             for y in -1..=1 {
@@ -743,16 +751,9 @@ mod tests {
 
     #[test]
     fn rounded_box_sampling_tracks_rounded_surface() {
-        let rounded_box = FieldProgram::rounded_box(
-            Vec3::ZERO,
-            Vec3::new(0.8, 0.6, 0.5),
-            0.15,
-            3,
-        )
-        .unwrap();
-        let result = sampler(0.25)
-            .sample(&rounded_box, bounds(1.2))
-            .unwrap();
+        let rounded_box =
+            FieldProgram::rounded_box(Vec3::ZERO, Vec3::new(0.8, 0.6, 0.5), 0.15, 3).unwrap();
+        let result = sampler(0.25).sample(&rounded_box, bounds(1.2)).unwrap();
 
         assert_surface_samples(&rounded_box, &result.surfels, 2.0e-5);
         assert!(result.surfels.iter().any(|s| s.normal.x.abs() > 0.95));
@@ -762,21 +763,12 @@ mod tests {
     #[test]
     fn rounded_box_face_has_interior_surfel_coverage() {
         let target_error = 0.25;
-        let field = FieldProgram::rounded_box(
-            Vec3::ZERO,
-            Vec3::new(1.0, 1.0, 1.0),
-            0.0,
-            3,
-        )
-        .unwrap();
+        let field =
+            FieldProgram::rounded_box(Vec3::ZERO, Vec3::new(1.0, 1.0, 1.0), 0.0, 3).unwrap();
         let result = sampler(target_error)
             .sample(
                 &field,
-                Aabb::new(
-                    Vec3::new(-1.5, -1.5, -1.5),
-                    Vec3::new(1.5, 1.5, 1.5),
-                )
-                .unwrap(),
+                Aabb::new(Vec3::new(-1.5, -1.5, -1.5), Vec3::new(1.5, 1.5, 1.5)).unwrap(),
             )
             .unwrap();
 
@@ -797,30 +789,19 @@ mod tests {
 
     #[test]
     fn capsule_sampling_tracks_curved_surface() {
-        let capsule = FieldProgram::capsule(
-            Vec3::new(0.0, -0.5, 0.0),
-            Vec3::new(0.0, 0.5, 0.0),
-            0.4,
-            9,
-        )
-        .unwrap();
-        let result = sampler(0.2)
-            .sample(&capsule, bounds(1.0))
-            .unwrap();
+        let capsule =
+            FieldProgram::capsule(Vec3::new(0.0, -0.5, 0.0), Vec3::new(0.0, 0.5, 0.0), 0.4, 9)
+                .unwrap();
+        let result = sampler(0.2).sample(&capsule, bounds(1.0)).unwrap();
 
         assert_surface_samples(&capsule, &result.surfels, 2.0e-5);
         assert!(result.surfels.iter().all(|s| s.material_id == 9));
     }
 
-
     #[test]
     fn rounded_box_surfel_normals_point_outward() {
-        let field = FieldProgram::rounded_box(
-            Vec3::ZERO,
-            Vec3::new(0.8, 0.6, 0.5),
-            0.15,
-            3,
-        ).unwrap();
+        let field =
+            FieldProgram::rounded_box(Vec3::ZERO, Vec3::new(0.8, 0.6, 0.5), 0.15, 3).unwrap();
         let result = sampler(0.25).sample(&field, bounds(1.2)).unwrap();
         for surfel in &result.surfels {
             assert!(
@@ -841,11 +822,16 @@ mod tests {
             Vec3::new(0.0, upper, 0.0),
             0.4,
             9,
-        ).unwrap();
+        )
+        .unwrap();
         let result = sampler(0.2).sample(&field, bounds(1.0)).unwrap();
         for surfel in &result.surfels {
             let axis_y = surfel.position.y.clamp(lower, upper);
-            let radial = Vec3::new(surfel.position.x, surfel.position.y - axis_y, surfel.position.z);
+            let radial = Vec3::new(
+                surfel.position.x,
+                surfel.position.y - axis_y,
+                surfel.position.z,
+            );
             assert!(
                 radial.dot(surfel.normal) > 0.35 * radial.length(),
                 "capsule normal is not outward from segment axis"
@@ -866,16 +852,16 @@ mod tests {
         for surfel in &union_result.surfels {
             let left_radial = surfel.position - left_center;
             let right_radial = surfel.position - right_center;
-            let radial = if surfel.material_id == 11 { left_radial } else { right_radial };
+            let radial = if surfel.material_id == 11 {
+                left_radial
+            } else {
+                right_radial
+            };
             assert!(radial.dot(surfel.normal) > 0.3 * radial.length());
         }
 
-        let intersection_left = FieldProgram::sphere(
-            Vec3::new(-0.25, 0.0, 0.0), 0.55, 41
-        ).unwrap();
-        let intersection_right = FieldProgram::sphere(
-            Vec3::new(0.25, 0.0, 0.0), 0.55, 42
-        ).unwrap();
+        let intersection_left = FieldProgram::sphere(Vec3::new(-0.25, 0.0, 0.0), 0.55, 41).unwrap();
+        let intersection_right = FieldProgram::sphere(Vec3::new(0.25, 0.0, 0.0), 0.55, 42).unwrap();
         let intersection = FieldProgram::intersection(intersection_left, intersection_right);
         let intersection_result = sampler(0.10).sample(&intersection, bounds(1.0)).unwrap();
         for surfel in &intersection_result.surfels {
@@ -903,7 +889,10 @@ mod tests {
             let alignment = radial.dot(surfel.normal);
             if surfel.material_id == 99 {
                 inner_count += 1;
-                assert!(alignment < -0.8, "cut-surface normal must point into the cavity");
+                assert!(
+                    alignment < -0.8,
+                    "cut-surface normal must point into the cavity"
+                );
             } else {
                 outer_count += 1;
                 assert!(alignment > 0.8, "outer-shell normal must point outward");
@@ -1062,5 +1051,4 @@ mod tests {
             target_error * 1.5,
         );
     }
-
 }
