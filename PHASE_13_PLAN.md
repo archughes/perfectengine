@@ -2,7 +2,7 @@
 
 **Branch:** `phase/13-materials-advanced-lighting`  
 **Base:** `main` at `73ac5723d344023ed1f4f92156b5cfa36d65a5d8`  
-**Status:** 13A and 13B are implemented; the user reports the release qualification run completed successfully on the NVIDIA GTX 650. Five CPU/native-WGPU material views produced identical opaque coverage (IoU 1.0 in every view) and very small image-byte differences. The 13C binary compiles and runs. The user reports `cargo fmt --check` clean. Five redundant-parentheses warnings in the qualification harness have been removed; a fresh build/test run is still required to verify the cleanup. Visual capture inspection remains required before freezing the parity tolerance.
+**Status:** 13A and 13B are implemented; the user reports the release qualification run completed successfully on the NVIDIA GTX 650. Five CPU/native-WGPU material views produced identical opaque coverage (IoU 1.0 in every view) and very small image-byte differences. The 13C binary compiles and runs. The user reran `cargo fmt --check` and `cargo test` successfully (103 passed, zero failed), then rebuilt and ran the release qualification binary without compiler warnings. The five-view GTX 650 run again produced exact CPU/GPU opaque coverage (IoU 1.0); visual capture inspection remains required before freezing the parity tolerance.
 **Production renderer:** native WGPU oriented surfels remain the no-argument default. Phase 13 must not regress or silently replace this path.
 
 ## Goal
@@ -52,7 +52,7 @@ The user successfully launched the Field Demo using both CPU and native WGPU wit
 
 The binary writes CPU, native-WGPU, and difference PNGs plus `material-qualification.json`. The report includes coverage IoU/recall/precision, mean and maximum byte error, overlapping-surface shading error, CPU frame time, GPU wall time including blocking readback, per-stage GPU timestamps when available, adapter information, material parameters, and estimated GPU buffer bytes. The user successfully ran the release binary on an NVIDIA GeForce GTX 650 (Vulkan, driver 475.14), with 399,859 source and prepared material surfels.
 
-**User-reported result (commit `571a06d289fa66f39908bdb58da320bf72355218`):** all five views had identical opaque coverage: CPU/GPU opaque counts matched, IoU/recall/precision were 1.00000000. Maximum byte errors were 1 (front), 1 (grazing), 21 (rotated), 1 (side), and 0 (back). Differing byte counts were 4, 2, 11, 506, and 0 respectively. Mean shading-byte errors on overlap were 0.00003273, 0.00001636, 0.00038624, 0.00406015, and 0.00000000. Mean CPU frame times were 83.31, 83.67, 85.28, 82.41, and 78.79 ms. Mean native-GPU frame times including blocking readback were 27.38, 31.51, 41.77, 26.98, and 29.87 ms. Across the five views, mean frame time was 82.69 ms CPU versus 31.50 ms GPU (2.62x lower GPU wall time, including readback). GPU timestamp queries were supported. Initial CPU preparation was 81.65 ms; GPU initialization/material upload was 858.53 ms. The reported GPU buffer estimate was 105,289,392 bytes (about 100.4 MiB).
+**User-reported result (commit `571a06d289fa66f39908bdb58da320bf72355218`):** all five views had identical opaque coverage: CPU/GPU opaque counts matched, IoU/recall/precision were 1.00000000. Maximum byte errors were 1 (front), 1 (grazing), 21 (rotated), 1 (side), and 0 (back). Differing byte counts were 4, 2, 11, 506, and 0 respectively. Mean shading-byte errors on overlap were 0.00003273, 0.00001636, 0.00038624, 0.00406015, and 0.00000000. Mean CPU frame times were 83.31, 83.67, 85.28, 82.41, and 78.79 ms. Mean native-GPU frame times including blocking readback were 27.38, 31.51, 41.77, 26.98, and 29.87 ms. Across the five views, mean frame time was 82.69 ms CPU versus 31.50 ms GPU (2.62x lower GPU wall time, including readback). GPU timestamp queries were supported. The latest rerun reported CPU preparation 79.82 ms and GPU initialization/material upload 1,056.84 ms. The reported GPU buffer estimate was 105,289,392 bytes (about 100.4 MiB). The five-view CPU wall-time means were 95.94, 85.61, 76.92, 76.88, and 76.66 ms; GPU wall-time means including blocking readback were 27.23, 31.98, 31.18, 44.63, and 26.95 ms. Across views this is 82.40 ms CPU versus 32.39 ms GPU, about 2.54x lower GPU wall time for this off-screen workload (not a presented-frame FPS claim).
 
 No pass tolerance is hard-coded. The differences are numerically small, but visually inspect the captures before freezing an acceptance tolerance, especially the rotated view's 21-byte outlier and the side view's 506 one-byte channel differences. Object rotations exercise the existing tangent frames, but isotropic GGX does not consume tangent direction, so anisotropic response remains explicitly deferred.
 
@@ -61,7 +61,7 @@ Run after the new binary passes local validation:
 cargo run --release --bin material-qualification -- --width 1280 --height 720 --warmup-frames 3 --measure-frames 16 --output-dir results/phase13/material-qualification --commit-sha "$(git rev-parse HEAD)" --build-profile release
 ```
 
-**Remaining 13C work:** inspect all five CPU/GPU/difference capture sets and rebuild and test after the formatting/warning cleanup. Do not infer visual review from the JSON metrics alone. Keep GGX opt-in until those captures are checked and the byte-error tolerance is explicitly recorded.
+**Remaining 13C work:** inspect all five CPU/GPU/difference capture sets. The user has now confirmed formatting, all 103 tests, and the release qualification rebuild/run; no compiler warnings appeared in the supplied build output. Do not infer visual review from the JSON metrics alone. Keep GGX opt-in until those captures are checked and the byte-error tolerance is explicitly recorded.
 
 ### 13D — Optional effects, separately gated
 
@@ -101,7 +101,7 @@ The material-aware source path is now:
 
 ## Next implementation task
 
-Inspect the generated 13C CPU/GPU/difference PNGs and JSON, then rebuild and test after the formatting/warning cleanup. After visual acceptance, record the explicit image tolerance and decide whether isotropic GGX is qualified. Keep GGX opt-in; do not start anisotropy, AO, shadows, or reflections until this review is complete.
+Inspect the generated 13C CPU/GPU/difference PNGs and JSON, then record the explicit image tolerance and decide whether isotropic GGX is qualified. The latest user-reported validation is 103 passing tests, clean `cargo fmt --check`, and a successful release qualification run with no compiler warnings in the build output. Keep GGX opt-in; do not start anisotropy, AO, shadows, or reflections until this review is complete.
 
 ## Phase 13A implementation contract
 
