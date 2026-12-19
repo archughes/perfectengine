@@ -72,7 +72,7 @@ The new collider research below is a separately scoped effort. It does not retro
 
 ### Phase 13 — Materials and Advanced Lighting
 
-**Status:** 13A material/light contracts and 13B opt-in isotropic GGX are implemented. The user reports the 13C release qualification run completed on an NVIDIA GTX 650: CPU/native-WGPU opaque coverage IoU was 1.0 in all five views, with small byte-level differences. The user has now confirmed clean `cargo fmt --check`, 103 passing tests, and a successful release qualification rebuild/run with no compiler warnings in the supplied output. Visual capture review and an explicit parity tolerance remain open. Visual capture review and an explicit parity tolerance remain open; legacy lighting remains the default.
+**Status:** 13A material/light contracts and 13B opt-in isotropic GGX are implemented. The user reports the 13C release qualification run completed on an NVIDIA GTX 650: CPU/native-WGPU opaque coverage IoU was 1.0 in all five views, with small byte-level differences. The user has now confirmed clean `cargo fmt --check`, 103 passing tests, and a successful release qualification rebuild/run with no compiler warnings in the supplied output. Visual capture review and an explicit parity tolerance remain open; legacy lighting remains the default. The qualification harness now emits a single 5×3 CPU/GPU/difference contact sheet to simplify capture review.
 
 **Goal:** develop a richer material and lighting model that takes advantage of oriented surface data.
 
@@ -84,6 +84,7 @@ The new collider research below is a separately scoped effort. It does not retro
 - Add reference scenes that isolate each lighting behavior and test overlapping-surface consistency.
 - 13C uses a five-sphere roughness sweep, shared-geometry dielectric/metal boundary, thin feature, and opaque/transparent overlap under fixed front, grazing, side, rotated, and back-light views.
 - Capture CPU, native WGPU, and difference images; report coverage metrics, byte errors, CPU frame time, GPU wall/stage timings, adapter details, and estimated buffer bytes.
+- Emit a half-resolution contact sheet with the five fixed views as rows and CPU/GPU/difference as columns; retain the full-resolution captures for any detailed follow-up.
 
 **Deliverables:** a documented material model, incremental lighting features, reference captures, and performance/quality measurements.
 
