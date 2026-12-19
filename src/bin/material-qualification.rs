@@ -758,8 +758,9 @@ fn main() {
 
 #[cfg(test)]
 mod tests {
-    use super::build_qualification_fixture;
-    use std::collections::BTreeSet;
+    use super::{build_qualification_fixture, save_review_contact_sheet};
+    use image::{Rgba, RgbaImage};
+    use std::{collections::BTreeSet, fs};
 
     #[test]
     fn qualification_fixture_covers_roughness_boundary_thin_and_transparency_cases() {
@@ -787,5 +788,38 @@ mod tests {
                 .opacity()
                 < 1.0
         );
+    }
+
+    #[test]
+    fn review_contact_sheet_uses_five_rows_and_three_columns() {
+        const VIEWS: [&str; 5] = ["front_key", "grazing_key", "rotated_key", "side_key", "back_key"];
+        const COLUMNS: [&str; 3] = ["cpu", "gpu", "difference"];
+        let output_directory = std::env::temp_dir().join(format!(
+            "perfectengine-material-review-{}",
+            std::process::id()
+        ));
+        fs::create_dir_all(&output_directory).unwrap();
+
+        for (row, view) in VIEWS.iter().enumerate() {
+            for (column, kind) in COLUMNS.iter().enumerate() {
+                let path = output_directory.join(format!("material-ggx-{view}-{kind}.png"));
+                RgbaImage::from_pixel(
+                    4,
+                    4,
+                    Rgba([row as u8, column as u8, 0, 255]),
+                )
+                .save(path)
+                .unwrap();
+            }
+        }
+
+        let contact_sheet = save_review_contact_sheet(&output_directory, 4, 4);
+        let image = image::open(&contact_sheet).unwrap().to_rgba8();
+        assert_eq!(image.dimensions(), (38, 58));
+        assert_eq!(image.get_pixel(8, 8).0, [0, 0, 0, 255]);
+        assert_eq!(image.get_pixel(18, 8).0, [0, 1, 0, 255]);
+        assert_eq!(image.get_pixel(28, 48).0, [4, 2, 0, 255]);
+
+        fs::remove_dir_all(output_directory).unwrap();
     }
 }
