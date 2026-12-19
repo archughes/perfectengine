@@ -23,6 +23,7 @@ use graphics::surfel_renderer::{
     MaterialRenderSurfel, ResolvedMaterialSurfel, SurfelFrameRenderer, SurfelVec3,
     resolve_material_surfel_records,
 };
+use image::{Rgba, RgbaImage, imageops::FilterType};
 use std::{collections::BTreeMap, env, fs, path::PathBuf, time::Instant};
 use types::{
     light::{Light, LightingModel},
@@ -433,6 +434,45 @@ fn save_frame(path: &PathBuf, width: u32, height: u32, frame: &[u8]) {
         .unwrap_or_else(|error| panic!("could not save {}: {error}", path.display()));
 }
 
+fn save_review_contact_sheet(output_directory: &PathBuf, width: u32, height: u32) -> PathBuf {
+    // A single half-scale atlas makes CPU/GPU/difference review practical to
+    // share while retaining the individual full-resolution captures.
+    const VIEWS: [&str; 5] = ["front_key", "grazing_key", "rotated_key", "side_key", "back_key"];
+    const COLUMNS: [&str; 3] = ["cpu", "gpu", "difference"];
+    const GUTTER: u32 = 8;
+
+    let tile_width = (width / 2).max(1);
+    let tile_height = (height / 2).max(1);
+    let sheet_width = tile_width * COLUMNS.len() as u32 + GUTTER * (COLUMNS.len() as u32 + 1);
+    let sheet_height = tile_height * VIEWS.len() as u32 + GUTTER * (VIEWS.len() as u32 + 1);
+    let mut sheet = RgbaImage::from_pixel(sheet_width, sheet_height, Rgba([24, 24, 24, 255]));
+
+    for (row, view) in VIEWS.iter().enumerate() {
+        for (column, kind) in COLUMNS.iter().enumerate() {
+            let filename = format!("material-ggx-{view}-{kind}.png");
+            let source_path = output_directory.join(&filename);
+            let source = image::open(&source_path)
+                .unwrap_or_else(|error| panic!("could not open {}: {error}", source_path.display()))
+                .to_rgba8();
+            let tile = image::imageops::resize(
+                &source,
+                tile_width,
+                tile_height,
+                FilterType::Triangle,
+            );
+            let x = GUTTER as i64 + column as i64 * (tile_width as i64 + GUTTER as i64);
+            let y = GUTTER as i64 + row as i64 * (tile_height as i64 + GUTTER as i64);
+            image::imageops::overlay(&mut sheet, &tile, x, y);
+        }
+    }
+
+    let path = output_directory.join("material-qualification-review.png");
+    sheet
+        .save(&path)
+        .unwrap_or_else(|error| panic!("could not save {}: {error}", path.display()));
+    path
+}
+
 fn timing_json(stats: TimingStats) -> String {
     format!(
         "{{\"mean\":{:.6},\"median\":{:.6},\"p95\":{:.6},\"max\":{:.6}}}",
@@ -613,6 +653,8 @@ fn run_qualification(
         ));
     }
 
+    let contact_sheet_path = save_review_contact_sheet(&output_directory, width, height);
+
     let material_records = materials.as_slice().iter().enumerate().map(|(index, material)| {
         format!(
             "{{\"id\":{},\"base_color\":[{:.6},{:.6},{:.6}],\"opacity\":{:.6},\"roughness\":{:.6},\"metallic\":{:.6},\"specular\":{:.6}}}",
@@ -651,6 +693,8 @@ fn run_qualification(
             "\"thin-rounded-strip\",",
             "\"opaque-plus-transparent-overlap\"",
             "],",
+            "\"review_contact_sheet_png\":{},",
+            "\"review_contact_sheet_layout\":\"rows=front,grazing,rotated,side,back; columns=CPU,GPU,difference; half-resolution tiles\",",
             "\"material_table\":[{}],",
             "\"tangent_frame_note\":\"The existing orthonormal surfel tangent frame is exercised through rotated views; isotropic GGX intentionally does not consume tangent direction. Anisotropic GGX remains deferred.\",",
             "\"parity_gate\":\"measurement-only; approve a byte-error tolerance after reviewing captures on the target adapter\",",
@@ -678,6 +722,7 @@ fn run_qualification(
         adapter.vendor_id,
         adapter.device_id,
         adapter.adapter_supports_timestamp_queries,
+        json_string(&contact_sheet_path.to_string_lossy()),
         material_records,
         view_reports.join(","),
     )
