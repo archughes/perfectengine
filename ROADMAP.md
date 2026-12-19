@@ -72,7 +72,7 @@ The new collider research below is a separately scoped effort. It does not retro
 
 ### Phase 13 — Materials and Advanced Lighting
 
-**Status:** 13A material/light contracts and 13B opt-in isotropic GGX are implemented. The user reports the 13C release qualification run completed on an NVIDIA GTX 650: CPU/native-WGPU opaque coverage IoU was 1.0 in all five views, with small byte-level differences. The user now reports `cargo fmt --check` clean; five redundant-parentheses warnings in the qualification harness have been removed and need a fresh build/test confirmation. Visual capture review and an explicit parity tolerance remain open; legacy lighting remains the default.
+**Status:** 13A material/light contracts and 13B opt-in isotropic GGX are implemented. The user reports the 13C release qualification run completed on an NVIDIA GTX 650: CPU/native-WGPU opaque coverage IoU was 1.0 in all five views, with small byte-level differences. The user has now confirmed clean `cargo fmt --check`, 103 passing tests, and a successful release qualification rebuild/run with no compiler warnings in the supplied output. Visual capture review and an explicit parity tolerance remain open. Visual capture review and an explicit parity tolerance remain open; legacy lighting remains the default.
 
 **Goal:** develop a richer material and lighting model that takes advantage of oriented surface data.
 
