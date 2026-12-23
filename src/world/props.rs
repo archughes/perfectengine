@@ -141,6 +141,12 @@ impl Crag {
         let offset = Vec3::new((seed % 97) as f32, 0.0, 0.0);
         shell
             .into_iter()
+            // Near an edge the sampler stops a little short of the surface.
+            .map(|(p, face)| {
+                let closer = p - face * self.distance(p);
+                (if self.distance(closer).abs() < self.distance(p).abs() { closer } else { p }, face)
+            })
+            .filter(|&(p, _)| self.distance(p).abs() < 0.25 * spacing)
             .map(|(p, face)| {
                 let level = p.dot(self.up);
                 let bed = self.slabs.iter().position(|slab| level < slab.high).unwrap_or(self.slabs.len() - 1);
@@ -787,8 +793,7 @@ mod tests {
             let skin = crag.skin(seed, 0.05);
             assert!(skin.len() > 1_500, "{}", skin.len());
             let off: Vec<f32> = skin.iter().map(|surfel| crag.distance(surfel.position).abs()).collect();
-            assert!(off.iter().all(|off| *off < 0.08));
-            assert!(off.iter().filter(|off| **off > 0.03).count() < skin.len() / 100);
+            assert!(off.iter().all(|off| *off < 0.03));
             // Mostly flat treads and upright faces, hardly anything between.
             let hard = skin.iter().filter(|surfel| !(0.45..0.8).contains(&surfel.normal.y.abs())).count();
             assert!(hard as f32 > 0.85 * skin.len() as f32, "{hard} of {}", skin.len());

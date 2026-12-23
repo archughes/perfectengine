@@ -307,7 +307,7 @@ pub fn crag_relief(x: f32, z: f32, ground: Slope, lump: f32, spacing: f32) -> Sl
     let (from, thick) = if bed - pair < THIN { (0.0, THIN) } else { (THIN, 1.0 - THIN) };
     let step = (bed - pair - from) / thick;
     // Risers get wider where samples are too far apart to catch them.
-    let riser = (1.6 * spacing * (bx * bx + bz * bz).sqrt() / thick).clamp(0.15, 1.0);
+    let riser = (2.2 * spacing * (bx * bx + bz * bz).sqrt() / thick).clamp(0.15, 1.0);
     const TREAD: f32 = 0.14;
     let climb = ((step - 1.0 + riser) / riser).max(0.0);
     let rate = TREAD + if climb > 0.0 { (1.0 - TREAD) / riser } else { 0.0 };

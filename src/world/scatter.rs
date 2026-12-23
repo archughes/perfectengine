@@ -229,7 +229,8 @@ pub fn dress_shore(terrain: &Terrain, palette: &Palette, seed: u64) -> Vec<Insta
         let chance = rng.unit();
         if (-4.2..-0.4).contains(&height) && rock > 0.35 && chance < 0.13 {
             // Tall enough to stand clear of the water it stands in.
-            let scale = rng.range(0.75, 1.15) + 0.12 * -height;
+            let tower = height < -1.2 && rng.unit() < 0.35;
+            let scale = rng.range(0.75, 1.15) * if tower { 1.9 } else { 1.0 } + 0.12 * -height;
             return upright(x, z, 0.3, scale, if rng.unit() < 0.6 { stack } else { slab }, rng);
         }
         ((0.4..6.5).contains(&height) && rock > 0.6 && chance < 0.16)

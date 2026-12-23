@@ -279,7 +279,7 @@ fn crag_relief(xz: vec2<f32>, ground: vec3<f32>, lump: f32, spacing: f32) -> vec
     let thick = select(1.0 - BED_THIN, BED_THIN, thin);
     let step = (bed.x - pair - start) / thick;
     // Risers get wider where samples are too far apart to catch them.
-    let riser = clamp(1.6 * spacing * length(bed.yz) / thick, 0.15, 1.0);
+    let riser = clamp(2.2 * spacing * length(bed.yz) / thick, 0.15, 1.0);
     let climb = max((step - 1.0 + riser) / riser, 0.0);
     let rate = 0.14 + select(0.0, 0.86 / riser, climb > 0.0);
     let level = pair + start + thick * (0.14 * step + 0.86 * climb);
@@ -544,8 +544,8 @@ fn terrain_surfel(entry: vec2<u32>, index: u32) -> Surfel {
         let uphill = surface.yz / steep;
         let high = terrain_surface(xz + uphill * radius, spacing).x;
         let low = terrain_surface(xz - uphill * radius, spacing).x;
-        let along = vec3<f32>(uphill.x * radius, (high - low) * 0.5, uphill.y * radius) * 1.08;
-        let across = vec3<f32>(uphill.y, 0.0, -uphill.x) * radius;
+        let along = vec3<f32>(uphill.x * radius, (high - low) * 0.5, uphill.y * radius) * 1.2;
+        let across = vec3<f32>(uphill.y, 0.0, -uphill.x) * radius * 1.2;
         let face = normalize(cross(along, across));
         return Surfel(vec3<f32>(xz.x, (high + low) * 0.5, xz.y), face * sign(face.y + 1.0e-6), along, across, MAT_TERRAIN | 0x80u);
     }
