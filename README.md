@@ -4,6 +4,18 @@ After <a href="https://rust-lang.org/tools/install/">setting up your rust enviro
 , just pull the code and run with: <br>
 `cargo run --release`
 
+## Surfel world
+
+A procedural island with growing trees, seasons, weather and a day-night cycle, drawn by compute shaders without a single triangle:
+
+`cargo run --release --bin world`
+
+<img src="./docs/world/summer.jpg" alt="Morning in the glade: an oak, a ruin, lanterns and birches in light shafts">
+
+See [WORLD.md](WORLD.md) for controls, scenes, how it works and measurements.
+
+## Original engine
+
 Command line arguments to be used:
 <ul>
     <li><b>gpu</b>: selects the legacy WGPU Pixel/WESL renderer</li>
@@ -15,6 +27,7 @@ Command line arguments to be used:
     <li><b>teapot-surfel</b>: renders the same MSH node set as oriented surfels</li>
     <li><b>fullscreen</b>: runs in fullscreen mode</li>
     <li><b>framerate</b>: shows framerate in the command line</li>
+    <li><b>fps=[limit]</b>: caps the frame rate (default 60)</li>
     <li><b>w=[width]</b>: sets the width</li>
     <li><b>h=[height]</b>: sets the height</li>
 </ul>

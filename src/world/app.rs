@@ -35,6 +35,7 @@ Output
   frames=N movie=DIR   save N numbered images
   bench=N           time N headless frames
 Quality and debugging
+  preset=low|high|ultra   low suits older GPUs; put it before other quality options
   lod=1.0           target surfel radius in pixels
   shadow=1536       shadow cascade resolution
   debug=clusters|surfels|normals|albedo|occlusion
@@ -188,6 +189,23 @@ impl Options {
             "movie" => self.movie = Some(value.into()),
             "frames" => self.frames = integer(value, 1, 100_000)?,
             "bench" => self.bench = Some(integer(value, 1, 100_000)?),
+            "preset" => {
+                self.quality = match value {
+                    "low" => Quality {
+                        lod_pixels: 1.7,
+                        shadow_resolution: 1024,
+                        shadow_lod_pixels: 5.0,
+                        ..Quality::default()
+                    },
+                    "high" => Quality::default(),
+                    "ultra" => Quality {
+                        lod_pixels: 0.75,
+                        shadow_resolution: 3072,
+                        ..Quality::default()
+                    },
+                    _ => return Err(format!("expected low, high or ultra, got '{value}'")),
+                }
+            }
             "lod" => self.quality.lod_pixels = positive(value, 0.1, 64.0)?,
             "shadow" => self.quality.shadow_resolution = integer(value, 64, 8192)?,
             "occlusion" => self.quality.occlusion_culling = switch(value)?,

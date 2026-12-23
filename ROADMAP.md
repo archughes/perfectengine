@@ -225,6 +225,10 @@ A complete custom physics solver is not required for a collider GO. It must earn
 - Phase 20 builds on the scene/asset pipeline and coordinates with both the adaptive renderer hierarchy (Phase 12) and whichever collision path survives Phase 18.
 - Do not restart the original skipped Phase 4 or Phase 5 as prerequisites. The new collision program is independently scoped and may end in NO-GO.
 
+## Parallel track: surfel world
+
+`src/world/` is a self-contained experiment outside the numbered phases. It does not change the default renderer or any phase gate. It does provide working evidence for several of them: GPU cluster LOD and occlusion culling (Phase 12), shadows and transmission (Phase 13), instanced shared assets (Phase 19), and scaling to a million instances (Phase 20). See [WORLD.md](WORLD.md).
+
 ## Immediate next step
 
 Qualify the Phase 12 deterministic cluster selector on the target Windows/Vulkan machine. Compare it against the fixed-density Phase 11 renderer on the same fixtures and camera/light views, add continuous camera sweeps for threshold stability, then measure the full cost including CPU selection, GPU input updates, rendering, and presentation. Do not promote the selector or change the default renderer until its image-error and end-to-end performance gates pass.

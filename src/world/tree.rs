@@ -610,11 +610,13 @@ impl Skeleton {
                 // Heartwood just under the bark plugs any pinhole between plates.
                 let core = radius * (0.93 - 1.5 * self.style.bark_depth);
                 let axis = (p2 - p1).normalized_or(UP);
-                let side = axis.cross(frame);
+                // The rings left `frame` square to the curve, not to the chord.
+                let across = (frame - axis * frame.dot(axis)).normalized_or(axis.any_perpendicular());
+                let side = axis.cross(across);
                 let size = (radius * 0.55).max(length * 0.4);
                 for step in 0..10 {
                     let angle = step as f32 * std::f32::consts::TAU / 10.0;
-                    let radial = frame * angle.cos() + side * angle.sin();
+                    let radial = across * angle.cos() + side * angle.sin();
                     for along in [0.25, 0.75] {
                         let center = p1.lerp(p2, along);
                         surfels.push(SourceSurfel {
