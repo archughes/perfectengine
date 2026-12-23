@@ -560,6 +560,22 @@ impl Sunder {
         dropped
     }
 
+    /// Lets a new copy of an asset fall where `instance` is. It lies, floats,
+    /// can be climbed and can be cut like any severed piece. False for what
+    /// has no solid shape.
+    pub fn drop_in(&mut self, instance: Instance) -> bool {
+        let Some(shape) = self.colliders.solid(instance.root) else { return false };
+        let kind = if matches!(shape, Shape::Limbs(_) | Shape::Boxes(_)) { Substance::Wood } else { Substance::Stone };
+        let Some(mut piece) = solid(shape, &[], instance.scale).map(|solid| assemble(&instance, Vec::new(), 0, &solid, kind)) else { return false };
+        piece.instance.flags &= !Instance::CUT;
+        self.pieces.push(piece);
+        if self.pieces() > MAX_PIECES {
+            self.forget_oldest(1);
+        }
+        self.refresh_loose();
+        true
+    }
+
     /// Stones thrown up by a landing.
     pub fn burst(&mut self, at: Vec3, strength: f32) {
         self.throw_rubble(at, UP * (2.5 * strength), 0.05 * strength);

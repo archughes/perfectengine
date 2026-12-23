@@ -8,7 +8,7 @@ A procedural island drawn entirely with oriented surfels. There is no triangle, 
 cargo run --release --bin world
 cargo run --release --bin world -- scene=grow
 cargo run --release --bin world -- scene=stress:1000000
-cargo run --release --bin world -- preset=low size=960x540     # older GPUs
+cargo run --release --bin world -- detail=low size=960x540     # older GPUs
 cargo run --release --bin world -- shot=winter.png season=2.1 hour=10
 cargo run --release --bin world -- help
 ```
@@ -17,29 +17,24 @@ cargo run --release --bin world -- help
 
 You are Argent, a silver android swordswoman. You start in a glade beside a formal garden, with her tea pavilion under the red umbrella.
 
-| Key | Action |
-|---|---|
-| Click, then mouse | look around (Esc releases, Esc again quits); wheel zooms |
-| `WASD` | run; `Ctrl` strolls |
-| `Shift` | sprint. Keep going and it builds into a surge of 38 m/s, trailing afterimages |
-| `Space` | jump; hold it to glide on the cape |
-| Stand, hold `Ctrl`, then `Space` | giant leap, about 40 m up. A surging run also jumps farther |
-| `F` | fly; `Space` and `C` go up and down |
-| Left click | cut whatever is in reach; keep clicking for a three-cut combination |
-| Right click | throw the cut up to 26 m |
-| `Q` | dash |
-| `E` | take tea, at the red umbrella. For 90 seconds afterwards she runs 25% faster, the boost fading over the last four |
-| `R` | start over with everything mended |
-| `B` | free camera |
+<!-- keys: made by `controls::markdown`, checked by a test -->
+@@KEYS@@
 
-| Key | World | Key | Engine |
-|---|---|---|---|
-| `[` `]` | time of day | `V` | cycle debug views |
-| `,` `.` | season | `1` `2` | less or more detail |
-| `-` `=` | wind | `O` `L` `G` | toggle occlusion culling, shadows, grass |
-| `;` `'` | clouds | `N` | regrow the tree (`scene=grow`) |
-| `T` | time-lapse: days and seasons fly by | `F2` | screenshot |
-| `P` | pause animation | `Tab` | hide the panel |
+Keys are positions, so WASD lies under the same fingers on every keyboard layout. Pressing a key slightly too early still counts: a jump just before landing, a dash just before the next is possible. When the window loses the keyboard, every key counts as released and the menu opens. No action needs `Ctrl`, `Alt`, `F5`, `F11`, `F12` or `Backspace`, because a browser would act on those itself.
+
+`Esc` opens the menu and stops time: Resume, Controls (this list, mouse speed, inverted mouse), Graphics, Restart and Quit. Restart and Quit ask once more. **Graphics** has one setting for speed, **Detail**: low, medium, high or ultra. **Surfel size** below it is the fine adjustment: larger surfels are fewer and faster. The time each frame takes is shown beside them.
+
+### Console
+
+The `` ` `` key opens a line to type in. `help` lists the commands, `help weather` explains one. `Tab` completes, `Up` brings back earlier lines, and a mistyped word gets the closest suggestion.
+
+@@CONSOLE@@
+
+Several commands fit on one line: `time dusk; weather storm; go beach`. The same line works for pictures:
+
+```
+cargo run --release --bin world -- shot=storm.png console='time dusk; weather storm; go torii'
+```
 
 To film the scripted tour (tea, sword practice, leap, surge, flight):
 
@@ -82,7 +77,7 @@ cargo run --release --bin world -- scene=grow age=0.02..1 orbit=0..70 frames=120
 
 `wildlife.rs` populates the surroundings of the viewer: gulls that wheel over the shore and rest on the beach, crabs, two parties of small songbirds, a herd of deer, butterflies and a shoal of fish. Like the character they are ordinary assets whose instances move, 320 in all.
 
-They think in fixed steps, so the same seed and time give the same animals at any frame rate. They flee from anyone who comes close, sooner from a runner, and from every cut. They cannot hurt, push or block you. Only the blade fells them: the animal falls, lies still and turns into petals, the rest of its group flees, and after a minute or two another one wanders in from out of sight. `R` brings all of them back. Birds and butterflies roost at night, and there are no butterflies in winter.
+They think in fixed steps, so the same seed and time give the same animals at any frame rate. They flee from anyone who comes close, sooner from a runner, and from every cut. They cannot hurt, push or block you. Only the blade fells them: the animal falls, lies still and turns into petals, the rest of its group flees, and after a minute or two another one wanders in from out of sight. Holding `R` brings all of them back, and so does `mend` in the console. Birds and butterflies roost at night, and there are no butterflies in winter.
 
 ## How it stays fast
 
@@ -146,5 +141,5 @@ Without a Vulkan device those three report `SKIPPED`.
 - Flower beds, bushes and grass cannot be cut.
 - Reflections only show what is on screen, plus clear sky.
 - Clouds have a skin and some backing, not a filled volume, so flying into one shows its layers.
-- Each traversal queue holds 2^20 clusters. The panel says so if a view overflows it; press `1`.
+- Each traversal queue holds 2^20 clusters. The status line says so if a view overflows it; press `F6`.
 - `stress:N` above about 2.7 million needs an adapter that allows storage bindings larger than 128 MiB. The island's surfels take 176 MB and are split over two bindings where one is too small.

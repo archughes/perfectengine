@@ -21,6 +21,7 @@ use super::asset::SurfelAsset;
 use super::camera::Camera;
 use super::clouds;
 use super::gpu::{Gpu, Slot};
+use super::overlay::Placement;
 use super::scatter::Instance;
 use super::scenes::{AssetSlot, World};
 use super::sunder::Edit;
@@ -52,7 +53,7 @@ const QUEUE_CAPACITY: u64 = 1 << 20;
 const QUEUE_BYTES: u64 = 16 + QUEUE_CAPACITY * 8;
 /// Uniform slots are spaced by the largest alignment Vulkan may demand.
 const UNIFORM_STRIDE: u64 = 256;
-pub const OVERLAY_SIZE: [u32; 2] = [560, 300];
+pub const OVERLAY_SIZE: [u32; 2] = [480, 340];
 const BLOOM_LEVELS: usize = 5;
 
 #[repr(C)]
@@ -396,6 +397,7 @@ pub struct WorldRenderer {
     sky_ambient_group: wgpu::BindGroup,
     sky: wgpu::TextureView,
     overlay: wgpu::TextureView,
+    placement: Placement,
     linear_clamp: wgpu::Sampler,
     previous: Option<ViewUniform>,
     parts: Vec<Instance>,
@@ -504,7 +506,7 @@ impl WorldRenderer {
         Ok(Self {
             gpu, quality, debug: DebugView::None, layouts, kernels, queues, scene, targets,
             globals, views, cascades, stages, ambient, sky_lut_group, sky_ambient_group,
-            sky, overlay, linear_clamp,
+            sky, overlay, placement: Placement::default(), linear_clamp,
             previous: None,
             parts: Vec::new(),
             clouds: Vec::new(),
@@ -591,7 +593,12 @@ impl WorldRenderer {
         true
     }
 
-    pub fn set_overlay(&self, rgba: &[u8]) {
+    /// A scale of 0 shows none.
+    pub fn set_overlay(&mut self, rgba: &[u8], placement: Placement) {
+        self.placement = placement;
+        if placement.scale == 0 {
+            return;
+        }
         self.gpu.queue.write_texture(
             self.overlay.texture().as_image_copy(),
             rgba,
@@ -767,7 +774,9 @@ impl WorldRenderer {
         }
         let history_valid = self.previous.is_some() && self.quality.temporal && self.debug == DebugView::None;
         queue.write_buffer(&self.stages, STAGE_TEMPORAL * UNIFORM_STRIDE, bytemuck::bytes_of(&[history_valid as u32, 0, 0, 0]));
-        queue.write_buffer(&self.stages, STAGE_PRESENT * UNIFORM_STRIDE, bytemuck::bytes_of(&[self.targets.stride, bgra as u32, 0, 0]));
+        queue.write_buffer(&self.stages, STAGE_PRESENT * UNIFORM_STRIDE, bytemuck::bytes_of(&[
+            self.targets.stride, bgra as u32, self.placement.origin[0] | self.placement.origin[1] << 16, self.placement.scale,
+        ]));
         self.previous = Some(view);
     }
 

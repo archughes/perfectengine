@@ -37,6 +37,9 @@ const DRAUGHT: f32 = 1.15;
 /// Leaving the ground this recently still counts as standing on it.
 const COYOTE_TIME: f32 = 0.12;
 
+/// A jump asked for this long before landing is made on landing.
+const JUMP_BUFFER: f32 = 0.13;
+
 /// What the player is asking for this frame.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Controls {
@@ -90,6 +93,8 @@ pub struct Player {
     pub quake: f32,
     airborne: f32,
     jump_held: bool,
+    /// Seconds for which a jump asked for a little too early still counts.
+    jump_due: f32,
     /// Height of the sea, which the tide moves.
     pub sea: f32,
 }
@@ -114,6 +119,7 @@ impl Player {
             quake: 0.0,
             airborne: 0.0,
             jump_held: false,
+            jump_due: 0.0,
             sea: 0.0,
         }
     }
@@ -126,12 +132,15 @@ impl Player {
         self.dash > 0.0
     }
 
-    /// Covers a dozen metres in the blink of an eye.
-    pub fn dash(&mut self, direction: Vec3) {
-        if self.recovery <= 0.0 {
+    /// Covers a dozen metres in the blink of an eye. False if it is too soon
+    /// after the last one.
+    pub fn dash(&mut self, direction: Vec3) -> bool {
+        let ready = self.recovery <= 0.0;
+        if ready {
             self.thrust = direction.normalized_or(-UP) * DASH_SPEED;
             (self.dash, self.recovery) = (DASH_TIME, 0.45);
         }
+        ready
     }
 
     pub fn toggle_flight(&mut self) {
@@ -161,6 +170,7 @@ impl Player {
         let approach = |rate: f32| 1.0 - (-rate * dt).exp();
         let was = self.gait;
         let depth = self.sea - self.position.y;
+        self.jump_due = if self.flying { 0.0 } else if controls.jump && !self.jump_held { JUMP_BUFFER } else { self.jump_due - dt };
 
         if self.flying {
             self.gait = Gait::Fly;
@@ -184,7 +194,8 @@ impl Player {
                     // A damped spring towards the floating depth.
                     let buoyancy = (depth - DRAUGHT).clamp(-0.4, 1.5) * 22.0 - self.velocity.y * 5.0;
                     self.velocity.y += buoyancy * dt;
-                    if controls.jump && !self.jump_held && depth < DRAUGHT + 0.25 {
+                    if self.jump_due > 0.0 && depth < DRAUGHT + 0.25 {
+                        self.jump_due = 0.0;
                         self.velocity.y = JUMP_SPEED * 0.8;
                         self.gait = Gait::Air;
                     }
@@ -199,19 +210,21 @@ impl Player {
                     let drag = 1.0 - 0.6 * smoothstep(0.2, DRAUGHT, depth);
                     let uphill = 1.0 - 0.45 * (-wish.dot(self.ground)).clamp(0.0, 1.0);
                     let wish = wish * (speed * drag * uphill);
-                    let k = approach(if wish == Vec3::ZERO { 12.0 } else { 8.0 });
+                    // Turning back on the spot takes hardly longer than setting off.
+                    let k = approach(if wish == Vec3::ZERO { 12.0 } else if wish.dot(self.velocity) < 0.0 { 15.0 } else { 11.0 });
                     self.velocity.x += (wish.x - self.velocity.x) * k;
                     self.velocity.z += (wish.z - self.velocity.z) * k;
                     self.velocity.y = 0.0;
                 }
                 _ => {
-                    let gliding = controls.jump && self.velocity.y < -0.5 && self.airborne > 0.25;
+                    // A tap just before landing asks for a jump, not for the cape.
+                    let gliding = controls.jump && self.jump_due <= 0.0 && self.velocity.y < -0.5 && self.airborne > 0.25;
                     // Momentum survives a leap; let go of sprint and it fades.
                     self.surge = (self.surge - dt * if controls.sprint { 0.05 } else { 0.6 }).max(0.0);
                     self.gait = if gliding { Gait::Glide } else { Gait::Air };
                     let speed = if gliding { GLIDE_SPEED + 24.0 * self.surge } else { RUN_SPEED.max(self.speed()) };
                     let wish = wish * speed;
-                    let k = approach(if gliding { 1.6 } else { 1.8 });
+                    let k = approach(if gliding { 1.6 } else { 2.8 });
                     if wish != Vec3::ZERO || gliding {
                         self.velocity.x += (wish.x - self.velocity.x) * k;
                         self.velocity.z += (wish.z - self.velocity.z) * k;
@@ -223,7 +236,8 @@ impl Player {
                     }
                 }
             }
-            if controls.jump && !self.jump_held && self.gait != Gait::Swim && self.airborne < COYOTE_TIME {
+            if self.jump_due > 0.0 && self.gait != Gait::Swim && self.airborne < COYOTE_TIME {
+                self.jump_due = 0.0;
                 // Speed carries upwards: the faster the run, the longer the flight.
                 let might = self.charge.max(0.62 * self.surge);
                 self.velocity.y = JUMP_SPEED + (MIGHTY_JUMP - JUMP_SPEED) * might;

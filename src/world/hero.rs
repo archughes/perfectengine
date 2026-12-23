@@ -2177,6 +2177,22 @@ impl Hero {
         &self.parts
     }
 
+    pub fn sword_drawn(&self) -> bool {
+        self.drawn > 0.0
+    }
+
+    /// Keeps the blade in her hand for now; without this it goes back by
+    /// itself a few seconds after a cut.
+    pub fn hold_sword(&mut self) {
+        self.drawn = self.drawn.max(0.5);
+        // None of her idle gestures suit a drawn blade.
+        self.idle = self.idle.min(0.8);
+    }
+
+    pub fn sheathe(&mut self) {
+        self.drawn = 0.0;
+    }
+
     /// Advances the animation to match how the player moves.
     pub fn animate(&mut self, dt: f32, player: &Player, look: (f32, f32), act: Act, tea: Option<&Tea>, terrain: &Terrain) {
         self.clock += dt;

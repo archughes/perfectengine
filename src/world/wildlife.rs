@@ -2999,6 +2999,48 @@ impl Wildlife {
         out
     }
 
+    /// Brings one animal of a kind here, whichever is farthest away. False if
+    /// there are none of that kind, or this is no place for one.
+    pub fn summon(&mut self, kind: &str, at: Vec3, terrain: &Terrain, colliders: &Colliders) -> bool {
+        let ground = terrain.surface(at.x, at.z).0;
+        let sites = self.sites.clone();
+        let here = Here {
+            terrain, colliders, sites: &sites, eye: self.eye, walker: None, alarms: &[],
+            night: self.night, winter: self.winter, wind: self.wind, time: self.clock,
+        };
+        macro_rules! farthest {
+            ($animals:expr) => {
+                $animals.iter_mut().max_by(|a, b| flat(a.at - at).length().total_cmp(&flat(b.at - at).length()))
+            };
+        }
+        match kind {
+            "crab" if self.shore.is_some() => {
+                let Some(crab) = farthest!(self.crabs) else { return false };
+                crab.at = Vec3::new(at.x, ground, at.z);
+                (crab.life, crab.target, crab.velocity, crab.over) = (Life::Well, crab.at, Vec3::ZERO, 0.0);
+                crab.up = terrain.normal(at.x, at.z);
+            }
+            "gull" if self.flocks[0].is_some() => {
+                let Some(gull) = farthest!(self.gulls) else { return false };
+                gull.at = Vec3::new(at.x, ground.max(0.0) + 6.0, at.z);
+                gull.velocity = toward(gull.yaw, 0.0) * CRUISE;
+                (gull.life, gull.mode, gull.fold, gull.timer, gull.startled) = (Life::Well, Flight::Soar, 0.0, 30.0, None);
+            }
+            "deer" if self.meadow.is_some() => {
+                let Some(deer) = farthest!(self.herd) else { return false };
+                deer.put(Vec3::new(at.x, ground, at.z), &here);
+                (deer.life, deer.fall.0) = (Life::Well, 0.0);
+            }
+            "butterfly" if !self.winter => {
+                let Some(butterfly) = farthest!(self.butterflies).filter(|butterfly| butterfly.home.is_some()) else { return false };
+                butterfly.at = Vec3::new(at.x, ground + 1.2, at.z);
+                (butterfly.life, butterfly.settled) = (Life::Well, false);
+            }
+            _ => return false,
+        }
+        true
+    }
+
     /// The animals as they look right now.
     pub fn instances(&self) -> impl Iterator<Item = Instance> + '_ {
         let blend = (self.lag / TICK).clamp(0.0, 1.0);
