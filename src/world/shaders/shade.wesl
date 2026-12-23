@@ -699,9 +699,13 @@ fn haze(origin: vec3<f32>, direction: vec3<f32>, distance: f32, noise: f32) -> H
     return Haze(light, through);
 }
 
-fn wave_normal(xz: vec2<f32>, distance: f32) -> vec3<f32> {
+// Adds the ripples too small for surfels to the slope of the water itself.
+fn wave_normal(water: vec3<f32>, xz: vec2<f32>, distance: f32) -> vec3<f32> {
+    if (water.y < 0.2) {
+        return water;
+    }
     let time = globals.wind.w;
-    var slope = swell(xz, distance / view.size.z * 4.0, globals.wind).yz;
+    var slope = -water.xz / water.y;
     var frequency = 0.31;
     var amplitude = 0.05 + 0.05 * globals.wind.z;
     var heading = globals.wind.xy;
@@ -756,11 +760,13 @@ fn reflect_scene(origin: vec3<f32>, direction: vec3<f32>, noise: f32) -> vec4<f3
     return vec4<f32>(0.0);
 }
 
-fn sea(origin: vec3<f32>, direction: vec3<f32>, distance: f32, beneath: vec3<f32>, bottom: f32, noise: f32) -> vec3<f32> {
+fn sea(origin: vec3<f32>, direction: vec3<f32>, distance: f32, beneath: vec3<f32>, bottom: f32, noise: f32, water: u32) -> vec3<f32> {
     let p = origin + direction * distance;
     let l = globals.light_direction.xyz;
     let wave = swell(p.xz, distance / view.size.z * 4.0, globals.wind);
-    let normal = wave_normal(p.xz, distance);
+    let surface = oct_decode((vec2<f32>(f32(water & 0xfffu), f32((water >> 12u) & 0xfffu)) - 2048.0) / 2047.0);
+    let surf = f32(water >> 24u) / 255.0;
+    let normal = wave_normal(surface, p.xz, distance);
     let v = -direction;
     let cosine = max(dot(normal, v), 0.02);
     let fresnel = 0.02 + 0.98 * pow(1.0 - cosine, 5.0);
@@ -804,15 +810,20 @@ fn sea(origin: vec3<f32>, direction: vec3<f32>, distance: f32, beneath: vec3<f32
     let spot = fract(lattice) - 0.25 - 0.5 * unit2(hash_u32(own));
     let round = smoothstep(0.42, 0.18, length(spot));
     color += sun * flash * round * 22.0 * (0.1 + fresnel) * smoothstep(0.0, 0.3, depth);
-    // Surf: bands of foam that wash up the beach and break apart in noise.
-    let shore = smoothstep(1.7, 0.0, depth);
+    // Surf: foam on whatever the breakers have churned, torn to lace as it
+    // settles, and a white hem where the water ends.
     let time = globals.wind.w;
-    let wash = sin(depth * 5.5 + time * 0.9 + 2.5 * noise2(p.xz * 0.07, 130u).x);
     let lace = 0.5 + 0.5 * noise2(p.xz * 1.6 + time * 0.12, 131u).x + 0.35 * noise2(p.xz * 5.1 - time * 0.1, 132u).x;
-    let foam = clamp(shore * smoothstep(0.25, 1.0, wash) * smoothstep(0.35, 0.95, lace)
-        + smoothstep(0.16, 0.0, depth) * smoothstep(0.2, 0.7, lace)
-        // White horses, where the wind is strong enough.
-        + smoothstep(0.62, 0.85, wave.w + 0.22 * lace + 0.25 * (globals.wind.z - 0.6)) * smoothstep(0.55, 0.95, lace) * exp(-distance * 0.004), 0.0, 1.0);
+    // White horses: bright along the crest, torn into lace and trailing off
+    // down the back of the wave in thin threads.
+    let wind = globals.wind.xy;
+    let q = vec2<f32>(dot(p.xz, wind) * 0.8, dot(p.xz, vec2<f32>(-wind.y, wind.x)));
+    let torn = 1.0 - abs(noise2(q * 1.9 + lace * 0.6, 133u).x) - 0.55 * abs(noise2(q * 5.3 + time * 0.25, 134u).x) - 0.35 * abs(noise2(q * 13.0, 135u).x);
+    let crest = smoothstep(0.5, 0.86, wave.w + 0.16 * lace + 0.22 * (globals.wind.z - 0.6));
+    let horses = crest * smoothstep(0.85 - 0.75 * crest, 1.0 - 0.35 * crest, torn);
+    let foam = clamp(smoothstep(0.95 - 1.25 * surf, 1.25 - 0.85 * surf, 0.6 * torn + 0.4 * lace)
+        + smoothstep(0.14, 0.0, depth) * smoothstep(0.2, 0.7, lace)
+        + horses * exp(-distance * 0.004), 0.0, 1.0);
     let foam_light = globals.light_color.rgb * max(l.y, 0.0) * visible / PI + ambient[2].rgb;
     return mix(color, foam_light * 0.75, foam * 0.85);
 }
@@ -823,7 +834,7 @@ fn debug_color(id: vec2<u32>, s: Surface, water: f32) -> vec3<f32> {
     var key = pixels[slot].x;
     if (water > 0.0) {
         let ray = normalize(pixel_ray(view, vec2<f32>(id) + 0.5));
-        let normal = wave_normal((view.position.xyz + ray * water).xz, water);
+        let normal = oct_decode((vec2<f32>(f32(waters[slot].x & 0xfffu), f32((waters[slot].x >> 12u) & 0xfffu)) - 2048.0) / 2047.0);
         if (globals.counts.w == 3u) {
             return normal * 0.5 + 0.5;
         }
@@ -885,7 +896,7 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
     }
     if (water > 0.0) {
         let bottom = select(-60.0, s.position.y - (origin.y + direction.y * water), covered);
-        color = sea(origin, direction, water, color, bottom, noise);
+        color = sea(origin, direction, water, color, bottom, noise, waters[id.y * size.x + id.x].x);
         distance = water;
     }
     if (distance > 9.0e5) {

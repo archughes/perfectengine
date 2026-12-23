@@ -9,7 +9,7 @@ import super::common::{
 import super::scene::{
     globals, view, fetch_surfel, accept_spare_lanes, entry_footprint, asset_look, grass_look, grass_color,
     terrain_surface, terrain_map, PROCEDURAL, KIND_TERRAIN, KIND_LEAVES, KIND_SNOW,
-    leaf_look, SurfelLook, previous_position, instances,
+    sea_rest, sea_point, leaf_look, SurfelLook, previous_position, instances,
 };
 
 struct ReadQueue {
@@ -201,4 +201,34 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
         extra,
         pixel.y
     );
+}
+
+@group(1) @binding(4) var<storage, read_write> waters: array<vec2<u32>>;
+
+// Replaces the identities in the sea's layer by the exact slope of the water
+// under each pixel (12 + 12 bits) and how much foam lies on it (8 bits).
+@compute @workgroup_size(8, 8)
+fn resolve_sea(@builtin(global_invocation_id) id: vec3<u32>) {
+    let size = vec2<u32>(view.size.xy);
+    if (any(id.xy >= size)) {
+        return;
+    }
+    let slot = id.y * size.x + id.x;
+    let pixel = waters[slot];
+    if (pixel.y == 0u) {
+        return;
+    }
+    let entry = first.entries[(pixel.x >> 6u) & 0x1ffffffu];
+    let rest = sea_rest(entry, pixel.x & 63u);
+    let ray = pixel_ray(view, vec2<f32>(id.xy) + 0.5);
+    let position = view.position.xyz + ray * (NEAR / bitcast<f32>(pixel.y));
+    // Walk from the surfel's middle to the pixel along the water itself.
+    let middle = sea_point(rest.xy, rest.z);
+    let to = position - middle.position;
+    let step = vec2<f32>(dot(to, middle.along_x) / dot(middle.along_x, middle.along_x), dot(to, middle.along_z) / dot(middle.along_z, middle.along_z));
+    let point = sea_point(rest.xy + clamp(step, vec2<f32>(-rest.z), vec2<f32>(rest.z)), rest.z);
+    var normal = normalize(cross(point.along_z, point.along_x));
+    normal *= select(1.0, -1.0, dot(normal, ray) > 0.0);
+    let packed = vec2<u32>(clamp(oct_encode(normal) * 2047.0 + 2048.0, vec2<f32>(0.0), vec2<f32>(4095.0)));
+    waters[slot].x = packed.x | (packed.y << 12u) | (u32(clamp(point.foam, 0.0, 1.0) * 255.0) << 24u);
 }
