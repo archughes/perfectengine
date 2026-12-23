@@ -41,7 +41,7 @@ impl Pool {
 
     /// Which way the rock's beds run.
     fn strike(&self) -> (f32, f32) {
-        let angle = 3.14 * lattice_noise(self.x * 0.37, self.z * 0.37, 219).0;
+        let angle = 3.2 * lattice_noise(self.x * 0.37, self.z * 0.37, 219).0;
         (angle.cos(), angle.sin())
     }
 
@@ -87,14 +87,13 @@ impl Pool {
             let t = (dx - ax * out * self.radius).hypot(dz - az * out * self.radius) / (size * self.radius * wobble);
             h = h.min(if t < 1.0 {
                 let t2 = t * t;
-                self.level - depth * (1.0 - t2 * t2) + (0.12 * bed * t2 + 0.035 * lumps * (1.0 - t2))
+                self.level - depth * (1.0 - t2 * t) + (0.1 * bed * t2 + 0.035 * lumps * (1.0 - t2))
             } else {
-                self.level + smoothstep(1.0, 1.12, t) * (rock - self.level)
+                self.level + smoothstep(1.0, 1.25, t) * (rock - self.level)
             });
         }
         let q = d / self.radius;
-        let rim = smoothstep(0.86, 1.0, q);
-        h = h.max(self.level - 2.0 + 2.14 * rim);
+        h = h.max(self.level + 0.12 - (1.0 - q).max(0.0) * self.radius * 1.1);
         let blend = smoothstep(self.radius + 1.1, self.radius + 4.0, d + 0.5 * noise(0.8, 213));
         h + (base - h) * blend
     }
@@ -231,11 +230,11 @@ impl Kind {
     fn habit(self) -> Habit {
         let (groups, members, spread, room, near, far, low, high, size) = match self {
             Self::Star => (3.5, (1, 1), 0.0, 0.13, 0.0, 0.85, -0.9, -0.03, (0.8, 1.2)),
-            Self::Anemone => (5.0, (7, 18), 0.24, 0.032, 0.0, 0.85, -0.6, -0.06, (0.6, 1.4)),
-            Self::Urchin => (4.0, (3, 9), 0.18, 0.036, 0.0, 0.8, -0.9, -0.1, (0.75, 1.2)),
-            Self::Mussels => (4.0, (8, 18), 0.22, 0.042, 0.4, 1.2, -0.12, 0.14, (0.75, 1.15)),
+            Self::Anemone => (3.0, (3, 9), 0.24, 0.032, 0.0, 0.85, -0.6, -0.06, (0.6, 1.4)),
+            Self::Urchin => (3.0, (2, 6), 0.18, 0.036, 0.0, 0.8, -0.9, -0.1, (0.75, 1.2)),
+            Self::Mussels => (3.5, (7, 14), 0.22, 0.042, 0.4, 1.2, -0.12, 0.14, (0.75, 1.15)),
             Self::Barnacles => (7.0, (5, 14), 0.3, 0.055, 0.7, 1.5, 0.05, 0.45, (0.6, 1.5)),
-            Self::Weed => (8.0, (5, 12), 0.25, 0.028, 0.2, 1.0, -0.14, 0.05, (0.55, 1.65)),
+            Self::Weed => (6.0, (4, 9), 0.25, 0.028, 0.2, 1.0, -0.14, 0.05, (0.55, 1.65)),
             Self::Pebbles => (16.0, (1, 4), 0.25, 0.08, 0.0, 2.3, -0.9, 0.6, (0.45, 1.5)),
             Self::Shells => (2.0, (1, 4), 0.2, 0.04, 0.0, 1.1, -0.9, 0.0, (0.5, 1.2)),
         };
@@ -352,7 +351,7 @@ pub fn settle(terrain: &Terrain, seed: u64) -> Vec<Placement> {
                 _ => true,
             };
             let groups = if kind == Kind::Star {
-                3 + rng.index(3)
+                2 + rng.index(2)
             } else {
                 (habit.groups * share).round().max(1.0) as usize
             };
@@ -645,8 +644,8 @@ fn boulder(variant: usize) -> Vec<SourceSurfel> {
 }
 
 fn star(out: &mut Vec<SourceSurfel>, rng: &mut Rng, variant: usize) {
-    let skin = [[0.75, 0.27, 0.03], [0.22, 0.05, 0.2], [0.5, 0.06, 0.03]][variant % 3];
-    let knob = [[0.8, 0.55, 0.25], [0.4, 0.22, 0.38], [0.65, 0.3, 0.16]][variant % 3];
+    let skin = [[0.3, 0.16, 0.04], [0.19, 0.062, 0.035], [0.26, 0.13, 0.045]][variant % 3];
+    let knob = [[0.42, 0.29, 0.13], [0.3, 0.14, 0.085], [0.37, 0.25, 0.12]][variant % 3];
     let length = 0.2;
     for arm in 0..5 {
         let heading = arm as f32 / 5.0 * TAU + rng.signed() * 0.12;
@@ -688,10 +687,19 @@ fn frame(yaw: f32) -> [Vec3; 3] {
 
 fn anemone(out: &mut Vec<SourceSurfel>, rng: &mut Rng, variant: usize) {
     let (body, arm, tip) = [
-        ([0.035, 0.07, 0.03], [0.1, 0.19, 0.06], [0.45, 0.18, 0.24]),
-        ([0.17, 0.012, 0.018], [0.38, 0.02, 0.035], [0.55, 0.09, 0.08]),
-        ([0.09, 0.055, 0.02], [0.23, 0.17, 0.07], [0.55, 0.45, 0.28]),
+        ([0.03, 0.042, 0.018], [0.065, 0.088, 0.035], [0.12, 0.125, 0.065]),
+        ([0.04, 0.028, 0.014], [0.085, 0.07, 0.032], [0.14, 0.115, 0.07]),
+        ([0.03, 0.012, 0.01], [0.055, 0.022, 0.016], [0.075, 0.035, 0.025]),
     ][variant % 3];
+    if variant % 3 == 2 {
+        // Shut tight while the sea is away: a dark wet knob, gathered at the top.
+        blob(out, UP * 0.012, frame(0.0), [0.06, 0.045, 0.06], 1400, |d| {
+            let pucker = if d.y > 0.9 { 0.45 } else { 1.0 };
+            let ridge = if (d.z.atan2(d.x) * 14.0).sin() > 0.6 { 1.35 } else { 1.0 };
+            tint(blend(body, arm, d.y), pucker * ridge * (0.8 + 0.2 * tip[0]))
+        });
+        return;
+    }
     let column = 0.052;
     let height = 0.06;
     stalk(out, 9, 36, |t| UP * (t * height), |t| (column * (1.15 - 0.3 * t * (1.0 - t) * 4.0), tint(body, 0.7 + 0.5 * t), 0.0));
@@ -718,15 +726,15 @@ fn anemone(out: &mut Vec<SourceSurfel>, rng: &mut Rng, variant: usize) {
 
 fn urchin(out: &mut Vec<SourceSurfel>, rng: &mut Rng, variant: usize) {
     let (shell, spine) = [
-        ([0.035, 0.01, 0.055], [0.11, 0.03, 0.17]),
-        ([0.05, 0.008, 0.008], [0.2, 0.025, 0.03]),
-        ([0.025, 0.035, 0.012], [0.1, 0.13, 0.04]),
+        ([0.012, 0.009, 0.013], [0.036, 0.025, 0.036]),
+        ([0.015, 0.009, 0.01], [0.046, 0.025, 0.027]),
+        ([0.008, 0.008, 0.008], [0.026, 0.022, 0.025]),
     ][variant % 3];
     let center = UP * 0.035;
     blob(out, center, frame(0.0), [0.058, 0.045, 0.058], 700, |d| {
         // Pale meridians between the rows of spines.
         let meridian = (d.z.atan2(d.x) * 5.0).sin().abs() < 0.2;
-        if meridian { tint(spine, 1.3) } else { shell }
+        if meridian { tint(spine, 1.15) } else { shell }
     });
     for d in spiral(300) {
         if d.y < -0.25 {
@@ -755,10 +763,10 @@ fn mussels(out: &mut Vec<SourceSurfel>, rng: &mut Rng) {
         let size = rng.range(0.7, 1.2);
         let blue = rng.unit();
         blob(out, center, [wide, long, thin], [0.022 * size, 0.047 * size, 0.014 * size], 170, |d| {
-            let base = blend([0.008, 0.012, 0.035], [0.04, 0.09, 0.22], blue);
+            let base = blend([0.006, 0.008, 0.016], [0.02, 0.028, 0.05], blue);
             // Growth rings, and the worn tip.
             let ring = if ((d.y + d.x * d.x * 0.5) * 13.0).sin() > 0.75 { 2.2 } else { 1.0 };
-            blend(tint(base, ring), [0.25, 0.22, 0.2], smoothstep(0.8, 0.98, d.y))
+            blend(tint(base, ring), [0.11, 0.1, 0.09], smoothstep(0.82, 0.98, d.y))
         });
     }
 }
@@ -770,7 +778,7 @@ fn barnacles(out: &mut Vec<SourceSurfel>, rng: &mut Rng) {
         let d = 0.085 * (index as f32 / 85.0).sqrt() * (1.0 + 0.45 * (angle * 0.21).sin()) + rng.signed() * 0.006;
         let base = Vec3::new(angle.cos() * d, 0.0, angle.sin() * d);
         let size = 0.0042 + 0.0062 * rng.unit().powi(2);
-        let shade = tint([0.42, 0.4, 0.33], rng.range(0.55, 1.2));
+        let shade = tint([0.38, 0.375, 0.345], rng.range(0.6, 1.15));
         for ring in 0..3 {
             let t = ring as f32 / 2.0;
             for k in 0..10 {
@@ -790,9 +798,9 @@ fn barnacles(out: &mut Vec<SourceSurfel>, rng: &mut Rng) {
 fn weed(out: &mut Vec<SourceSurfel>, rng: &mut Rng, variant: usize) {
     // Olive straps, frilled green lettuce, and crimson tufts.
     let (color, blades, long, width) = [
-        ([0.1, 0.075, 0.012], 13, 0.24, 0.012),
-        ([0.065, 0.14, 0.022], 9, 0.13, 0.028),
-        ([0.17, 0.012, 0.03], 24, 0.12, 0.006),
+        ([0.065, 0.048, 0.016], 13, 0.24, 0.012),
+        ([0.04, 0.062, 0.024], 9, 0.13, 0.028),
+        ([0.055, 0.042, 0.022], 24, 0.12, 0.006),
     ][variant % 3];
     for blade in 0..blades {
         let heading = blade as f32 * 2.399_963;
@@ -818,7 +826,7 @@ fn weed(out: &mut Vec<SourceSurfel>, rng: &mut Rng, variant: usize) {
                 let position = point(t) + side * (u * half) + normal * frill;
                 let rib = if k == across / 2 { 1.35 } else { 1.0 };
                 let size = (half / across as f32 * 1.5).max(length / rows as f32 * 0.62);
-                let mut surfel = SourceSurfel::disc(position, normal, size, tint(color, shade * rib * (0.6 + 0.7 * t)), Material::Silk);
+                let mut surfel = SourceSurfel::disc(position, normal, size, tint(color, shade * rib * (0.7 + 0.4 * t)), Material::Solid);
                 surfel.tangent = along;
                 surfel.aspect = (half / across as f32 * 1.6 / size).clamp(0.2, 1.0);
                 surfel.closed = false;
@@ -830,7 +838,7 @@ fn weed(out: &mut Vec<SourceSurfel>, rng: &mut Rng, variant: usize) {
 }
 
 fn pebbles(out: &mut Vec<SourceSurfel>, rng: &mut Rng) {
-    let stones = [[0.2, 0.17, 0.13], [0.07, 0.075, 0.09], [0.16, 0.09, 0.06], [0.33, 0.3, 0.25], [0.11, 0.11, 0.095]];
+    let stones = [[0.2, 0.17, 0.13], [0.07, 0.075, 0.09], [0.13, 0.1, 0.075], [0.24, 0.22, 0.19], [0.11, 0.11, 0.095]];
     for index in 0..11 {
         let angle = index as f32 * 2.399_963;
         let d = 0.14 * (index as f32 / 11.0).sqrt();
@@ -847,9 +855,9 @@ fn pebbles(out: &mut Vec<SourceSurfel>, rng: &mut Rng) {
 
 fn shells(out: &mut Vec<SourceSurfel>, rng: &mut Rng, variant: usize) {
     let (pale, dark) = [
-        ([0.55, 0.47, 0.36], [0.27, 0.14, 0.08]),
-        ([0.45, 0.33, 0.3], [0.22, 0.09, 0.09]),
-        ([0.5, 0.4, 0.22], [0.2, 0.13, 0.05]),
+        ([0.24, 0.21, 0.17], [0.11, 0.085, 0.06]),
+        ([0.19, 0.17, 0.16], [0.075, 0.06, 0.055]),
+        ([0.17, 0.15, 0.11], [0.08, 0.07, 0.045]),
     ][variant % 3];
     // Fan shells lying dome up.
     for index in 0..4 {
@@ -953,6 +961,21 @@ mod tests {
             assert!(stars <= 5, "{stars} sea stars");
             let rocks = boulders(&terrain, 7).iter().filter(|b| b.pool == index).count();
             assert!((6..=12).contains(&rocks));
+        }
+    }
+
+    #[test]
+    fn only_sea_stars_stand_out() {
+        for kind in Kind::ALL.into_iter().filter(|&kind| kind != Kind::Star) {
+            for variant in 0..Kind::VARIANTS {
+                let surfels = creature(kind, variant);
+                let loud = surfels.iter().filter(|s| {
+                    let [r, g, b] = s.color;
+                    let (high, low) = (r.max(g).max(b), r.min(g).min(b));
+                    high > 0.2 && high - low > 0.12
+                });
+                assert_eq!(loud.count(), 0, "{kind:?} {variant}");
+            }
         }
     }
 

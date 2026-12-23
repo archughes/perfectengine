@@ -784,21 +784,22 @@ fn sea(origin: vec3<f32>, direction: vec3<f32>, distance: f32, beneath: vec3<f32
     // Path length through water: view leg plus the light's way down.
     let depth = max(-bottom, 0.0);
     let path = depth / max(-direction.y, 0.12) + depth;
-    let absorb = exp(-path * vec3<f32>(0.46, 0.085, 0.075));
+    // A few decimetres of still water have next to no colour of their own.
+    let absorb = exp(-path * mix(vec3<f32>(0.46, 0.085, 0.075), vec3<f32>(0.12, 0.07, 0.07), calm));
     let murk = (ambient[2].rgb + globals.light_color.rgb * max(l.y, 0.0) * 0.3 * visible)
-        * vec3<f32>(0.008, 0.055, 0.062);
+        * vec3<f32>(0.008, 0.055, 0.062) * (1.0 - calm);
     // Light shines through the thin tops of waves that stand against the sun.
     let against = pow(max(dot(direction, normalize(vec3<f32>(l.x, -0.12, l.z))), 0.0), 3.0);
     let through = vec3<f32>(0.02, 0.2, 0.16) * globals.light_color.rgb * visible
-        * wave.w * wave.w * (0.12 + 0.6 * against) * exp(-distance * 0.008) * smoothstep(0.0, 0.25, l.y + 0.1);
+        * wave.w * wave.w * (0.12 + 0.6 * against) * exp(-distance * 0.008) * smoothstep(0.0, 0.25, l.y + 0.1) * (1.0 - calm);
     var color = beneath * absorb + murk * (1.0 - absorb);
     // Pale sand under clear shallows turns the water turquoise.
     let shallows = exp(-depth * 0.3) * (1.0 - exp(-depth * 1.4));
-    color += vec3<f32>(0.006, 0.075, 0.064) * (globals.light_color.rgb * max(l.y, 0.0) * 0.3 * visible + ambient[2].rgb) * shallows;
+    color += vec3<f32>(0.006, 0.075, 0.064) * (globals.light_color.rgb * max(l.y, 0.0) * 0.3 * visible + ambient[2].rgb) * shallows * (1.0 - calm);
     color = mix(color + through * smoothstep(0.1, 1.5, depth), reflected, fresnel);
     // The glitter path: a broad sheen, and facets that flash one by one.
     let sun = globals.light_color.rgb * visible;
-    color += sun * sun_spark(normal, v, l, mix(0.004, 0.02, smoothstep(5.0, 400.0, distance))) * fresnel * 1.6;
+    color += sun * sun_spark(normal, v, l, mix(0.004, 0.02, smoothstep(5.0, 400.0, distance))) * fresnel * 1.6 * (1.0 - 0.97 * calm);
     let grain = exp2(ceil(log2(max(distance / view.size.z * 2.5, 0.012))));
     // A turned lattice with a round facet somewhere in each cell, so that the
     // sparkle never lines up into a grid of squares.
@@ -812,7 +813,7 @@ fn sea(origin: vec3<f32>, direction: vec3<f32>, distance: f32, beneath: vec3<f32
     let flash = pow(max(dot(facet, normalize(l + v)), 0.0), 2600.0);
     let spot = fract(lattice) - 0.25 - 0.5 * unit2(hash_u32(own));
     let round = smoothstep(0.42, 0.18, length(spot));
-    color += sun * flash * round * 22.0 * (0.1 + fresnel) * smoothstep(0.0, 0.3, depth);
+    color += sun * flash * round * 22.0 * (0.1 + fresnel) * smoothstep(0.0, 0.3, depth) * (1.0 - calm);
     // Surf: foam on whatever the breakers have churned, torn to lace as it
     // settles, and a white hem where the water ends.
     let time = globals.wind.w;
@@ -825,10 +826,14 @@ fn sea(origin: vec3<f32>, direction: vec3<f32>, distance: f32, beneath: vec3<f32
     let crest = smoothstep(0.5, 0.86, wave.w + 0.16 * lace + 0.22 * (globals.wind.z - 0.6));
     let horses = crest * smoothstep(0.85 - 0.75 * crest, 1.0 - 0.35 * crest, torn);
     let foam = clamp(smoothstep(0.95 - 1.25 * surf, 1.25 - 0.85 * surf, 0.6 * torn + 0.4 * lace)
-        + smoothstep(0.14, 0.0, depth) * smoothstep(0.2, 0.7, lace)
+        + smoothstep(0.045, 0.0, depth) * smoothstep(0.1, 0.6, lace)
+        // Froth left lying on thin water breaks up into threads.
+        + smoothstep(0.16, 0.03, depth) * smoothstep(0.62, 0.95, torn) * 0.8
         + horses * exp(-distance * 0.004), 0.0, 1.0);
     let foam_light = globals.light_color.rgb * max(l.y, 0.0) * visible / PI + ambient[2].rgb;
-    return mix(color, foam_light * 0.75, foam * 0.85 * (1.0 - calm));
+    // Thick foam is a heap of bubbles, not a sheet of paper.
+    let bubbles = noise2(p.xz * 34.0, 136u).x * smoothstep(9.0, 2.0, distance) + 0.6 * noise2(p.xz * 11.0, 137u).x * smoothstep(30.0, 8.0, distance);
+    return mix(color, foam_light * (0.7 + 0.16 * bubbles), foam * 0.88 * (1.0 - calm));
 }
 
 fn debug_color(id: vec2<u32>, s: Surface, water: f32) -> vec3<f32> {

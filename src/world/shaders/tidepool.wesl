@@ -10,7 +10,7 @@ const REACH = 4.6;
 
 // Which way the rock's beds run.
 fn strike(pool: vec4<f32>) -> vec2<f32> {
-    let angle = 3.14 * noise2(pool.xy * 0.37, 219u).x;
+    let angle = 3.2 * noise2(pool.xy * 0.37, 219u).x;
     return vec2<f32>(cos(angle), sin(angle));
 }
 
@@ -57,13 +57,13 @@ fn shape(pool: vec4<f32>, xz: vec2<f32>, base: f32) -> f32 {
         var v: f32;
         if (t < 1.0) {
             let t2 = t * t;
-            v = pool.w - bowl.w * (1.0 - t2 * t2) + (0.12 * bed * t2 + 0.035 * lumps * (1.0 - t2));
+            v = pool.w - bowl.w * (1.0 - t2 * t) + (0.1 * bed * t2 + 0.035 * lumps * (1.0 - t2));
         } else {
-            v = pool.w + smoothstep(1.0, 1.12, t) * (rock - pool.w);
+            v = pool.w + smoothstep(1.0, 1.25, t) * (rock - pool.w);
         }
         h = min(h, v);
     }
-    h = max(h, pool.w - 2.0 + 2.14 * smoothstep(0.86, 1.0, d / pool.z));
+    h = max(h, pool.w + 0.12 - max(pool.z - d, 0.0) * 1.1);
     let blend = smoothstep(pool.z + 1.1, pool.z + 4.0, d + 0.5 * noise2(xz * 0.8, 213u).x);
     return h + (base - h) * blend;
 }
@@ -163,14 +163,14 @@ fn pooled_rock(pools: array<vec4<f32>, 8>, p: vec3<f32>, ground: vec3<f32>, spac
         let speckle = smoothstep(0.5, 0.7, noise2(p.xz * 17.0, 227u).x + 0.5 * noise2(p.xz * 2.7, 228u).x);
         rock = mix(rock, vec3<f32>(0.34, 0.32, 0.25), speckle * smoothstep(pool.w + 0.12, pool.w + 0.3, p.y) * 0.8 * sharp);
         let wet = smoothstep(pool.w + 0.01, pool.w - 0.08, p.y);
-        let pink = smoothstep(0.42, 0.62, noise2(p.xz * 2.6, 217u).x + 0.5 * fine);
+        let pink = smoothstep(0.45, 0.62, noise2(p.xz * 2.6, 217u).x + 0.5 * fine);
         let weed = smoothstep(0.2, 0.55, noise2(p.xz * 3.4, 218u).x + 0.3 * fine);
-        rock = mix(rock, vec3<f32>(0.25, 0.065, 0.1), pink * wet * 0.8);
+        rock = mix(rock, vec3<f32>(0.15, 0.11, 0.115), pink * wet * 0.7);
         // Shell sand and grit lie in the bottom.
-        let silt = smoothstep(-0.25, 0.3, noise2(p.xz * 1.9, 231u).x + 0.25 * fine) * smoothstep(pool.w - 0.2, pool.w - 0.42, p.y);
-        rock = mix(rock, vec3<f32>(0.5, 0.41, 0.27) * (1.0 + 0.7 * fine), silt);
+        let silt = smoothstep(-0.25, 0.3, noise2(p.xz * 1.9, 231u).x + 0.25 * fine) * smoothstep(pool.w - 0.28, pool.w - 0.45, p.y);
+        rock = mix(rock, vec3<f32>(0.3, 0.255, 0.185) * (1.0 + 0.7 * fine), silt * 0.85);
         let line = wet * smoothstep(pool.w - 0.3, pool.w - 0.06, p.y);
-        rock = mix(rock, vec3<f32>(0.07, 0.085, 0.015), weed * line * 0.85);
+        rock = mix(rock, vec3<f32>(0.055, 0.058, 0.025), weed * line * 0.85);
         let ragged = noise2(p.xz * 1.1, 214u).x;
         let solid = 1.0 - smoothstep(pool.z + 0.9, pool.z + 2.3, d + 0.9 * ragged);
         let thin = clamp((d - pool.z - 1.0) / 3.4, 0.0, 1.0);
