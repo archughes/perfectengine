@@ -890,10 +890,7 @@ fn head() -> Vec<SourceSurfel> {
     let paint = |p: Vec3, normal: Vec3| {
         let flesh = face(p);
         if ear(p) < 0.0008 {
-            // One fine line follows its rim.
-            let q = p - EAR;
-            let r = ((q.y / 0.0245).powi(2) + ((q.z + 0.3 * q.y) / 0.0125).powi(2)).sqrt();
-            return (if (r - 0.66).abs() < 0.035 && q.z + 0.3 * q.y < 0.004 { CHROME.map(|c| c * 0.6) } else { SHELL }, Material::Metal, 0.0);
+            return (SHELL, Material::Metal, 0.0);
         }
         if flesh < -0.0015 && p.y < 0.12 {
             if flesh > -0.0032 {
@@ -920,6 +917,8 @@ fn head() -> Vec<SourceSurfel> {
     inscribe(&mut surfels, 0.004, 0.0011, skin, |p| if p.z < -0.004 && p.y > 0.095 { mask_seam(p) } else { 1.0 }, &groove(0.00036, 0.00016));
     let light = [Strand::new(0.00062, 0.00026, GLOW, Material::Plasma), Strand { ao: 0.6, ..Strand::new(0.0013, 0.00016, GRAPHITE, Material::Metal) }];
     inscribe(&mut surfels, 0.004, 0.0011, skin, mask_slits, &light);
+    // A groove around the ear.
+    inscribe(&mut surfels, 0.005, 0.0013, skin, |p| if p.x.abs() > 0.03 { ear(p) } else { 1.0 }, &groove(0.0005, 0.0003));
     // Countersunk pins where the panels meet.
     for (x, y) in [(0.0445, 0.152), (0.036, 0.1165), (0.0585, 0.1965)] {
         for side in [-1.0f32, 1.0] {
@@ -965,36 +964,71 @@ fn head() -> Vec<SourceSurfel> {
     // Hair combed smoothly back from the hairline into the port.
     let mut rng = Rng::new(9);
     let scalp = Vec3::new(0.0, 0.203, 0.014);
+    let hairline = |z: f32| 0.246 - 0.03 * smoothstep(-0.07, -0.03, z) - 0.1 * smoothstep(0.022, 0.085, z);
     for _ in 0..24_000 {
         let out = rng.direction();
-        let p = scalp + Vec3::new(out.x * 0.08, out.y * 0.1, out.z * 0.096) * rng.range(1.05, 1.075);
-        let hairline = 0.246 - 0.03 * smoothstep(-0.07, -0.03, p.z) - 0.1 * smoothstep(0.022, 0.085, p.z);
-        if p.y < hairline {
+        // Comb lines all converge on the port; each is a strand lying over or
+        // under its neighbours.
+        let line = ((out.y * 0.1 + scalp.y - PORT.y).atan2(out.x * 0.08) * 60.0).floor() as i32;
+        let layer = super::noise::hash3(line, 8, 0, 77) as f32 / u32::MAX as f32;
+        let p = scalp + Vec3::new(out.x * 0.08, out.y * 0.1, out.z * 0.096) * (1.052 + 0.018 * layer + 0.003 * rng.unit());
+        if p.y < hairline(p.z) {
             continue;
         }
         let normal = Vec3::new(out.x / 0.08, out.y / 0.1, out.z / 0.096).normalized_or(out);
         let to = PORT - p;
         let flow = (to - normal * to.dot(normal)).normalized_or(BACK);
-        // Comb lines all converge on the port.
-        let line = ((p.y - PORT.y).atan2(p.x) * 38.0).floor() as i32;
         let sheen = 1.0 + 0.22 * (-((out.y - 0.72) / 0.13).powi(2)).exp();
         surfels.push(hair(line, p, normal, flow, 0.013, tress(0.1 + 0.25 * smoothstep(-0.08, 0.1, p.z), 0.0).map(|c| c * sheen)));
     }
-    // Curtain bangs from a centre parting, longer towards the sides, and two
-    // slim tendrils in front of the ears.
+    // Longer locks lie over it, swept from the hairline up into the port.
+    let ball = |p: Vec3| Vec3::new((p.x - scalp.x) / 0.08, (p.y - scalp.y) / 0.1, (p.z - scalp.z) / 0.096);
+    for index in 0..44 {
+        let side = if index % 2 == 0 { -1.0f32 } else { 1.0 };
+        let z = -0.045 + 0.114 * (index as f32 + rng.unit()) / 44.0;
+        let y = hairline(z) + 0.004;
+        let rest = 1.0 - ((y - scalp.y) / 0.1).powi(2) - ((z - scalp.z) / 0.096).powi(2);
+        let root = ball(Vec3::new(side * 0.08 * rest.max(0.0).sqrt(), y, z)).normalized_or(UP);
+        let goal = ball(PORT + RIGHT * (side * 0.012)).normalized_or(BACK);
+        let over = 1.054 + 0.022 * rng.unit();
+        let cut = Cut { width: 0.0085, strands: 22, stride: 0.0085, dip: if index % 11 == 4 { 0.8 } else { 0.0 }, dye: 0.12 };
+        lock(&mut surfels, &mut rng, cut, |p| p - scalp, |t| {
+            // Dips a little on its way, as combed hair does.
+            let way = root * (1.0 - t) + goal * t - UP * (0.12 * (t * PI).sin());
+            let out = way.normalized_or(UP) * (over + 0.02 * (t * PI).sin());
+            scalp + Vec3::new(out.x * 0.08, out.y * 0.1, out.z * 0.096)
+        });
+    }
+    // Curtain bangs from a centre parting, in overlapping layers that grow
+    // longer towards the sides and end in slim tendrils before the ears.
     for side in [-1.0f32, 1.0] {
-        let at = |x: f32, y: f32, z: f32| Vec3::new(side * x, y, z);
-        for (index, (start, bow, turn, end, width)) in [
-            (at(0.004, 0.301, -0.02), at(0.012, 0.29, -0.092), at(0.03, 0.238, -0.108), at(0.05, 0.207, -0.088), 0.0125),
-            (at(0.006, 0.303, -0.012), at(0.026, 0.296, -0.085), at(0.056, 0.236, -0.1), at(0.069, 0.178, -0.064), 0.0135),
-            (at(0.008, 0.304, -0.006), at(0.045, 0.3, -0.066), at(0.078, 0.232, -0.08), at(0.073, 0.128, -0.052), 0.0125),
-            (at(0.012, 0.303, 0.0), at(0.066, 0.3, -0.036), at(0.093, 0.2, -0.052), at(0.068, 0.036, -0.05), 0.0105),
-            (at(0.03, 0.296, -0.002), at(0.08, 0.28, -0.022), at(0.09, 0.15, -0.03), at(0.075, -0.03, -0.045), 0.0065),
-        ].into_iter().enumerate() {
-            let dip = if index >= 2 { 1.0 } else { 0.0 };
-            lock(&mut surfels, index as i32 * 2 + (side > 0.0) as i32, width, |p| p - scalp, |t| tress(0.25 + 0.75 * t, dip), |t| {
+        let rows = [
+            ([0.002, 0.302, -0.024], [0.004, 0.298, -0.088], [0.012, 0.252, -0.112], [0.024, 0.219, -0.1], 0.006),
+            ([0.004, 0.301, -0.02], [0.012, 0.29, -0.092], [0.03, 0.238, -0.108], [0.05, 0.207, -0.088], 0.0085),
+            ([0.006, 0.303, -0.012], [0.026, 0.296, -0.085], [0.056, 0.236, -0.1], [0.07, 0.178, -0.066], 0.0095),
+            ([0.008, 0.304, -0.006], [0.045, 0.3, -0.066], [0.078, 0.232, -0.08], [0.069, 0.128, -0.056], 0.0095),
+            ([0.012, 0.303, 0.0], [0.066, 0.3, -0.036], [0.094, 0.2, -0.052], [0.066, 0.05, -0.055], 0.0085),
+            ([0.03, 0.296, -0.002], [0.08, 0.28, -0.022], [0.092, 0.15, -0.03], [0.07, -0.01, -0.05], 0.006),
+        ];
+        const LOCKS: usize = 15;
+        for index in 0..LOCKS {
+            let f = (index as f32 / (LOCKS - 1) as f32 * 5.0 + 0.12 * rng.signed()).clamp(0.0, 4.999);
+            let (row, part) = (f as usize, f.fract());
+            let (a, b) = (rows[row], rows[row + 1]);
+            let point = |a: [f32; 3], b: [f32; 3]| Vec3::new(side * (a[0] + (b[0] - a[0]) * part), a[1] + (b[1] - a[1]) * part, a[2] + (b[2] - a[2]) * part);
+            let over = 0.0035 * rng.unit();
+            let (start, bow, turn) = (point(a.0, b.0) + BACK * (0.028 * rng.unit()), point(a.1, b.1), point(a.2, b.2));
+            let end = point(a.3, b.3) + UP * (0.012 * rng.signed());
+            let (bend, phase) = (0.0065 * smoothstep(1.5, 4.0, f), rng.unit() * 0.8);
+            // Two streaks on either side of the face, and the tendrils.
+            let streak = (-((f - 2.75) / 0.42).powi(2)).exp().max(smoothstep(4.1, 4.5, f)).max(0.12 * rng.unit());
+            let cut = Cut { width: a.4 + (b.4 - a.4) * part, strands: 34, stride: 0.0062, dip: streak, dye: 0.22 };
+            lock(&mut surfels, &mut rng, cut, |p| p - scalp, |t| {
                 let u = 1.0 - t;
-                start * (u * u * u) + bow * (3.0 * u * u * t) + turn * (3.0 * u * t * t) + end * (t * t * t)
+                let p = start * (u * u * u) + bow * (3.0 * u * u * t) + turn * (3.0 * u * t * t) + end * (t * t * t);
+                // A loose wave, and tips that flick away from the face.
+                let wave = (t * 8.0 + phase).sin() - phase.sin() * (1.0 - t);
+                p + (p - scalp).normalized_or(UP) * (over + bend * t * wave) + RIGHT * (side * 0.011 * smoothstep(0.72, 1.0, t))
             });
         }
     }
@@ -1196,7 +1230,7 @@ fn lids() -> Vec<SourceSurfel> {
 /// A clear fibre along a curve, with light travelling in it.
 fn cable(surfels: &mut Vec<SourceSurfel>, rng: &mut Rng, radius: f32, at: impl Fn(f32) -> Vec3) {
     let length: f32 = (0..24).map(|i| (at((i + 1) as f32 / 24.0) - at(i as f32 / 24.0)).length()).sum();
-    let steps = (length / 0.0042) as usize;
+    let steps = (length / 0.005) as usize;
     let phase = rng.unit();
     for index in 0..steps {
         let t = (index as f32 + 0.5) / steps as f32;
@@ -1204,15 +1238,15 @@ fn cable(surfels: &mut Vec<SourceSurfel>, rng: &mut Rng, radius: f32, at: impl F
         let across = along.any_perpendicular();
         let other = along.cross(across);
         let bead = (t * length * 9.0 + phase).fract() < 0.035 || index + 2 > steps;
-        for turn in 0..5 {
-            let angle = (turn as f32 + 0.5 * (index % 2) as f32) / 5.0 * TAU;
+        for turn in 0..7 {
+            let angle = (turn as f32 + 0.5 * (index % 2) as f32) / 7.0 * TAU;
             let normal = across * angle.cos() + other * angle.sin();
-            let (color, material) = if bead { (ICE.map(|c| c * 0.6 + 0.2), Material::Plasma) } else { ([0.78, 0.83, 0.88], Material::Silk) };
+            let (color, material) = if bead { (ICE.map(|c| c * 0.6 + 0.2), Material::Plasma) } else { ([0.82, 0.85, 0.89], Material::Metal) };
             surfels.push(SourceSurfel {
                 tangent: along,
-                aspect: 0.55,
+                aspect: 0.3,
                 material,
-                ..silk(at(t) + normal * radius, normal, 0.0036, color, 1.0)
+                ..silk(at(t) + normal * radius, normal, 0.0046, color, 1.0)
             });
         }
     }
@@ -1222,8 +1256,8 @@ fn cable(surfels: &mut Vec<SourceSurfel>, rng: &mut Rng, radius: f32, at: impl F
 /// the last stretch melts into hot pink. `t` runs from root to tip.
 fn tress(t: f32, dip: f32) -> [f32; 3] {
     let silver = mix([0.36, 0.37, 0.41], [0.74, 0.75, 0.79], smoothstep(0.0, 0.42, t));
-    let blush = mix([0.86, 0.36, 0.55], PINK, smoothstep(0.62, 0.9, t));
-    mix(silver, blush, dip * smoothstep(0.42, 0.72, t))
+    let blush = mix([0.88, 0.2, 0.45], PINK, smoothstep(0.5, 0.75, t));
+    mix(silver, blush, dip * smoothstep(0.36, 0.64, t))
 }
 
 fn hair(line: i32, position: Vec3, normal: Vec3, along: Vec3, length: f32, color: [f32; 3]) -> SourceSurfel {
@@ -1231,33 +1265,54 @@ fn hair(line: i32, position: Vec3, normal: Vec3, along: Vec3, length: f32, color
     let across = along.cross(normal);
     SourceSurfel {
         tangent: along,
-        aspect: 0.24,
+        aspect: 0.1,
         ..silk(position, (normal + across * (0.3 * (lane - 0.5))).normalized_or(normal), length, color.map(|c| c * (0.86 + 0.24 * lane)), 1.0)
     }
 }
 
-/// A smooth tapering lock of hair along a curve, flattened against `out`.
-fn lock(
-    surfels: &mut Vec<SourceSurfel>, seed: i32, width: f32,
-    out: impl Fn(Vec3) -> Vec3, tint: impl Fn(f32) -> [f32; 3], at: impl Fn(f32) -> Vec3,
-) {
+/// How a lock of hair is cut and dyed.
+struct Cut {
+    width: f32,
+    strands: usize,
+    /// Length of one surfel along a strand.
+    stride: f32,
+    /// 1 where the lock is dyed pink towards its tip.
+    dip: f32,
+    /// Adds to how far along the dye a strand is.
+    dye: f32,
+}
+
+/// A lock of single strands along a curve, flattened against `out`. They lie
+/// close together at the root, spread, and gather again into a feathered tip.
+fn lock(surfels: &mut Vec<SourceSurfel>, rng: &mut Rng, cut: Cut, out: impl Fn(Vec3) -> Vec3, at: impl Fn(f32) -> Vec3) {
     let length: f32 = (0..24).map(|i| (at((i + 1) as f32 / 24.0) - at(i as f32 / 24.0)).length()).sum();
-    let steps = (length / 0.0075) as usize;
-    for step in 0..steps {
-        let t = (step as f32 + 0.5) / steps as f32;
-        let center = at(t);
-        let along = (at((t + 0.01).min(1.0)) - at((t - 0.01).max(0.0))).normalized_or(-UP);
-        let away = out(center);
-        let away = (away - along * away.dot(along)).normalized_or(along.any_perpendicular());
-        let across = along.cross(away);
-        let wide = width * (0.45 + 0.55 * smoothstep(0.0, 0.25, t)) * (1.0 - t.powi(3)).powf(0.8) + 0.0006;
-        let thick = wide * 0.36;
-        let around = ((wide * 4.6 / 0.0024).ceil() as usize).max(5);
-        for turn in 0..around {
-            let angle = (turn as f32 + 0.5 * (step % 2) as f32) / around as f32 * TAU;
-            let normal = (across * (angle.cos() * thick) + away * (angle.sin() * wide)).normalized_or(away);
-            let line = (angle / TAU * (width * 900.0)).floor() as i32 + seed * 64;
-            surfels.push(hair(line, center + across * (angle.cos() * wide) + away * (angle.sin() * thick), normal, along, 0.0085, tint(t)));
+    for index in 0..cut.strands {
+        let angle = index as f32 * 2.399_963;
+        let rank = ((index as f32 + 0.5) / cut.strands as f32).sqrt();
+        let (sin, cos) = angle.sin_cos();
+        let reach = 1.0 - 0.3 * rng.unit() * rank;
+        let steps = ((length * reach / cut.stride) as usize).max(4);
+        // Each strand takes the dye a little differently.
+        let (dip, uneven) = ((cut.dip * (1.15 - 0.6 * rng.unit().powi(3))).min(1.0), 0.09 * rng.signed());
+        let shade = 0.84 + 0.26 * rng.unit();
+        let (sway, phase) = (0.22 * rng.signed(), rng.unit() * TAU);
+        for step in 0..steps {
+            let s = (step as f32 + 0.5) / steps as f32;
+            let t = s * reach;
+            let center = at(t);
+            let along = (at((t + 0.01).min(1.0)) - at((t - 0.01).max(0.0))).normalized_or(-UP);
+            let away = out(center);
+            let away = (away - along * away.dot(along)).normalized_or(along.any_perpendicular());
+            let across = along.cross(away);
+            let wide = cut.width * (0.5 + 0.5 * smoothstep(0.0, 0.3, t)) * (1.0 - 0.86 * smoothstep(0.35, 1.0, t));
+            let spread = across * ((cos * rank + sway * (s * 5.0 + phase).sin() * s) * wide) + away * (sin * rank * wide * 0.4);
+            let normal = (across * (0.75 * cos * rank) + away * if sin < 0.0 { -1.0 } else { 1.0 }).normalized_or(away);
+            // Light gathers where a lock turns over.
+            let sheen = 1.0 + 0.2 * (-((normal.y - 0.55) / 0.16).powi(2)).exp();
+            let color = tress((cut.dye + (1.0 - cut.dye) * t + uneven).clamp(0.0, 1.0), dip).map(|c| c * shade * sheen);
+            let half = (cut.width * 0.1).clamp(0.0006, 0.0013) * (1.0 - 0.75 * s.powi(3));
+            let long = length * reach / steps as f32 * 0.95;
+            surfels.push(SourceSurfel { tangent: along, aspect: half / long, ..silk(center + spread, normal, long, color, 1.0) });
         }
     }
 }
@@ -1582,7 +1637,8 @@ fn long_hair() -> Vec<SourceSurfel> {
             let wave = Vec3::new((t * 6.5 + phase).sin() - phase.sin(), 0.0, (t * 5.0 + phase).cos() - phase.cos()) * (0.02 * t);
             out * full + wave - UP * (length * t)
         };
-        lock(&mut surfels, 40 + index, 0.0125, |p| Vec3::new(p.x, 0.0, p.z + 0.004), |t| tress(0.2 + 0.8 * t * length / HAIR_LENGTH, 1.0), path);
+        let cut = Cut { width: 0.014, strands: 26, stride: 0.0115, dip: 1.0, dye: 0.2 };
+        lock(&mut surfels, &mut rng, cut, |p| Vec3::new(p.x, 0.0, p.z + 0.004), path);
     }
     surfels
 }
