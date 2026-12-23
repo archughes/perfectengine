@@ -5,7 +5,7 @@ use async_std::task::block_on;
 use perfectengine::world::{
     camera::Camera,
     gpu::Gpu,
-    renderer::{Environment, FrameStats, Live, Quality, WorldRenderer},
+    renderer::{DebugView, Environment, FrameStats, Live, Quality, WorldRenderer},
     scenes::{Scene, World},
 };
 
@@ -77,6 +77,30 @@ fn both_visibility_paths_draw_the_same_image() {
     let wrong = mismatch(&wide, &narrow);
     println!("mismatch {wrong:.5}");
     assert!(wrong < 0.002, "32-bit fallback changed {:.3}% of pixels", wrong * 100.0);
+}
+
+/// Every pixel below the horizon shows a surfel, near and far, on both paths.
+#[test]
+fn the_sea_is_surfels_without_holes() {
+    let world = World::build(&Scene::Stress(1), 3).unwrap();
+    let mut camera = world.camera;
+    (camera.position.x, camera.position.y, camera.position.z) = (3000.0, 6.0, 40.0);
+    camera.pitch = 0.0;
+    for atomic64 in [true, false] {
+        let Ok(gpu) = block_on(Gpu::new(&Gpu::instance(), None, atomic64)) else { return };
+        let mut renderer = WorldRenderer::new(gpu, &world, WIDTH, HEIGHT, plain()).unwrap();
+        renderer.debug = DebugView::Surfels;
+        for time in [0.0, 7.3] {
+            let environment = Environment { hour: 14.0, wind: 1.0, time, ..Environment::default() };
+            let encoder = renderer.render(&camera, &environment, &Live::default(), false);
+            renderer.submit(encoder);
+            let image = renderer.read_image().unwrap();
+            let pixel = |x: u32, y: u32| &image[((y * WIDTH + x) * 4) as usize..][..3];
+            let empty = pixel(WIDTH / 2, 4).to_vec();
+            let holes = (HEIGHT / 2 + 4..HEIGHT).flat_map(|y| (0..WIDTH).map(move |x| (x, y))).filter(|&(x, y)| pixel(x, y) == empty).count();
+            assert_eq!(holes, 0, "holes in the sea, 64-bit atomics: {atomic64}, time {time}");
+        }
+    }
 }
 
 #[test]

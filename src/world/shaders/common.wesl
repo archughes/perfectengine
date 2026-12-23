@@ -25,6 +25,8 @@ const VIEW_ORTHO = 1u;
 // described by the prev_* basis, prev_position and cull.
 const VIEW_SWEEP = 4u;
 const VIEW_GRASS = 2u;
+// Draws the sea, and nothing else.
+const VIEW_SEA = 8u;
 
 // One camera or shadow cascade. Perspective views scale by focal length over
 // depth; orthographic views scale by a constant number of pixels per metre.
@@ -200,6 +202,41 @@ fn to_view(view: View, p: vec3<f32>) -> vec3<f32> {
 fn to_previous_view(view: View, p: vec3<f32>) -> vec3<f32> {
     let d = p - view.prev_position.xyz;
     return vec3<f32>(dot(d, view.prev_right.xyz), dot(d, view.prev_up.xyz), dot(d, view.prev_forward.xyz));
+}
+
+// The sea at a moment: long swell with sharpened crests. Returns height, slope,
+// and how close to breaking the crest is. Leaves out waves too short for
+// samples this far apart.
+fn swell(xz: vec2<f32>, spacing: f32, wind: vec4<f32>) -> vec4<f32> {
+    let force = 0.35 + 0.9 * wind.z;
+    var sum = vec4<f32>(0.0);
+    var heading = wind.xy;
+    var number = 0.19;
+    var height = 0.2 * force;
+    for (var i = 0; i < 4; i++) {
+        let wavelength = TAU / number;
+        let fade = 1.0 - smoothstep(wavelength * 0.2, wavelength * 0.5, spacing);
+        if (fade <= 0.0) {
+            break;
+        }
+        // Crests bend and break up instead of running straight to the horizon.
+        let bend = 1.4 * sin(dot(xz, vec2<f32>(-heading.y, heading.x)) * number * 0.41 + f32(i) * 2.9);
+        let phase = dot(xz, heading) * number - wind.w * sqrt(9.81 * number) + f32(i) * 1.7 + bend;
+        let crest = 0.5 + 0.5 * sin(phase);
+        // Squaring narrows the crests and widens the troughs.
+        sum.x += height * (crest * crest * 2.0 - 0.75) * fade;
+        let rate = height * 2.0 * crest * cos(phase) * number * fade;
+        sum.y += heading.x * rate;
+        sum.z += heading.y * rate;
+        sum.w += crest * crest * 0.25 * fade;
+        heading = vec2<f32>(0.76 * heading.x - 0.65 * heading.y, 0.65 * heading.x + 0.76 * heading.y);
+        if (i == 1) {
+            heading = vec2<f32>(heading.y, -heading.x);
+        }
+        number *= 1.83;
+        height *= 0.56;
+    }
+    return sum;
 }
 
 // World-space ray through a pixel, scaled so that its view depth is one.

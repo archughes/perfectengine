@@ -7,7 +7,8 @@
 //!    hierarchical depth; splat survivors; rebuild the depth hierarchy.
 //! 3. Main view phase 2: re-test only what phase 1 rejected, now against this
 //!    frame's depth; splat whatever was wrongly rejected.
-//! 4. Resolve surfel identities to a G-buffer, light it, resolve temporally,
+//! 4. The sea, into a layer of its own, tested against the finished depth.
+//! 5. Resolve surfel identities to a G-buffer, light it, resolve temporally,
 //!    add bloom, tone-map, and pack the image for copy or readback.
 
 use std::sync::{Arc, Mutex};
@@ -32,6 +33,12 @@ pub const MAX_LIVE: usize = 320;
 const VIEW_ORTHO: u32 = 1;
 const VIEW_GRASS: u32 = 2;
 const VIEW_SWEEP: u32 = 4;
+const VIEW_SEA: u32 = 8;
+/// Height of still water.
+const SEA_LEVEL: f32 = 0.0;
+/// Root tiles of the sea and halvings below them; matches scene.wesl.
+const SEA_ROOTS: u32 = 32 * 32;
+const SEA_LEVELS: usize = 11;
 /// The widest cascade is redrawn this often; its casters are hundreds of
 /// metres away and the sun moves slowly.
 const FAR_CASCADE_INTERVAL: u32 = 8;
@@ -298,6 +305,8 @@ struct Targets {
     /// Row length of the packed image in pixels, padded for texture copies.
     stride: u32,
     pixels: wgpu::Buffer,
+    /// Depth and identity of the sea's surfels.
+    water: wgpu::Buffer,
     shadows: wgpu::Buffer,
     packed: wgpu::Buffer,
     hzb_levels: [[u32; 4]; HZB_LEVELS],
@@ -305,6 +314,7 @@ struct Targets {
     traverse_groups: TraverseGroups,
     splat_main: [wgpu::BindGroup; 2],
     splat_shadow: wgpu::BindGroup,
+    splat_sea: wgpu::BindGroup,
     hzb_group: wgpu::BindGroup,
     resolve_group: wgpu::BindGroup,
     /// Indexed by which history texture receives this frame.
@@ -391,6 +401,9 @@ const STAGE_TEMPORAL: u64 = STAGE_HZB + HZB_LEVELS as u64;
 const STAGE_PRESENT: u64 = STAGE_TEMPORAL + 1;
 const STAGE_COUNT: u64 = STAGE_PRESENT + 1;
 
+/// Where the sea's view lies among the uniforms: after the cascades.
+const SEA_VIEW: u32 = UNIFORM_STRIDE as u32 * (1 + CASCADES as u32);
+
 /// 12 x 6 x 12 cells; matches SNOW_GRID in scene.wesl.
 const SNOW_CELLS: u32 = 864;
 
@@ -403,7 +416,7 @@ impl WorldRenderer {
         let kernels = create_kernels(&gpu, &layouts);
         let copyable = wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST;
         let globals = gpu.buffer("World Globals", size_of::<GlobalUniform>() as u64, copyable);
-        let views = gpu.buffer("World Views", UNIFORM_STRIDE * (1 + CASCADES as u64), copyable);
+        let views = gpu.buffer("World Views", UNIFORM_STRIDE * (2 + CASCADES as u64), copyable);
         let cascades = gpu.buffer("Shadow Cascades", (size_of::<ViewUniform>() * CASCADES) as u64, copyable);
         let stages = gpu.buffer("Stage Parameters", UNIFORM_STRIDE * STAGE_COUNT, copyable);
         let ambient = gpu.buffer("Ambient Cube", 8 * 16, wgpu::BufferUsages::STORAGE);
@@ -693,7 +706,7 @@ impl WorldRenderer {
             sun_direction: xyzw(sun, night),
             wind: [cos, sin, environment.wind, environment.time],
             terrain: self.scene.terrain,
-            ground: [0.0, self.scene.grass_distance, look.snow, look.leaves],
+            ground: [SEA_LEVEL, self.scene.grass_distance, look.snow, look.leaves],
             season: [look.autumn, look.spring, environment.cloudiness, environment.fog],
             counts: [self.scene.scenery + self.parts.len() as u32, self.scene.root_tiles, self.frame, self.debug as u32],
             hero,
@@ -721,6 +734,8 @@ impl WorldRenderer {
         let queue = &self.gpu.queue;
         queue.write_buffer(&self.globals, 0, bytemuck::bytes_of(&global));
         queue.write_buffer(&self.views, 0, bytemuck::bytes_of(&view));
+        let sea = ViewUniform { flags: [VIEW_SEA, 0, 0, 0], ..view };
+        queue.write_buffer(&self.views, SEA_VIEW as u64, bytemuck::bytes_of(&sea));
         for (index, cascade) in self.cascade_views.iter().enumerate() {
             queue.write_buffer(&self.views, UNIFORM_STRIDE * (index as u64 + 1), bytemuck::bytes_of(cascade));
         }
@@ -861,6 +876,14 @@ impl WorldRenderer {
             self.splat(&mut encoder, 0, 1, &self.targets.splat_main[1], &self.kernels.splat, &self.queues.visible[1]);
             self.build_hzb(&mut encoder);
         }
+        encoder.clear_buffer(&self.targets.water, 0, None);
+        if camera.position.y > SEA_LEVEL {
+            // The shadow pass is done with its queue by now.
+            self.reset_visible(&mut encoder, &self.queues.visible_shadow);
+            let test = if self.quality.occlusion_culling { 2 } else { 0 };
+            self.traverse(&mut encoder, SEA_VIEW, test, &self.targets.traverse_groups.shadow, None);
+            self.splat(&mut encoder, SEA_VIEW, 0, &self.targets.splat_sea, &self.kernels.splat, &self.queues.visible_shadow);
+        }
 
         let tiles = [self.targets.width.div_ceil(8), self.targets.height.div_ceil(8)];
         mark(&mut encoder);
@@ -971,7 +994,12 @@ impl WorldRenderer {
                 pass.set_pipeline(&self.kernels.seed);
                 pass.set_bind_group(1, &groups.to_ping, &[stage]);
                 // Rows of 1023 groups: the shader's row stride is 1023 * 64.
-                let workgroups = (self.scene.scenery + self.parts.len() as u32 + self.scene.root_tiles + self.snow_cells).div_ceil(64);
+                let roots = if view == SEA_VIEW {
+                    SEA_ROOTS
+                } else {
+                    self.scene.scenery + self.parts.len() as u32 + self.scene.root_tiles + self.snow_cells
+                };
+                let workgroups = roots.div_ceil(64);
                 pass.dispatch_workgroups(workgroups.min(1023), workgroups.div_ceil(1023), 1);
             }
         }
@@ -1134,7 +1162,7 @@ fn create_layouts(gpu: &Gpu) -> Layouts {
         sky_lut: gpu.layout("Sky LUT", &[Uniform, Unused, HdrTarget]),
         sky_ambient: gpu.layout("Sky Ambient", &[Uniform, ReadWrite, Unused, Texture, Sampler]),
         shade: gpu.layout("Lighting", &[
-            Uniform, Uniform, Uniform, Read, Read, Read, Texture, Volume, Texture, Sampler, Sampler, HdrTarget, Read,
+            Uniform, Uniform, Uniform, Read, Read, Read, Texture, Volume, Texture, Sampler, Sampler, HdrTarget, Read, Read,
         ]),
         temporal: gpu.layout("Temporal", &[
             Unused, Uniform, Sampler, Texture, Texture, HdrTarget, Read, Unused, Unused, Unused, Uniform,
@@ -1273,7 +1301,7 @@ fn upload_scene(
         smallest_cell: terrain.smallest_cell(),
         bound_levels,
         grass_distance: world.grass_distance,
-        traversal_levels: terrain_levels.max(asset_levels),
+        traversal_levels: terrain_levels.max(asset_levels).max(SEA_LEVELS + 1),
     })
 }
 
@@ -1310,6 +1338,7 @@ fn create_targets(
     let stride = width.next_multiple_of(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT / 4);
     let storage = wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST;
     let pixels = gpu.buffer("Visibility Buffer", pixel_count * 8, storage);
+    let water = gpu.buffer("Sea Layer", pixel_count * 8, storage);
     let gbuffer = gpu.buffer("Surfel G-Buffer", pixel_count * 16, storage);
     let shadows = gpu.buffer("Shadow Cascades", shadow_bytes, storage);
     let packed = gpu.buffer("Packed Image", stride as u64 * height as u64 * 4, storage | wgpu::BufferUsages::COPY_SRC);
@@ -1377,6 +1406,7 @@ fn create_targets(
             (10, Sampler(shared.linear_repeat)),
             (11, TextureView(&lit)),
             (12, pixels.as_entire_binding()),
+            (13, water.as_entire_binding()),
         ])
     };
     let temporal = |past: &wgpu::TextureView, next: &wgpu::TextureView| {
@@ -1438,6 +1468,7 @@ fn create_targets(
         traverse_groups,
         splat_main: [splat(&queues.visible[0], &pixels), splat(&queues.visible[1], &pixels)],
         splat_shadow: splat(&queues.visible_shadow, &shadows),
+        splat_sea: splat(&queues.visible_shadow, &water),
         hzb_group: gpu.bind("Depth Pyramid", &layouts.hzb, &[
             (0, shared.globals.as_entire_binding()),
             (1, stage(0)),
@@ -1457,6 +1488,7 @@ fn create_targets(
         bloom_up_groups,
         bloom_sizes,
         pixels,
+        water,
         shadows,
         packed,
         hzb_levels,

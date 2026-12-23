@@ -3,12 +3,12 @@
 // children. Work is proportional to the visible cut, never to the scene size.
 
 import super::common::{
-    View, ClusterNode, NEAR, VIEW_ORTHO, VIEW_GRASS, VIEW_SWEEP, to_view, to_previous_view, rotate, hash_u32, unit,
+    View, ClusterNode, NEAR, VIEW_ORTHO, VIEW_GRASS, VIEW_SWEEP, VIEW_SEA, to_view, to_previous_view, rotate, hash_u32, unit,
     INSTANCE_LEAFY, INSTANCE_CLOTH, INSTANCE_HIDDEN, INSTANCE_GHOST,
 };
 import super::scene::{
     globals, view, nodes, instances, terrain_bounds,
-    PROCEDURAL, KIND_TERRAIN, KIND_GRASS, KIND_LEAVES, KIND_SNOW, SNOW_CELL, LEAF_BATCHES, LEAF_RANGE,
+    PROCEDURAL, KIND_TERRAIN, KIND_GRASS, KIND_LEAVES, KIND_SNOW, KIND_SEA, SEA_SIDE, SEA_LEVELS, sea_cell_size, sea_cell_origin, SNOW_CELL, LEAF_BATCHES, LEAF_RANGE,
     snow_corner, snow_drift, shedding, cell_size, cell_origin, terrain_map,
     root_need, entry_footprint, ROOT_MINIMUM, cut_away, cloth_bend,
 };
@@ -264,6 +264,29 @@ fn process_terrain(entry: vec2<u32>) {
     }
 }
 
+fn process_sea(entry: vec2<u32>) {
+    let level = entry.x & 0xffu;
+    let size = sea_cell_size(level);
+    let origin = sea_cell_origin(level, entry.y);
+    let center = vec3<f32>(origin.x + size * 0.5, globals.ground.x, origin.y + size * 0.5);
+    let bound = length(vec3<f32>(size * 0.5, 1.2, size * 0.5));
+    if (cull(entry, center, bound)) {
+        return;
+    }
+    let to = center - view.position.xyz;
+    // Judged by its shorter side on screen as much as by its longer one. The
+    // ripples are shaded per pixel, so the surfels only carry the swell.
+    let pixels = projected_radius(center, bound, size * (0.62 / 8.0)) * sqrt(clamp(abs(to.y) / length(to) + 0.06, 0.1, 1.0));
+    if (level >= SEA_LEVELS || pixels <= view.lod.x * 1.8) {
+        push_visible(entry);
+        return;
+    }
+    let corner = (entry.y << 1u) & 0xfffefffeu;
+    for (var child = 0u; child < 4u; child++) {
+        push_output(vec2<u32>(entry.x + 1u, corner + (child & 1u) + ((child >> 1u) << 16u)));
+    }
+}
+
 // Leaves in the air around a tree, and the litter beneath it.
 fn process_leaves(entry: vec2<u32>) {
     let instance = instances[entry.y];
@@ -302,7 +325,9 @@ fn process_snow(entry: vec2<u32>) {
 fn process(entry: vec2<u32>) {
     if ((entry.x & PROCEDURAL) != 0u) {
         let kind = (entry.x >> 8u) & 0xffu;
-        if (kind == KIND_LEAVES) {
+        if (kind == KIND_SEA) {
+            process_sea(entry);
+        } else if (kind == KIND_LEAVES) {
             process_leaves(entry);
         } else if (kind == KIND_SNOW) {
             process_snow(entry);
@@ -318,6 +343,12 @@ fn process(entry: vec2<u32>) {
 @compute @workgroup_size(64)
 fn seed(@builtin(global_invocation_id) id: vec3<u32>) {
     let index = id.y * 65472u + id.x;
+    if ((view.flags.x & VIEW_SEA) != 0u) {
+        if (index < SEA_SIDE * SEA_SIDE) {
+            process(vec2<u32>(PROCEDURAL | (KIND_SEA << 8u), (index % SEA_SIDE) | ((index / SEA_SIDE) << 16u)));
+        }
+        return;
+    }
     if (index < globals.counts.y) {
         let side = u32(globals.terrain.x / globals.terrain.w);
         process(vec2<u32>(PROCEDURAL | (KIND_TERRAIN << 8u), (index % side) | ((index / side) << 16u)));

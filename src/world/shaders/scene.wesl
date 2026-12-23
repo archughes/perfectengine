@@ -7,7 +7,7 @@ import super::common::{ NEAR,
     MAT_LEAF, MAT_PETAL, MAT_TERRAIN, MAT_GRASS, MAT_BARK, MAT_NEEDLE, MAT_ROCK,
     hash_u32, hash_cell, unit, unit2, unit4, noise2, fbm2, oct_decode, rotate,
     INSTANCE_LEAFY, INSTANCE_BLOSSOM, INSTANCE_KEEPS_LEAVES, INSTANCE_MOVING, INSTANCE_CLOTH, INSTANCE_CUT, INSTANCE_GHOST,
-    LIVE_CAPACITY, MAT_PLASMA,
+    LIVE_CAPACITY, MAT_PLASMA, swell,
 };
 
 @group(0) @binding(0) var<uniform> globals: Globals;
@@ -31,6 +31,14 @@ const KIND_GRASS = 1u;
 const KIND_LEAVES = 2u;
 // Second word is a cell of the box of snow that travels with the camera.
 const KIND_SNOW = 3u;
+// A quadtree of its own, drawn into a layer of its own above the sea bed.
+const KIND_SEA = 4u;
+
+// Root tiles along one side, and their size in metres. Eleven halvings take a
+// tile to half a metre, and cell numbers just fit their sixteen bits.
+const SEA_SIDE = 32u;
+const SEA_TILE = 1024.0;
+const SEA_LEVELS = 11u;
 
 struct Surfel {
     position: vec3<f32>,
@@ -55,6 +63,14 @@ fn cell_size(level: u32) -> f32 {
 fn cell_origin(level: u32, cell: u32) -> vec2<f32> {
     let index = vec2<f32>(f32(cell & 0xffffu), f32(cell >> 16u));
     return index * cell_size(level) - globals.terrain.x * 0.5;
+}
+
+fn sea_cell_size(level: u32) -> f32 {
+    return SEA_TILE / f32(1u << level);
+}
+
+fn sea_cell_origin(level: u32, cell: u32) -> vec2<f32> {
+    return vec2<f32>(f32(cell & 0xffffu), f32(cell >> 16u)) * sea_cell_size(level) - SEA_TILE * f32(SEA_SIDE) * 0.5;
 }
 
 // Bicubic Hermite patch: (height, d/dx, d/dz).
@@ -370,6 +386,23 @@ fn terrain_surfel(entry: vec2<u32>, index: u32) -> Surfel {
     );
 }
 
+// Sea surfels stay where they are and ride up and down with the waves.
+fn sea_surfel(entry: vec2<u32>, index: u32) -> Surfel {
+    let level = entry.x & 0xffu;
+    let spacing = sea_cell_size(level) / 8.0;
+    let local = vec2<u32>(index & 7u, index >> 3u);
+    let lattice = vec2<u32>(entry.y & 0xffffu, entry.y >> 16u) * 8u + local;
+    let jitter = unit2(hash_cell(vec2<i32>(lattice), 60u + level)) * 0.6 - 0.3;
+    let xz = sea_cell_origin(level, entry.y) + (vec2<f32>(local) + 0.5 + jitter) * spacing;
+    let wave = swell(xz, spacing, globals.wind);
+    let normal = normalize(vec3<f32>(-wave.y, 1.0, -wave.z));
+    let tangent = normalize(vec3<f32>(1.0, wave.y, 0.0));
+    return Surfel(
+        vec3<f32>(xz.x, globals.ground.x + wave.x, xz.y), normal,
+        tangent * (spacing * 1.05), cross(normal, tangent) * (spacing * 1.05), MAT_TERRAIN | 0x80u
+    );
+}
+
 struct Blade {
     root: vec3<f32>,
     height: f32,
@@ -502,6 +535,9 @@ fn fetch_surfel(entry: vec2<u32>, index: u32, footprint: f32) -> Surfel {
     let kind = (entry.x >> 8u) & 0xffu;
     if (kind == KIND_TERRAIN) {
         return terrain_surfel(entry, index);
+    }
+    if (kind == KIND_SEA) {
+        return sea_surfel(entry, index);
     }
     if (kind == KIND_LEAVES) {
         return leaf_surfel(entry, index, globals.wind.w);

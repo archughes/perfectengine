@@ -1,10 +1,11 @@
 // Deferred lighting: sun with cascaded surfel shadows, sky ambient, screen-space
-// occlusion, foliage transmission, volumetric haze, clouds, and the ray-traced sea.
+// occlusion, foliage transmission, volumetric haze, clouds, and the sea, whose surfels lie in
+// a layer of their own above the lit sea bed.
 
 import super::common::{
     MATERIAL_MOVING, MAT_METAL, MAT_SILK, MAT_PLASMA,
     View, Globals, NEAR, PI, TAU, MAT_LEAF, MAT_NEEDLE, MAT_PETAL, MAT_GRASS, MAT_GLOW, MAT_TERRAIN, MAT_ROCK,
-    pixel_ray, oct_decode, screen_noise, luminance, hash_u32, unit, unit2, noise2, fbm2, to_view, to_previous_view,
+    pixel_ray, oct_decode, screen_noise, luminance, hash_u32, unit, unit2, noise2, fbm2, to_view, to_previous_view, swell,
 };
 import super::sky::lut_uv;
 
@@ -21,6 +22,7 @@ import super::sky::lut_uv;
 @group(0) @binding(10) var linear_repeat: sampler;
 @group(0) @binding(11) var output: texture_storage_2d<rgba16float, write>;
 @group(0) @binding(12) var<storage, read> pixels: array<vec2<u32>>;
+@group(0) @binding(13) var<storage, read> waters: array<vec2<u32>>;
 
 const CLOUD_BASE = 700.0;
 const CLOUD_TOP = 1250.0;
@@ -697,39 +699,9 @@ fn haze(origin: vec3<f32>, direction: vec3<f32>, distance: f32, noise: f32) -> H
     return Haze(light, through);
 }
 
-// Long swell with sharpened crests. Returns height, slope, and how close to
-// breaking the crest is.
-fn swell(xz: vec2<f32>) -> vec4<f32> {
-    let time = globals.wind.w;
-    let force = 0.35 + 0.9 * globals.wind.z;
-    var sum = vec4<f32>(0.0);
-    var heading = globals.wind.xy;
-    var number = 0.19;
-    var height = 0.2 * force;
-    for (var i = 0; i < 4; i++) {
-        // Crests bend and break up instead of running straight to the horizon.
-        let bend = 1.4 * sin(dot(xz, vec2<f32>(-heading.y, heading.x)) * number * 0.41 + f32(i) * 2.9);
-        let phase = dot(xz, heading) * number - time * sqrt(9.81 * number) + f32(i) * 1.7 + bend;
-        let crest = 0.5 + 0.5 * sin(phase);
-        // Squaring narrows the crests and widens the troughs.
-        sum.x += height * (crest * crest * 2.0 - 0.75);
-        let rate = height * 2.0 * crest * cos(phase) * number;
-        sum.y += heading.x * rate;
-        sum.z += heading.y * rate;
-        sum.w += crest * crest * 0.25;
-        heading = vec2<f32>(0.76 * heading.x - 0.65 * heading.y, 0.65 * heading.x + 0.76 * heading.y);
-        if (i == 1) {
-            heading = vec2<f32>(heading.y, -heading.x) * vec2<f32>(1.0, 1.0);
-        }
-        number *= 1.83;
-        height *= 0.56;
-    }
-    return sum;
-}
-
 fn wave_normal(xz: vec2<f32>, distance: f32) -> vec3<f32> {
     let time = globals.wind.w;
-    var slope = swell(xz).yz * exp(-distance * 0.004);
+    var slope = swell(xz, distance / view.size.z * 4.0, globals.wind).yz;
     var frequency = 0.31;
     var amplitude = 0.05 + 0.05 * globals.wind.z;
     var heading = globals.wind.xy;
@@ -785,19 +757,9 @@ fn reflect_scene(origin: vec3<f32>, direction: vec3<f32>, noise: f32) -> vec4<f3
 }
 
 fn sea(origin: vec3<f32>, direction: vec3<f32>, distance: f32, beneath: vec3<f32>, bottom: f32, noise: f32) -> vec3<f32> {
-    var p = origin + direction * distance;
+    let p = origin + direction * distance;
     let l = globals.light_direction.xyz;
-    // Slide along the ray to where it meets the raised surface, so that crests
-    // hide the troughs behind them.
-    let slant = direction.xz / max(-direction.y, 0.12) * exp(-distance * 0.012);
-    var wave = swell(p.xz);
-    for (var i = 0; i < 2; i++) {
-        let at = p.xz - slant * wave.x;
-        wave = swell(at);
-        if (i == 1) {
-            p = vec3<f32>(at.x, p.y, at.y);
-        }
-    }
+    let wave = swell(p.xz, distance / view.size.z * 4.0, globals.wind);
     let normal = wave_normal(p.xz, distance);
     let v = -direction;
     let cosine = max(dot(normal, v), 0.02);
@@ -855,10 +817,19 @@ fn sea(origin: vec3<f32>, direction: vec3<f32>, distance: f32, beneath: vec3<f32
     return mix(color, foam_light * 0.75, foam * 0.85);
 }
 
-fn debug_color(id: vec2<u32>, s: Surface) -> vec3<f32> {
+fn debug_color(id: vec2<u32>, s: Surface, water: f32) -> vec3<f32> {
     let slot = id.y * u32(view.size.x) + id.x;
-    let facing = 0.35 + 0.65 * abs(dot(s.normal, normalize(view.position.xyz - s.position)));
+    var facing = 0.35 + 0.65 * abs(dot(s.normal, normalize(view.position.xyz - s.position)));
     var key = pixels[slot].x;
+    if (water > 0.0) {
+        let ray = normalize(pixel_ray(view, vec2<f32>(id) + 0.5));
+        let normal = wave_normal((view.position.xyz + ray * water).xz, water);
+        if (globals.counts.w == 3u) {
+            return normal * 0.5 + 0.5;
+        }
+        facing = 0.35 + 0.65 * abs(dot(normal, ray));
+        key = waters[slot].x;
+    }
     if (globals.counts.w == 1u) {
         key = key >> 6u;
     }
@@ -889,8 +860,15 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
     let noise = screen_noise(id.xy, globals.counts.z);
     let covered = gbuffer[id.y * size.x + id.x].w != 0u;
     let s = read_surface(id.xy);
+    // Distance to the water's surface where it is the first thing seen.
+    var water = 0.0;
+    let wet = bitcast<f32>(waters[id.y * size.x + id.x].y);
+    if (wet > 0.0) {
+        let reach = NEAR / wet * length(ray);
+        water = select(0.0, reach, !covered || reach < length(s.position - origin));
+    }
     if (globals.counts.w != 0u) {
-        let flat = select(vec3<f32>(0.02), debug_color(id.xy, s), covered);
+        let flat = select(vec3<f32>(0.02), debug_color(id.xy, s, water), covered || water > 0.0);
         textureStore(output, id.xy, vec4<f32>(flat, 1.0));
         return;
     }
@@ -905,15 +883,10 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
             color = light_surface(s, pixel, noise);
         }
     }
-    // The sea is an analytic plane, traced rather than splatted.
-    let sea_level = globals.ground.x;
-    if (direction.y < -1.0e-4 && origin.y > sea_level) {
-        let hit = (sea_level - origin.y) / direction.y;
-        if (hit < distance && hit < 12000.0) {
-            let bottom = select(-60.0, s.position.y - sea_level, covered);
-            color = sea(origin, direction, hit, color, bottom, noise);
-            distance = hit;
-        }
+    if (water > 0.0) {
+        let bottom = select(-60.0, s.position.y - (origin.y + direction.y * water), covered);
+        color = sea(origin, direction, water, color, bottom, noise);
+        distance = water;
     }
     if (distance > 9.0e5) {
         color = sky_radiance(direction);
