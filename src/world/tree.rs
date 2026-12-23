@@ -15,6 +15,10 @@ use super::asset::{Material, Shape, SourceSurfel};
 use super::noise::{fbm3, hash3, smoothstep, value3, Rng};
 
 const UP: Vec3 = Vec3::new(0.0, 1.0, 0.0);
+/// The widest a shoot leaves its parent.
+const FORK: f32 = 1.25;
+/// No wood points further than this from any wood between it and the root.
+const STRAY: f32 = 1.9;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Species {
@@ -106,10 +110,18 @@ impl Species {
             ivy: 0.35,
             fungi: 0,
             moss: 0.8,
+            supple: 1.0,
+            sag: 0.07,
+            lift: 0.1,
+            gnarl: 0.55,
         };
         match self {
             Self::Oak => oak,
             Self::Birch => Style {
+                gnarl: 0.18,
+                supple: 0.7,
+                sag: 0.02,
+                lift: 0.02,
                 height: 14.0,
                 crown_base: 0.3,
                 crown_radius: 3.0,
@@ -139,6 +151,10 @@ impl Species {
                 ..oak
             },
             Self::Willow => Style {
+                gnarl: 0.28,
+                supple: 1.1,
+                sag: -0.08,
+                lift: -0.14,
                 height: 10.5,
                 crown_base: 0.3,
                 crown_radius: 5.0,
@@ -161,6 +177,10 @@ impl Species {
                 ..oak
             },
             Self::Cherry => Style {
+                gnarl: 0.55,
+                supple: 1.3,
+                sag: 0.04,
+                lift: 0.08,
                 height: 7.0,
                 crown_base: 0.24,
                 crown_radius: 4.4,
@@ -184,6 +204,10 @@ impl Species {
                 ..oak
             },
             Self::Snag => Style {
+                gnarl: 0.28,
+                supple: 1.2,
+                sag: 0.04,
+                lift: 0.06,
                 height: 9.0,
                 crown_radius: 3.2,
                 attractors: 160,
@@ -195,7 +219,7 @@ impl Species {
                 leaf: Foliage::None,
                 bark: [0.24, 0.22, 0.2],
                 bark_depth: 0.16,
-                crook: 0.4,
+                crook: 0.3,
                 lean: 0.25,
                 girth: 1.4,
                 stubs: 5,
@@ -205,6 +229,10 @@ impl Species {
                 ..oak
             },
             Self::Bush => Style {
+                gnarl: 0.25,
+                supple: 0.9,
+                sag: 0.0,
+                lift: 0.03,
                 height: 1.7,
                 crown_base: 0.05,
                 crown_radius: 1.25,
@@ -246,6 +274,10 @@ impl Species {
                 ..oak
             },
             Self::Pine => Style {
+                gnarl: 0.60,
+                supple: 1.3,
+                sag: 0.05,
+                lift: 0.14,
                 height: 16.0,
                 crown_base: 0.56,
                 crown_radius: 3.9,
@@ -277,6 +309,10 @@ impl Species {
                 ..oak
             },
             Self::Maple => Style {
+                gnarl: 0.45,
+                supple: 1.2,
+                sag: 0.03,
+                lift: 0.03,
                 height: 5.4,
                 crown_base: 0.2,
                 crown_radius: 3.5,
@@ -307,6 +343,10 @@ impl Species {
                 ..oak
             },
             Self::Cypress => Style {
+                gnarl: 0.00,
+                supple: 0.8,
+                sag: 0.0,
+                lift: 0.0,
                 height: 12.5,
                 crown_base: 0.035,
                 crown_radius: 1.05,
@@ -338,6 +378,10 @@ impl Species {
                 ..oak
             },
             Self::Beech => Style {
+                gnarl: 0.22,
+                supple: 0.65,
+                sag: 0.02,
+                lift: 0.1,
                 height: 17.5,
                 crown_base: 0.26,
                 crown_radius: 5.2,
@@ -365,6 +409,10 @@ impl Species {
                 ..oak
             },
             Self::Ancient => Style {
+                gnarl: 0.95,
+                supple: 1.9,
+                sag: 0.17,
+                lift: 0.2,
                 height: 10.5,
                 crown_base: 0.24,
                 crown_radius: 8.2,
@@ -445,6 +493,13 @@ struct Style {
     ivy: f32,
     fungi: usize,
     moss: f32,
+    /// How readily the wood bends: 1 is an oak, more is gnarled.
+    supple: f32,
+    /// How far a limb bows down amidships, and how far its end turns up.
+    sag: f32,
+    lift: f32,
+    /// How sharp an elbow a limb may take where it forks, in radians.
+    gnarl: f32,
 }
 
 /// What happened to one particular tree: no two of a species share it.
@@ -521,6 +576,10 @@ impl Skeleton {
         let mut rng = Rng::new(seed ^ ((species as u64) << 32));
         let scale = rng.range(0.85, 1.15);
         let history = History::new(&style, &mut rng);
+        // Now and then a pine has stood its whole life in the wind.
+        if species == Species::Pine && seed % 7 == 5 {
+            (style.crook, style.gnarl, style.supple) = (style.crook * 2.0, style.gnarl * 1.5, style.supple * 1.8);
+        }
         // Proportions and leaf colour run in families, but loosely.
         style.crown_radius *= rng.range(0.82, 1.18);
         if let Foliage::Leaf { color, .. } = &mut style.leaf {
@@ -548,7 +607,7 @@ impl Skeleton {
     fn push(&mut self, position: Vec3, parent: usize, twig: bool) -> usize {
         // Wood is keyed by birth order, shoots by their parent and sibling rank.
         let key = if twig {
-            let sibling = self.joints[parent + 1..].iter().rev().take(64).filter(|j| j.parent == parent as u32).count();
+            let sibling = self.joints[parent + 1..].iter().rev().take(64).filter(|j| j.twig && j.parent == parent as u32).count();
             hash3(self.joints[parent].key as i32, sibling as i32, 1, self.seed as u32)
         } else {
             self.joints.len() as u32
@@ -599,19 +658,28 @@ impl Skeleton {
             }
         }
 
-        // Trunks climb to the crown base, each in its own crooked way.
+        // Trunks climb to the crown base: they set out leaning, correct towards
+        // the light, and each took one decisive turn when something befell it.
         let mut trunk = Vec::new();
         for stem in 0..history.stems {
             let around = history.phase[1] + stem as f32 / history.stems as f32 * std::f32::consts::TAU;
             let apart = if history.stems > 1 { 0.42 } else { 0.0 };
             let outward = Vec3::new(around.cos(), 0.0, around.sin()) * apart;
             let mut heading = (UP + outward * 1.6).normalized_or(UP);
+            let turned = history.phase[0] + stem as f32 * 2.4;
+            let fork = base * (0.3 + 0.45 * (history.phase[(stem + 2) % 4] / std::f32::consts::TAU));
+            let kink = Vec3::new(turned.cos(), 0.0, turned.sin()) * (style.crook * 1.1);
+            heading = (heading + history.lean).normalized_or(UP);
+            let mut bent = false;
             let mut tip = 0;
             while self.joints[tip].position.y < base {
-                let y = self.joints[tip].position.y * 9.0 / style.height + stem as f32 * 2.0;
-                let sway = Vec3::new((y * 1.1 + history.phase[0]).sin(), 0.0, (y * 0.83 + history.phase[1]).cos()) * style.crook;
-                let wanted = UP + history.lean + outward + sway;
-                heading = (heading.lerp(wanted, 0.35) + rng.direction() * (style.wander * 0.2)).normalized_or(UP);
+                if !bent && self.joints[tip].position.y > fork {
+                    heading = (heading + kink).normalized_or(UP);
+                    bent = true;
+                }
+                let wanted = (UP + history.lean * 0.7 + outward * 0.5).normalized_or(UP);
+                let correction = (style.step * 4.0 / style.height).min(1.0);
+                heading = (heading.lerp(wanted, correction) + rng.direction() * (style.wander * 0.04)).normalized_or(UP);
                 tip = self.push(self.joints[tip].position + heading * style.step, tip, false);
                 trunk.push(tip);
             }
@@ -687,6 +755,142 @@ impl Skeleton {
                 break;
             }
         }
+        self.stiffen(&trunk);
+    }
+
+    /// Wood that has thickened does not wriggle. Each limb is drawn again as
+    /// slow arcs that head for wherever it had wandered to: thick wood turns far
+    /// less than thin, direction changes come mostly at forks, and no limb
+    /// doubles back. Joints keep their parents and spacing.
+    fn stiffen(&mut self, trunk: &[usize]) {
+        self.assign_radii();
+        let style = self.style;
+        let count = self.joints.len();
+        let grown: Vec<Vec3> = self.joints.iter().map(|joint| joint.position).collect();
+        let mut fixed = vec![false; count];
+        fixed[0] = true;
+        for &joint in trunk {
+            fixed[joint] = true;
+        }
+        let loose = |joint: &Joint| joint.root || joint.burden > 0.0;
+        // The thickest child carries its limb on.
+        let mut heir = vec![0usize; count];
+        let mut children = vec![0u32; count];
+        for index in 1..count {
+            let parent = self.joints[index].parent as usize;
+            if loose(&self.joints[index]) {
+                continue;
+            }
+            children[parent] += 1;
+            if heir[parent] == 0 || self.joints[heir[parent]].radius < self.joints[index].radius {
+                heir[parent] = index;
+            }
+        }
+        // Joints behind and ahead of each one along its limb, and where the
+        // limb was making for when it set out.
+        let mut ahead = vec![0u32; count];
+        for index in (0..count).rev() {
+            if heir[index] != 0 {
+                ahead[index] = ahead[heir[index]] + 1;
+            }
+        }
+        let mut behind = vec![0u32; count];
+        let mut reach = vec![UP; count];
+        for index in 1..count {
+            let parent = self.joints[index].parent as usize;
+            if heir[parent] == index && !fixed[parent] {
+                behind[index] = behind[parent] + 1;
+                reach[index] = reach[parent];
+            } else {
+                let mut end = index;
+                while heir[end] != 0 {
+                    end = heir[end];
+                }
+                reach[index] = (grown[end] - grown[parent]).normalized_or(UP);
+            }
+        }
+        // Roots swell the very foot, so measure against the stoutest stem.
+        let stoutest = (1..count)
+            .filter(|&index| self.joints[index].parent == 0 && !loose(&self.joints[index]))
+            .fold(self.style.tip_radius, |most, index| most.max(self.joints[index].radius));
+        let scale = (13.0 / style.height).clamp(0.7, 4.0);
+        let mut heading = vec![UP; count];
+        // Metres of limb since it last took an elbow.
+        let mut since = vec![0.0f32; count];
+        for index in 1..count {
+            let joint = self.joints[index];
+            let parent = joint.parent as usize;
+            let span = grown[index] - grown[parent];
+            let own = span.normalized_or(UP);
+            if fixed[index] || loose(&joint) {
+                if !fixed[index] {
+                    self.joints[index].position = grown[index] + (self.joints[parent].position - grown[parent]);
+                }
+                heading[index] = own;
+                continue;
+            }
+            let thick = (joint.radius / stoutest).min(1.0);
+            let look = ((0.5 + 3.0 * thick.sqrt()) / (scale * style.step * style.supple.sqrt())).round().max(1.0) as usize;
+            let mut mark = index;
+            for _ in 0..look {
+                if heir[mark] == 0 {
+                    break;
+                }
+                mark = heir[mark];
+            }
+            // Weight bows the limb amidships and the light turns its end up.
+            let length = (behind[mark] + ahead[mark]) as f32 * style.step;
+            let along = behind[mark] as f32 / (behind[mark] + ahead[mark]).max(1) as f32;
+            let level = 1.0 - reach[index].y.abs();
+            let bow = style.lift * along * along * along - style.sag * (std::f32::consts::PI * along).sin();
+            let from = self.joints[parent].position;
+            let mut goal = (grown[mark] + UP * (bow * level * length) - from).normalized_or(own);
+            // Out to the light, never back into the trunk.
+            let out = from - self.history.lean * from.y;
+            let out = Vec3::new(out.x, 0.0, out.z);
+            if out.length() > 0.5 {
+                let out = out.normalized_or(UP);
+                let inward = goal.dot(out).min(0.0);
+                goal = (goal - out * (inward * 0.8)).normalized_or(own);
+            }
+            // Curvature in radians a metre falls as the wood thickens.
+            let bend = (1.15 - 1.07 * thick.powf(0.25)) * style.supple * scale * style.step;
+            // A limb keeps to its course; a side shoot chooses its own at the
+            // fork it springs from.
+            let carries_on = heir[parent] == index && parent != 0;
+            let mut direction = if carries_on {
+                let elbow = if children[parent] > 1 { 1.5 } else { 1.0 };
+                turn(heading[parent], goal, bend * elbow)
+            } else {
+                turn(heading[parent], goal.lerp(own, 0.35).normalized_or(own), FORK)
+            };
+            // Here and there a fork leaves an elbow, where a leader was lost and
+            // a side shoot took over. The limb then recovers slowly.
+            since[index] = if carries_on { since[parent] + span.length() } else { 0.0 };
+            if carries_on && children[parent] > 1 && since[index] * scale > 1.3 {
+                let fate = |salt| hash3(index as i32, salt, 3, self.seed as u32) as f32 / u32::MAX as f32;
+                if fate(1) < 0.55 {
+                    let side = direction.any_perpendicular();
+                    let other = direction.cross(side);
+                    let around = fate(2) * std::f32::consts::TAU;
+                    let aside = side * around.cos() + other * around.sin();
+                    // The stouter the limb, the gentler the elbow.
+                    let angle = style.gnarl * (0.5 + 0.5 * fate(3)) * (1.1 - thick).max(0.3);
+                    direction = direction * angle.cos() + aside * angle.sin();
+                    since[index] = 0.0;
+                }
+            }
+            // Nothing curls back the way it came.
+            let mut back = parent;
+            while back != 0 {
+                direction = turn(heading[back], direction, STRAY);
+                back = self.joints[back].parent as usize;
+            }
+            heading[index] = direction;
+            let mut position = from + heading[index] * span.length();
+            position.y = position.y.max(0.05);
+            self.joints[index].position = position;
+        }
     }
 
     /// Roots that surface around the foot before they dive.
@@ -745,13 +949,19 @@ impl Skeleton {
                 heir[parent] = index;
             }
         }
+        // Death is settled by birth order, which no later growth can change, so
+        // a sapling's shoots do not vanish as it ages. No trunk dies whole.
+        let mut eldest = vec![0usize; woody];
+        for index in (1..woody).rev() {
+            eldest[self.joints[index].parent as usize] = index;
+        }
         let mut dead = vec![false; woody];
         let segments = (style.twig_length / 0.16).ceil().max(2.0) as usize;
         for index in 1..woody {
             let base = self.joints[index];
             // A side branch may have died; everything beyond it did too.
             let parent = base.parent as usize;
-            let branches = heir[parent] != index;
+            let branches = parent != 0 && eldest[parent] != index;
             let fate = hash3(base.key as i32, 5, 2, self.seed as u32) as f32 / u32::MAX as f32;
             dead[index] = dead[parent] || branches && tip_distance[index] > 3 && fate < style.dead;
             if tip_distance[index] > 9 || base.burden > 0.0 || dead[index] {
@@ -768,7 +978,7 @@ impl Skeleton {
                 let mut tip = index;
                 for segment in 0..segments {
                     let sag = style.twig_gravity * (0.35 + segment as f32 / segments as f32);
-                    heading = (heading + rng.direction() * 0.16 - UP * sag).normalized_or(UP);
+                    heading = (heading + rng.direction() * 0.1 - UP * sag).normalized_or(UP);
                     let next = self.joints[tip].position + heading * length;
                     if next.y < 0.12 {
                         break;
@@ -1278,6 +1488,16 @@ fn mix3(a: [f32; 3], b: [f32; 3], t: f32) -> [f32; 3] {
     std::array::from_fn(|c| a[c] + (b[c] - a[c]) * t)
 }
 
+/// The unit direction `from` turned towards `to` by at most `limit` radians.
+fn turn(from: Vec3, to: Vec3, limit: f32) -> Vec3 {
+    let cos = from.dot(to).clamp(-1.0, 1.0);
+    if cos.acos() <= limit {
+        return to;
+    }
+    let side = (to - from * cos).normalized_or(from.any_perpendicular());
+    from * limit.cos() + side * limit.sin()
+}
+
 /// An angle brought into (-pi, pi].
 fn wrapped(angle: f32) -> f32 {
     let turns = angle / std::f32::consts::TAU;
@@ -1391,8 +1611,82 @@ mod tests {
         // A sapling is mostly leaves, and shoots keep their identity.
         let sapling = tree.at_age(0.2);
         assert!(sapling.joints.iter().filter(|joint| joint.twig).count() > 100);
-        let older: std::collections::HashSet<u32> = tree.at_age(0.21).joints.iter().map(|joint| joint.key).collect();
-        let kept = sapling.joints.iter().filter(|joint| older.contains(&joint.key)).count();
-        assert!(kept * 10 > sapling.joints.len() * 8, "{kept} of {}", sapling.joints.len());
+        let older = tree.at_age(0.21);
+        let keys: std::collections::HashSet<u32> = older.joints.iter().map(|joint| joint.key).collect();
+        // Inner wood sheds its shoots as the crown moves out; wood that still
+        // bears leaves must bear the same ones.
+        let host = |skeleton: &Skeleton, mut index: usize| {
+            while skeleton.joints[index].twig {
+                index = skeleton.joints[index].parent as usize;
+            }
+            index
+        };
+        let leafy: std::collections::HashSet<usize> =
+            (0..older.joints.len()).filter(|&i| older.joints[i].twig).map(|i| host(&older, i)).collect();
+        let shoots: Vec<usize> = (0..sapling.joints.len())
+            .filter(|&i| sapling.joints[i].twig && leafy.contains(&host(&sapling, i)))
+            .collect();
+        let kept = shoots.iter().filter(|&&i| keys.contains(&sapling.joints[i].key)).count();
+        assert!(shoots.len() > 100 && kept * 100 > shoots.len() * 98, "{kept} of {}", shoots.len());
+    }
+
+    /// Turning in radians a metre along thick and along thin wood, and the
+    /// furthest any limb strays from the way it set out.
+    fn turning(tree: &Skeleton) -> (f32, f32, f32) {
+        let woody = |joint: &Joint| !joint.twig && !joint.root && joint.burden == 0.0;
+        let joints = &tree.joints;
+        let mut heir = vec![0usize; joints.len()];
+        for index in 1..joints.len() {
+            let parent = joints[index].parent as usize;
+            if woody(&joints[index]) && (heir[parent] == 0 || joints[heir[parent]].radius < joints[index].radius) {
+                heir[parent] = index;
+            }
+        }
+        let segment = |index: usize| joints[index].position - joints[joints[index].parent as usize].position;
+        let stoutest = (1..joints.len())
+            .filter(|&index| joints[index].parent == 0 && woody(&joints[index]))
+            .fold(0.0, |most: f32, index| most.max(joints[index].radius));
+        let (mut thick, mut thin, mut strayed) = ((0.0, 0.0), (0.0, 0.0), 0.0f32);
+        for start in 1..joints.len() {
+            let parent = joints[start].parent as usize;
+            if !woody(&joints[start]) || parent != 0 && heir[parent] == start {
+                continue;
+            }
+            let first = segment(start).normalized_or(UP);
+            let (mut before, mut index) = (first, heir[start]);
+            while index != 0 {
+                let span = segment(index);
+                let now = span.normalized_or(UP);
+                let angle = before.dot(now).clamp(-1.0, 1.0).acos();
+                let bin = match joints[index].radius / stoutest {
+                    r if r > 0.45 => Some(&mut thick),
+                    r if r < 0.2 => Some(&mut thin),
+                    _ => None,
+                };
+                if let Some(bin) = bin {
+                    *bin = (bin.0 + angle, bin.1 + span.length());
+                }
+                strayed = strayed.max(first.dot(now).clamp(-1.0, 1.0).acos());
+                (before, index) = (now, heir[index]);
+            }
+        }
+        (thick.0 / thick.1.max(1.0e-3), thin.0 / thin.1.max(1.0e-3), strayed)
+    }
+
+    #[test]
+    fn thick_wood_bends_slowly_and_no_limb_doubles_back() {
+        parallel_map(&Species::ALL, |&species| {
+            let (mut thick, mut thin) = (0.0, 0.0);
+            for seed in 1..=4 {
+                let (a, b, strayed) = turning(&Skeleton::grow(species, seed));
+                println!("{} {seed}: thick {a:.3} thin {b:.3} strayed {strayed:.2}", species.name());
+                (thick, thin) = (thick + a, thin + b);
+                assert!(strayed < STRAY + 0.15, "{} {seed}: a limb turned {strayed} rad", species.name());
+            }
+            // A bush is all shoots, and has no thick wood to speak of.
+            if species != Species::Bush {
+                assert!(thick < thin, "{}: thick {thick} thin {thin}", species.name());
+            }
+        });
     }
 }
