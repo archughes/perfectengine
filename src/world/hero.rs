@@ -161,12 +161,13 @@ fn sculpt(
     for (p, normal) in shell {
         let coat = paint(p, normal);
         let (across, along) = (normal.any_perpendicular(), normal.cross(normal.any_perpendicular()));
-        // A surfel that would spill over a painted edge is split into small
-        // ones, each painted for itself.
+        // A surfel that would spill over the rim of a plate or a painted edge
+        // is split into small ones, each placed and painted for itself.
         let plain = (0..6).all(|turn| {
             let (sin, cos) = (turn as f32 * TAU / 6.0).sin_cos();
-            let (color, material, _) = paint(p + (across * cos + along * sin) * size, normal);
-            material == coat.1 && color.iter().zip(coat.0).all(|(a, b)| (a - b).abs() < 0.12)
+            let near = p + (across * cos + along * sin) * size;
+            let (color, material, _) = paint(near, normal);
+            distance(near).abs() < 0.22 * spacing && material == coat.1 && color.iter().zip(coat.0).all(|(a, b)| (a - b).abs() < 0.12)
         });
         if plain {
             put(p, normal, size, coat);
@@ -178,6 +179,10 @@ fn sculpt(
             let [x, y] = [index % fine, index / fine].map(|i| ((i as f32 + 0.5) / fine as f32 - 0.5) * 1.3 * spacing);
             let mut q = p + across * x + along * y;
             q = q - normal * distance(q).clamp(-spacing, spacing);
+            // Nothing here: it hung over the rim.
+            if distance(q).abs() > 0.12 * spacing {
+                continue;
+            }
             let slope = |axis: Vec3| distance(q + axis * (spacing * 0.3)) - distance(q - axis * (spacing * 0.3));
             let normal = Vec3::new(slope(RIGHT), slope(UP), slope(BACK)).normalized_or(normal);
             put(q, normal, spacing * 1.08 / fine as f32, paint(q, normal));
@@ -2376,7 +2381,7 @@ mod tests {
             let (name, surfels) = build_part(index);
             println!("{name} {}", surfels.len());
             total += surfels.len();
-            assert!((500..350_000).contains(&surfels.len()), "{name} has {}", surfels.len());
+            assert!((500..400_000).contains(&surfels.len()), "{name} has {}", surfels.len());
             assert!(surfels.iter().all(|s| (s.normal.length() - 1.0).abs() < 1.0e-3 && s.position.length() < 1.3), "{name}");
         }
         assert!(total < 1_800_000, "{total}");
