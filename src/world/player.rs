@@ -211,7 +211,7 @@ impl Player {
                     let uphill = 1.0 - 0.45 * (-wish.dot(self.ground)).clamp(0.0, 1.0);
                     let wish = wish * (speed * drag * uphill);
                     // Turning back on the spot takes hardly longer than setting off.
-                    let k = approach(if wish == Vec3::ZERO { 12.0 } else if wish.dot(self.velocity) < 0.0 { 15.0 } else { 11.0 });
+                    let k = approach(if wish == Vec3::ZERO { 12.0 } else if wish.dot(self.velocity) < 0.0 { 15.0 } else { 12.0 });
                     self.velocity.x += (wish.x - self.velocity.x) * k;
                     self.velocity.z += (wish.z - self.velocity.z) * k;
                     self.velocity.y = 0.0;
@@ -290,7 +290,7 @@ impl Player {
         let before = self.heading;
         if self.speed() > 0.4 && self.dash <= 0.0 {
             let toward = self.velocity.x.atan2(-self.velocity.z);
-            let rate = if self.gait == Gait::Ground { 18.0 } else { 5.0 };
+            let rate = if self.gait == Gait::Ground { 21.0 } else { 5.0 };
             self.heading += wrap(toward - self.heading) * approach(rate);
         }
         self.turning += (wrap(self.heading - before) / dt - self.turning) * approach(6.0);
