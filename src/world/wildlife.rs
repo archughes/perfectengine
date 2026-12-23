@@ -7,7 +7,8 @@
 //!
 //! Only the surroundings of the viewer are populated: a group left far behind
 //! moves to the nearest fitting place that is out of sight. Animals keep out
-//! of the player's way and never block it; the blade fells them.
+//! of the player's way and never block it; the blade fells them. What they do
+//! with their day follows from their needs, see `habits.rs`.
 //! They face -z; wings and limbs hang along -y from the joint they turn around.
 
 use std::f32::consts::{PI, TAU};
@@ -17,6 +18,7 @@ use crate::geometry::implicit::Vec3;
 use super::asset::{Material, SourceSurfel, SurfelAsset};
 use super::camera::Camera;
 use super::collide::{Blow, Colliders, Shape};
+use super::habits::{Day, Food, Larder, Nature, Needs, Plate, Sighting};
 use super::hero::{blend, capsule, compose, ellipsoid, from_frame, hang, mix, quaternion, reach, sculpt};
 use super::noise::{fbm3, smoothstep, Rng};
 use super::parallel_map;
@@ -140,6 +142,8 @@ enum Life {
     Fallen(f32),
     /// A new one comes in this many seconds.
     Gone(f32),
+    /// In somebody's beak, with this much of it left.
+    Caught(f32),
 }
 
 impl Life {
@@ -151,6 +155,7 @@ impl Life {
     fn limp(self) -> f32 {
         match self {
             Self::Fallen(t) => smoothstep(0.0, 0.5, t),
+            Self::Caught(_) => 0.5,
             _ => 0.0,
         }
     }
@@ -160,6 +165,7 @@ impl Life {
         match self {
             Self::Well => 1.0,
             Self::Fallen(t) => smoothstep(REST + DISSOLVE, REST, t),
+            Self::Caught(left) => left,
             Self::Gone(_) => 0.0,
         }
     }
@@ -167,7 +173,7 @@ impl Life {
     /// Advances one tick. True at the moment the body starts to dissolve.
     fn pass(&mut self, rng: &mut Rng) -> bool {
         match self {
-            Self::Well => false,
+            Self::Well | Self::Caught(_) => false,
             Self::Fallen(t) => {
                 let dissolving = *t < REST && *t + TICK >= REST;
                 *t += TICK;
@@ -226,13 +232,17 @@ struct Here<'a> {
     walker: Option<Walker>,
     /// Something violent just happened: where, and how far it carries.
     alarms: &'a [(Vec3, f32)],
-    night: bool,
-    winter: bool,
+    day: Day,
     wind: Vec3,
     time: f32,
 }
 
 impl Here<'_> {
+    /// The ground, or the sea where that is higher.
+    fn surface(&self, p: Vec3) -> f32 {
+        self.ground(p).max(self.day.sea)
+    }
+
     /// Where danger comes from, for an animal that lets a calm walker come
     /// within `calm` metres. Runners worry them from farther away.
     fn danger(&self, p: Vec3, calm: f32) -> Option<Vec3> {
@@ -283,6 +293,19 @@ impl Here<'_> {
             .map(|(index, _)| index)
     }
 
+    /// One tick of flight or swimming. A ledge in the way stops it like a
+    /// wall, until it is above the edge.
+    fn glide(&self, at: &mut Vec3, velocity: &mut Vec3, margin: f32) {
+        let next = *at + *velocity * TICK;
+        if self.ground(next) + margin > next.y.max(at.y) && self.ground(next) > self.ground(*at) + 0.02 {
+            velocity.y = velocity.y.max(1.5);
+            (velocity.x, velocity.z) = (velocity.x * 0.8, velocity.z * 0.8);
+            at.y += velocity.y * TICK;
+        } else {
+            *at = next;
+        }
+    }
+
     /// Dry, level and free of obstacles for `radius` around.
     fn standable(&self, p: Vec3, radius: f32, low: f32, high: f32, steep: f32) -> bool {
         let (height, gx, gz) = self.terrain.sample(p.x, p.z);
@@ -311,6 +334,7 @@ struct Sites {
     /// Flower beds, with how they are turned, and flowery meadows.
     blooms: Vec<(Vec3, Option<[f32; 4]>)>,
     shallows: Vec<Vec3>,
+    larder: Larder,
 }
 
 impl Sites {
@@ -351,7 +375,7 @@ impl Sites {
                 let open = (0..8).filter(|side| {
                     let way = toward(*side as f32 * TAU / 8.0, 0.0) * 5.0;
                     let p = Vec3::new(x + way.x, terrain.height(x + way.x, z + way.z) + 0.8, z + way.z);
-                    world.colliders.touch(p, 1.0).is_none()
+                    world.colliders.touch(p, 1.0).is_none() && terrain.zones(p.x, p.z, p.y - 0.8)[2] < 0.2
                 });
                 if open.count() >= 6 {
                     sites.meadows.push(at);
@@ -365,6 +389,7 @@ impl Sites {
             sites.blooms.push((Vec3::new(bed.position[0], bed.position[1], bed.position[2]), Some(bed.rotation)));
         }
         sites.blooms.extend(sites.meadows.iter().map(|meadow| (*meadow, None)));
+        sites.larder = Larder::stock(world, &sites.meadows, &sites.woods, &sites.beaches, seed);
         sites
     }
 
@@ -652,7 +677,21 @@ enum Flight {
     Stand,
     /// Getting away, for this many more seconds.
     Bolt(f32),
+    /// Coming down on its prey since this many seconds.
+    Stoop(f32),
 }
+
+/// What a gull goes after.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Prey {
+    Crab(usize),
+    Fish(usize),
+}
+
+/// How long a gull needs to eat what it caught.
+const MEAL: f32 = 7.0;
+/// Hunts going on at the same time.
+const HUNTERS: usize = 2;
 
 #[derive(Clone, Debug)]
 struct Gull {
@@ -682,6 +721,19 @@ struct Gull {
     stride: f32,
     /// Frightened, but not yet off: seconds until it is.
     startled: Option<(f32, Vec3)>,
+    nature: Nature,
+    needs: Needs,
+    /// Its own spot on the beach, to rest and sleep on.
+    nest: Option<Vec3>,
+    /// Came down to look for food at the water's edge.
+    foraging: bool,
+    prey: Option<Prey>,
+    /// Has its prey in the beak.
+    caught: bool,
+    /// Seconds of eating left.
+    meal: f32,
+    /// 1 with the head tucked into the feathers of the back.
+    tuck: f32,
 }
 
 impl Gull {
@@ -707,6 +759,14 @@ impl Gull {
             peck: 0.0,
             stride: 0.0,
             startled: None,
+            nature: Nature::born(seed ^ 0x6011 ^ (index as u64) << 20),
+            needs: Needs::born(seed ^ 0x6011 ^ (index as u64) << 20),
+            nest: None,
+            foraging: false,
+            prey: None,
+            caught: false,
+            meal: 0.0,
+            tuck: 0.0,
             rng,
         }
     }
@@ -720,8 +780,12 @@ impl Gull {
 
     /// Puts it where it could have been all along.
     fn place(&mut self, here: &Here, home: usize) {
-        let resting = here.night || self.rng.unit() < 0.45;
-        if resting && self.choose_spot(here, home) {
+        let abed = here.day.abed(self.nature);
+        let resting = abed || self.rng.unit() < 0.45;
+        (self.foraging, self.prey, self.caught, self.meal) = (false, None, false, 0.0);
+        self.nest = self.choose_spot(here, home).then_some(self.spot);
+        self.tuck = f32::from(abed);
+        if resting && self.nest.is_some() {
             self.at = self.spot + UP * (PERCH * self.size);
             self.velocity = Vec3::ZERO;
             self.yaw = self.rng.unit() * TAU;
@@ -740,7 +804,36 @@ impl Gull {
         self.startled = None;
     }
 
+    /// Back to its own spot, unless somebody stands there.
+    fn choose_nest(&mut self, here: &Here, home: usize) -> bool {
+        self.foraging = false;
+        let clear = |p: Vec3| here.walker.is_none_or(|walker| (walker.at - p).length() > 18.0);
+        match self.nest.filter(|nest| clear(*nest) && here.standable(*nest, 0.3, here.day.sea + 0.1, 2.6, 0.32)) {
+            Some(nest) => {
+                self.spot = nest;
+                true
+            }
+            None => self.choose_spot(here, home),
+        }
+    }
+
+    /// Somewhere along the water's edge.
+    fn choose_shallows(&mut self, here: &Here, home: usize) -> bool {
+        let (middle, sea) = (here.sites.beaches[home], here.sites.seaward[home]);
+        for _ in 0..24 {
+            let p = middle + sea * self.rng.range(-4.0, 22.0) + UP.cross(sea) * (16.0 * self.rng.signed());
+            let clear = here.walker.is_none_or(|walker| (walker.at - p).length() > 18.0);
+            if clear && here.standable(p, 0.3, here.day.sea + 0.04, here.day.sea + 0.4, 0.32) {
+                self.spot = Vec3::new(p.x, here.ground(p), p.z);
+                self.foraging = true;
+                return true;
+            }
+        }
+        false
+    }
+
     fn choose_spot(&mut self, here: &Here, home: usize) -> bool {
+        self.foraging = false;
         for _ in 0..12 {
             let angle = self.rng.unit() * TAU;
             let p = here.sites.beaches[home] + Vec3::new(angle.cos(), 0.0, angle.sin()) * (9.0 * self.rng.unit().sqrt());
@@ -753,10 +846,10 @@ impl Gull {
         false
     }
 
-    fn step(&mut self, here: &Here, home: usize) -> bool {
+    fn step(&mut self, here: &Here, home: usize, quarry: Option<Vec3>) -> bool {
         let dissolving = self.life.pass(&mut self.rng);
         match self.life {
-            Life::Well => {}
+            Life::Well | Life::Caught(_) => {}
             Life::Fallen(_) => {
                 drop_dead(&mut self.at, &mut self.velocity, 0.055 * self.size, here.terrain);
                 self.pitch += (0.0 - self.pitch) * ease(3.0);
@@ -776,7 +869,7 @@ impl Gull {
         let standing = self.mode == Flight::Stand;
         if self.startled.is_none() && !matches!(self.mode, Flight::Bolt(_)) {
             let wary = if standing { 12.0 } else if self.mode == Flight::Land { 11.0 } else { 6.0 };
-            if let Some(from) = here.danger(self.at, wary) {
+            if let Some(from) = here.danger(self.at, wary * self.nature.nerve()) {
                 self.startled = Some((self.rng.range(0.02, 0.4), from));
             }
         }
@@ -789,12 +882,17 @@ impl Gull {
                 }
                 self.mode = Flight::Bolt(self.rng.range(3.0, 5.0));
                 (self.spot, self.startled) = (*from, None);
+                (self.foraging, self.meal) = (false, 0.0);
+                if !self.caught {
+                    self.prey = None;
+                }
             }
         }
         if standing {
-            self.stand(here);
+            self.stand(here, home);
         } else {
-            self.fly(here, home);
+            self.needs.pass(self.nature, &here.day, TICK);
+            self.fly(here, home, quarry);
         }
         false
     }
@@ -810,19 +908,66 @@ impl Gull {
             self.velocity = -away * CRUISE;
             self.yaw = yaw_of(self.velocity);
             (self.mode, self.fold, self.bank, self.pitch) = (Flight::Soar, 0.0, 0.0, 0.0);
-            self.timer = self.rng.range(40.0, 90.0);
+            self.timer = self.rng.range(20.0, 50.0);
+            (self.prey, self.caught, self.meal, self.foraging, self.tuck) = (None, false, 0.0, false, 0.0);
         }
     }
 
-    fn fly(&mut self, here: &Here, home: usize) {
+    /// Settles what to do next after a while in the air.
+    fn decide(&mut self, here: &Here, home: usize) {
+        self.timer = self.rng.range(12.0, 30.0);
+        let abed = here.day.abed(self.nature);
+        let down = if abed {
+            self.choose_nest(here, home)
+        } else if self.caught {
+            // A quiet place for the meal.
+            self.timer = 3.0;
+            self.choose_spot(here, home)
+        } else if self.needs.peckish(&here.day) {
+            // Soon again: `hunt` may find it something better meanwhile.
+            self.timer = self.rng.range(6.0, 12.0);
+            let chance = if here.day.low_water() { 0.6 } else { 0.25 };
+            self.rng.unit() < chance && self.choose_shallows(here, home)
+        } else {
+            (self.needs.weary(&here.day) || self.rng.unit() < 0.35) && self.choose_nest(here, home)
+        };
+        if down {
+            self.mode = Flight::Land;
+        }
+    }
+
+    /// Where the head is joined on, and how it is turned.
+    fn head(&self) -> (Vec3, [f32; 4]) {
+        let limp = self.life.limp();
+        let upright = self.fold * (1.0 - limp);
+        let low = self.peck * upright;
+        let tuck = self.tuck * upright;
+        let neck = Vec3::new(0.0, 0.03, -0.215)
+            .lerp(Vec3::new(0.0, 0.118, -0.175), upright)
+            .lerp(Vec3::new(0.0, -0.04, -0.235), low)
+            .lerp(Vec3::new(0.012, 0.078, -0.135), tuck);
+        // Asleep, it looks back over its shoulder.
+        let turn = -self.gaze * (1.0 - low) * (1.0 - tuck) + 2.75 * tuck;
+        (neck, compose(quaternion(UP, turn), quaternion(RIGHT, -low - 0.7 * limp - 0.25 * tuck)))
+    }
+
+    fn beak(&self) -> Vec3 {
+        let (neck, turn) = self.head();
+        self.at + rotate(attitude(self.yaw, self.pitch, self.bank), neck + rotate(turn, Vec3::new(0.0, -0.012, -0.1))) * self.size
+    }
+
+    fn fly(&mut self, here: &Here, home: usize, quarry: Option<Vec3>) {
+        self.tuck *= 1.0 - ease(8.0);
         // The ground ahead decides how high it has to be.
         let ahead = self.at + flat(self.velocity) * 1.6;
         let ground = |p: Vec3| {
             let trees = if here.terrain.map(p.x, p.z)[2] > 0.1 { 16.0 } else { 0.0 };
-            here.terrain.height(p.x, p.z).max(0.0) + trees
+            here.terrain.height(p.x, p.z).max(here.day.sea) + trees
         };
         let floor = ground(self.at).max(ground(ahead));
         let mut agile = 1.3;
+        let mut limit = 11.0;
+        let mut tight = 0.0;
         let beating: f32;
         let wanted;
         match self.mode {
@@ -834,7 +979,26 @@ impl Gull {
                 self.mode = Flight::Bolt(left - TICK);
                 if left <= 0.0 {
                     self.mode = Flight::Soar;
-                    self.timer = self.rng.range(25.0, 60.0);
+                    self.timer = self.rng.range(15.0, 40.0);
+                }
+            }
+            Flight::Stoop(since) => {
+                let to = quarry.map_or(Vec3::ZERO, |prey| prey - self.at);
+                let level = flat(to).length();
+                let diving = level < 8.0;
+                // Gone, out of reach, or already past it.
+                if quarry.is_none() || since > 16.0 || diving && to.y > -0.05 {
+                    self.miss();
+                }
+                self.mode = if self.prey.is_some() { Flight::Stoop(since + TICK) } else { Flight::Soar };
+                if diving {
+                    wanted = to.normalized_or(-UP) * 12.5;
+                    (agile, limit, tight, beating) = (5.0, 42.0, 0.42, 0.0);
+                } else {
+                    // First over it, and then down.
+                    let high = (floor + 6.5).max(self.at.y + to.y + 6.5);
+                    wanted = flat(to) / level.max(1.0e-3) * 10.5 + UP * ((high - self.at.y) * 0.8).clamp(-5.0, 3.0);
+                    (agile, limit, beating) = (2.6, 18.0, 0.5);
                 }
             }
             Flight::Land => {
@@ -844,7 +1008,8 @@ impl Gull {
                     self.at = self.at + to;
                     self.velocity = Vec3::ZERO;
                     self.mode = Flight::Stand;
-                    self.timer = self.rng.range(25.0, 70.0);
+                    self.timer = if self.foraging { 45.0 } else { self.rng.range(25.0, 60.0) };
+                    self.meal = if self.caught { MEAL } else { 0.0 };
                     return;
                 }
                 let speed = (level * 0.55 + to.y.abs() * 0.5).clamp(0.35, CRUISE);
@@ -868,20 +1033,20 @@ impl Gull {
                 // A few beats now and then, and whenever it has to climb.
                 let habit = (here.time * 0.37 + self.orbit.0 * 7.0).sin() * (here.time * 0.23 + self.orbit.1).sin();
                 beating = smoothstep(0.7, 1.6, climb).max(smoothstep(0.34, 0.5, habit) * 0.75);
-                if (self.timer <= 0.0 || here.night) && distance < self.orbit.0 + 30.0 {
-                    self.timer = self.rng.range(20.0, 50.0);
-                    if (here.night || self.rng.unit() < 0.6) && self.choose_spot(here, home) {
-                        self.mode = Flight::Land;
-                    }
+                let late = here.day.abed(self.nature) && self.timer < 30.0;
+                if (self.timer <= 0.0 || late) && distance < self.orbit.0 + 30.0 {
+                    self.decide(here, home);
                 }
             }
         }
         let mut change = (wanted - self.velocity) * ease(agile);
         // Birds bank into turns; they do not swerve.
-        change = change * (11.0 * TICK / change.length().max(1.0e-6)).min(1.0);
+        change = change * (limit * TICK / change.length().max(1.0e-6)).min(1.0);
         self.velocity = self.velocity + change;
-        self.at = self.at + self.velocity * TICK;
-        let lowest = here.ground(self.at).max(0.0) + PERCH * self.size;
+        here.glide(&mut self.at, &mut self.velocity, 0.08);
+        // After a fish it breaks the surface for a moment.
+        let plunging = matches!((self.mode, self.prey), (Flight::Stoop(_), Some(Prey::Fish(_))));
+        let lowest = if plunging { here.ground(self.at) + 0.1 } else { here.surface(self.at) + PERCH * self.size };
         if self.at.y < lowest {
             self.at.y += (lowest - self.at.y).min(6.0 * TICK);
             self.velocity.y = self.velocity.y.max(0.6);
@@ -897,24 +1062,68 @@ impl Gull {
         let climb = self.velocity.y.atan2(speed.max(3.0));
         self.pitch += (climb * 0.75 + 0.55 * slow - self.pitch) * ease(5.0);
         self.effort += (beating.max(slow) - self.effort) * ease(4.0);
-        self.fold += (0.0 - self.fold) * ease(9.0);
+        self.fold += (tight - self.fold) * ease(9.0);
         self.beat = (self.beat + TICK * TAU * (2.2 + 1.3 * self.effort)).rem_euclid(TAU);
         self.peck *= 1.0 - ease(8.0);
         self.gaze *= 1.0 - ease(4.0);
     }
 
-    fn stand(&mut self, here: &Here) {
+    /// The prey got away.
+    fn miss(&mut self) {
+        (self.prey, self.caught) = (None, false);
+        self.timer = self.rng.range(8.0, 16.0);
+    }
+
+    /// Up and away of its own accord.
+    fn lift_off(&mut self, wait: f32) {
+        self.velocity = toward(self.yaw, 0.0) * 1.4 + UP * 2.4;
+        (self.mode, self.foraging) = (Flight::Soar, false);
+        self.timer = wait;
+    }
+
+    fn stand(&mut self, here: &Here, home: usize) {
+        let abed = here.day.abed(self.nature) && self.meal <= 0.0;
         self.fold += (1.0 - self.fold) * ease(6.0);
         self.effort *= 1.0 - ease(6.0);
         self.bank *= 1.0 - ease(8.0);
         self.pitch *= 1.0 - ease(6.0);
+        self.tuck += (f32::from(abed && !self.foraging) - self.tuck) * ease(1.5);
         // Look about, take a few steps, pick something up.
         let mood = (here.time * 0.11 + self.orbit.0 * 3.0).sin();
         let glance = ((here.time * 0.7 + self.orbit.1).sin() * 2.0).clamp(-1.0, 1.0) * 0.5;
-        self.gaze += (if here.night { 0.0 } else { glance } - self.gaze) * ease(3.0);
-        let walking = mood > 0.72 && !here.night;
-        let pecking = (0.45..0.6).contains(&mood) && !here.night;
-        let dip = if pecking { (0.5 + 0.5 * (here.time * 5.0).sin()).powi(2) } else { 0.0 };
+        self.gaze += (if abed { 0.0 } else { glance } - self.gaze) * ease(3.0);
+        let beat = 0.5 + 0.5 * (here.time * 5.0 + self.orbit.0).sin();
+        let mut walking = mood > 0.72 && !abed;
+        let mut dip = if (0.45..0.6).contains(&mood) && !abed { beat.powi(2) } else { 0.0 };
+        let mut steer = 0.35 * (here.time * 0.5 + self.orbit.0).sin();
+        if self.meal > 0.0 {
+            // Tears at what it caught.
+            self.meal -= TICK;
+            (walking, dip) = (false, 0.55 + 0.45 * beat);
+            if self.meal <= 0.0 {
+                self.needs.eat(1.0);
+                self.timer = self.rng.range(15.0, 40.0);
+            }
+        } else if self.foraging {
+            // Follows the water's edge, with a stop for every find.
+            let find = (here.time * 0.9 + self.orbit.1).sin() > 0.1;
+            (walking, dip) = (!find, if find { beat.powi(2) } else { 0.0 });
+            let above = here.ground(self.at) - here.day.sea;
+            let sea = here.sites.seaward[home];
+            let along = UP.cross(sea) * self.orbit.2;
+            let way = along + sea * ((above - 0.2) * 5.0).clamp(-1.5, 1.5);
+            steer = turn_between(self.yaw, yaw_of(way)).clamp(-1.2, 1.2);
+            self.needs.pass(self.nature, &here.day, TICK);
+            let full = find && self.needs.eat(TICK / 9.0);
+            if full || self.timer <= 0.0 || abed {
+                self.lift_off(if abed { 0.0 } else { 8.0 });
+                return;
+            }
+        } else if abed {
+            self.needs.sleep(TICK);
+        } else {
+            self.needs.rest(TICK);
+        }
         self.peck += (dip - self.peck) * ease(12.0);
         let pace = if walking { 0.32 } else { 0.0 };
         self.velocity = self.velocity + (toward(self.yaw, 0.0) * pace - self.velocity) * ease(5.0);
@@ -923,36 +1132,52 @@ impl Gull {
         let next = self.at + self.velocity * TICK;
         if walking {
             let probe = next + toward(self.yaw, 0.0) * 0.5;
-            if here.standable(probe, 0.25, 0.5, 2.7, 0.35) {
+            if here.standable(probe, 0.25, here.day.sea + 0.02, 2.7, 0.35) {
                 (self.at.x, self.at.z) = (next.x, next.z);
-                self.yaw += 0.35 * TICK * (here.time * 0.5 + self.orbit.0).sin();
+                self.yaw += steer * TICK;
             } else {
                 self.yaw += 1.2 * TICK;
             }
         }
-        let wanted = here.ground(self.at) + PERCH * self.size;
+        // The tide lifts it off its feet, and it floats.
+        let wanted = (here.ground(self.at) + PERCH * self.size).max(here.day.sea + 0.05);
         self.at.y += (wanted - self.at.y) * ease(12.0);
-        if self.timer <= 0.0 && !here.night {
-            self.timer = self.rng.range(10.0, 40.0);
-            if self.rng.unit() < 0.5 {
-                self.velocity = toward(self.yaw, 0.0) * 1.4 + UP * 2.4;
-                self.mode = Flight::Soar;
-                self.timer = self.rng.range(30.0, 80.0);
+        if self.timer <= 0.0 && !abed && self.meal <= 0.0 {
+            self.timer = self.rng.range(8.0, 30.0) * (0.6 + 0.8 * self.nature.lazy);
+            let hungry = self.needs.peckish(&here.day);
+            if hungry || self.needs.tired < 0.2 && self.rng.unit() < 0.6 {
+                let wait = if hungry { 3.0 } else { self.rng.range(20.0, 50.0) };
+                self.lift_off(wait);
             }
+        }
+    }
+
+    fn doing(&self, here: &Day) -> &'static str {
+        let crab = matches!(self.prey, Some(Prey::Crab(_)));
+        match self.mode {
+            Flight::Bolt(_) => "getting away",
+            Flight::Stoop(_) if crab => "stooping on a crab",
+            Flight::Stoop(_) => "diving for a fish",
+            Flight::Stand if self.meal > 0.0 => if crab { "eating a crab" } else { "eating a fish" },
+            _ if self.caught => if crab { "carrying off a crab" } else { "carrying off a fish" },
+            Flight::Stand | Flight::Land if self.foraging => "following the water's edge for food",
+            Flight::Stand if self.tuck > 0.3 => "asleep on its own spot",
+            Flight::Stand => "resting on its own spot",
+            Flight::Land => "coming home to its own spot",
+            Flight::Soar if self.needs.peckish(here) => "looking for something to eat",
+            Flight::Soar => "wheeling over the shore",
         }
     }
 
     fn pose(&self, roots: &[u32], out: &mut Vec<Instance>) {
         let limp = self.life.limp();
-        let body = Frame { at: self.at, turn: attitude(self.yaw, self.pitch, self.bank), scale: self.size * self.life.size() };
+        // Asleep it lies down on the sand.
+        let sunk = UP * (0.105 * self.size * self.tuck * self.fold);
+        let body = Frame { at: self.at - sunk, turn: attitude(self.yaw, self.pitch, self.bank), scale: self.size * self.life.size() };
         let hidden = if self.life.size() <= 0.0 { Instance::HIDDEN } else { 0 };
         let start = out.len();
         out.push(body.part(roots[0], Vec3::ZERO, [0.0, 0.0, 0.0, 1.0]));
-        let upright = self.fold * (1.0 - limp);
-        let low = self.peck * upright;
-        let neck = Vec3::new(0.0, 0.03, -0.215).lerp(Vec3::new(0.0, 0.118, -0.175), upright).lerp(Vec3::new(0.0, -0.04, -0.235), low);
-        let droop = -low - 0.7 * limp;
-        let turn = compose(quaternion(UP, -self.gaze * (1.0 - low)), quaternion(RIGHT, droop));
+        let (neck, turn) = self.head();
         out.push(body.part(roots[1], neck, turn));
         // A stroke rolls from the shoulder out to the tip.
         let (stroke, trail) = (self.beat.sin(), (self.beat - 1.05).sin());
@@ -987,7 +1212,7 @@ impl Gull {
             let landing = smoothstep(4.0, 1.5, (self.spot - self.at).length()) * f32::from(self.mode == Flight::Land);
             let down = self.fold.max(landing) * (1.0 - limp);
             let step = (self.stride + index as f32 * PI).sin() * (self.velocity.length() * 2.2).min(0.5) * f32::from(self.mode == Flight::Stand);
-            let swing = -1.45 * (1.0 - down) - self.pitch * down + step;
+            let swing = -1.45 * (1.0 - down * (1.0 - self.tuck)) - self.pitch * down + step;
             out.push(body.part(roots[6], Vec3::new(0.026 * side, -0.052, 0.025), quaternion(RIGHT, swing)));
         }
         for part in &mut out[start..] {
@@ -1014,7 +1239,7 @@ impl Gull {
 // --------------------------------------------------------------------- crabs
 
 const CRABS: usize = 8;
-const CRAB_PARTS: usize = 5;
+const CRAB_PARTS: usize = 6;
 /// Height of the shell above the sand.
 const BELLY: f32 = 0.047;
 
@@ -1077,6 +1302,47 @@ fn crab_legs(set: usize) -> Vec<SourceSurfel> {
     })
 }
 
+/// The mouth of a burrow, and the balls of sand its owner carried out.
+fn burrow() -> Vec<SourceSurfel> {
+    let mut rng = Rng::new(0xB0220);
+    let mut surfels: Vec<SourceSurfel> = (0..60)
+        .map(|index| {
+            let (r, angle) = (0.062 * ((index as f32 + 0.5) / 60.0).sqrt(), index as f32 * 2.399_963);
+            let p = Vec3::new(r * angle.cos(), 0.007, r * angle.sin());
+            SourceSurfel::disc(p, UP, 0.012, [0.03, 0.024, 0.018], Material::Solid)
+        })
+        .collect();
+    for index in 0..150 {
+        // A fan to one side, and a low rim all round.
+        let rim = index < 60;
+        let angle = if rim { rng.unit() * TAU } else { 0.85 * rng.signed() };
+        let r = if rim { rng.range(0.06, 0.085) } else { rng.range(0.08, 0.27) };
+        let size = rng.range(0.006, 0.012);
+        let middle = Vec3::new(r * angle.cos(), size * 0.6, r * angle.sin());
+        let shade = rng.range(0.8, 1.1);
+        for step in 0..9 {
+            let y = 1.0 - step as f32 / 8.0 * 1.3;
+            let turn = step as f32 * 2.399_963;
+            let across = (1.0 - y * y).max(0.0).sqrt();
+            let out = Vec3::new(across * turn.cos(), y, across * turn.sin());
+            surfels.push(SourceSurfel::disc(middle + out * size, out, size * 0.75, [0.4 * shade, 0.34 * shade, 0.255 * shade], Material::Solid));
+        }
+    }
+    surfels
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Task {
+    /// Wandering about near its burrow.
+    Idle,
+    /// On the way to food, or eating.
+    Eat(Option<Food>),
+    /// Into the burrow, to rest or to sleep.
+    Home,
+    /// Into the burrow, because of something, for this many seconds.
+    Hide(f32),
+}
+
 #[derive(Clone, Debug)]
 struct Crab {
     life: Life,
@@ -1093,6 +1359,15 @@ struct Crab {
     hurried: f32,
     /// 1 once it lies on its back.
     over: f32,
+    nature: Nature,
+    needs: Needs,
+    burrow: Vec3,
+    /// 1 when it is out of sight in there.
+    sunk: f32,
+    task: Task,
+    /// Where it eats next.
+    plate: Vec3,
+    index: usize,
 }
 
 impl Crab {
@@ -1110,21 +1385,32 @@ impl Crab {
             stride: 0.0,
             hurried: 0.0,
             over: 0.0,
+            nature: Nature::born(seed ^ 0xC2AB ^ (index as u64) << 20),
+            needs: Needs::born(seed ^ 0xC2AB ^ (index as u64) << 20),
+            burrow: Vec3::ZERO,
+            sunk: 0.0,
+            task: Task::Idle,
+            plate: Vec3::ZERO,
+            index,
             rng,
         }
     }
 
     fn walkable(&self, here: &Here, p: Vec3) -> bool {
-        here.standable(p, 0.16, 0.12, 2.2, 0.45)
+        here.standable(p, 0.16, here.day.sea + 0.03, 2.2, 0.45)
     }
 
+    /// Digs a burrow above the tide and starts out from there.
     fn place(&mut self, here: &Here, home: usize) -> bool {
-        for _ in 0..20 {
+        for _ in 0..30 {
             let angle = self.rng.unit() * TAU;
             let middle = here.sites.beaches[home] + here.sites.seaward[home] * 2.0;
             let p = middle + Vec3::new(angle.cos(), 0.0, angle.sin()) * (8.0 * self.rng.unit().sqrt());
-            if self.walkable(here, p) {
+            if self.walkable(here, p) && here.ground(p) > 0.6 {
                 self.at = Vec3::new(p.x, here.ground(p), p.z);
+                self.burrow = self.at;
+                self.sunk = f32::from(here.day.abed(self.nature));
+                self.task = if self.sunk > 0.0 { Task::Home } else { Task::Idle };
                 (self.target, self.velocity, self.over) = (self.at, Vec3::ZERO, 0.0);
                 self.up = here.terrain.normal(p.x, p.z);
                 return true;
@@ -1133,18 +1419,25 @@ impl Crab {
         false
     }
 
-    /// Picks somewhere to go: `away` from danger, or anywhere near home.
-    fn choose(&mut self, here: &Here, home: usize, away: Option<Vec3>) {
-        let homewards = flat(here.sites.beaches[home] - self.at);
+    /// Picks somewhere to go: `away` from danger, `towards` a place, or
+    /// anywhere near its burrow.
+    fn choose(&mut self, here: &Here, away: Option<Vec3>, towards: Option<Vec3>) {
+        let homewards = flat(self.burrow - self.at);
         let mut best = (f32::NEG_INFINITY, self.at);
-        for _ in 0..8 {
+        let stuck = !self.walkable(here, self.at);
+        for option in 0..9 {
             let angle = self.rng.unit() * TAU;
-            let way = Vec3::new(angle.cos(), 0.0, angle.sin());
-            let reach = if away.is_some() { self.rng.range(2.0, 4.0) } else { self.rng.range(0.4, 2.2) };
-            let clear = (1..=4).all(|part| self.walkable(here, self.at + way * (reach * part as f32 / 4.0)));
-            let score = match away {
-                Some(from) => flat(self.at - from).normalized_or(way).dot(way) * 3.0,
-                None => homewards.dot(way) * 0.12 + self.rng.unit(),
+            let mut way = Vec3::new(angle.cos(), 0.0, angle.sin());
+            let mut reach = if away.is_some() { self.rng.range(2.0, 4.0) } else { self.rng.range(0.4, 2.2) };
+            if let (8, Some(goal)) = (option, towards) {
+                let to = flat(goal - self.at);
+                (way, reach) = (to.normalized_or(way), to.length().min(3.0));
+            }
+            let clear = (1..=4).all(|part| stuck && part < 4 || self.walkable(here, self.at + way * (reach * part as f32 / 4.0)));
+            let score = match (away, towards) {
+                (Some(from), _) => flat(self.at - from).normalized_or(way).dot(way) * 3.0,
+                (_, Some(goal)) => -flat(goal - self.at - way * reach).length() - 0.4 * self.rng.unit(),
+                _ => homewards.dot(way) * 0.12 + self.rng.unit(),
             };
             if clear && score > best.0 {
                 best = (score, self.at + way * reach);
@@ -1153,31 +1446,117 @@ impl Crab {
         self.target = best.1;
     }
 
-    fn step(&mut self, here: &Here, home: usize) -> bool {
+    /// Settles what to do next.
+    fn decide(&mut self, here: &Here, home: usize) {
+        self.timer = self.rng.range(0.4, 5.0);
+        if here.day.abed(self.nature) || self.needs.weary(&here.day) {
+            self.task = Task::Home;
+        } else if self.needs.peckish(&here.day) {
+            // Mostly its favourite heap of weed or pool; else it sifts the sand.
+            let table = &here.sites.larder.beaches[home];
+            let pick = if self.rng.unit() < 0.6 { self.index * 5 } else { self.rng.index(97) };
+            let plate = table.get(pick % table.len().max(1));
+            let round = Vec3::new(self.rng.signed(), 0.0, self.rng.signed()) * 0.35;
+            let near = self.burrow + here.sites.seaward[home] * 2.5 + round * 4.0;
+            self.plate = plate.map_or(near, |plate| plate.at + round);
+            self.task = Task::Eat(plate.map(|plate| plate.food));
+            self.timer = 30.0;
+        } else {
+            self.task = Task::Idle;
+            self.choose(here, None, None);
+        }
+    }
+
+    fn flee(&mut self, here: &Here, from: Vec3) {
+        let to = flat(self.burrow - self.at);
+        let blocked = flat(from - self.at).normalized_or(UP).dot(to.normalized_or(UP)) > 0.6;
+        if to.length() < 7.0 && !blocked {
+            self.task = Task::Hide(self.rng.range(5.0, 16.0) * self.nature.nerve());
+        } else {
+            self.task = Task::Idle;
+            self.choose(here, Some(from), None);
+        }
+        self.hurried = self.rng.range(0.6, 1.1);
+    }
+
+    fn step(&mut self, here: &Here, home: usize, hawks: &[Vec3]) -> bool {
         let dissolving = self.life.pass(&mut self.rng);
         match self.life {
             Life::Well => {}
+            // Whoever holds it moves it.
+            Life::Caught(_) => return false,
             Life::Fallen(_) => {
                 drop_dead(&mut self.at, &mut self.velocity, 0.0, here.terrain);
                 self.over += (1.0 - self.over) * ease(6.0);
                 return dissolving;
             }
             Life::Gone(left) => {
-                if left <= 0.0 && here.unseen(here.sites.beaches[home], 70.0) && self.place(here, home) {
-                    self.life = Life::Well;
+                // The next one was in the burrow all along.
+                if left <= 0.0 && self.walkable(here, self.burrow) {
+                    (self.life, self.at, self.sunk) = (Life::Well, self.burrow, 1.0);
+                    (self.velocity, self.over, self.target) = (Vec3::ZERO, 0.0, self.burrow);
+                    self.task = Task::Hide(4.0);
                 }
                 return false;
             }
         }
         self.hurried = (self.hurried - TICK).max(0.0);
-        if let Some(from) = here.danger(self.at, 4.5) && self.hurried <= 0.0 {
-            self.choose(here, home, Some(from));
-            self.hurried = self.rng.range(0.6, 1.1);
+        let abed = here.day.abed(self.nature);
+        let sight = 5.0 + 5.0 * (1.0 - self.nature.bold);
+        let threat = here.danger(self.at, 4.5 * self.nature.nerve())
+            .or_else(|| hawks.iter().copied().find(|hawk| (*hawk - self.at).length() < sight));
+        if let Some(from) = threat {
+            match &mut self.task {
+                Task::Hide(left) => *left = left.max(4.0),
+                _ if self.sunk > 0.5 => self.task = Task::Hide(5.0),
+                _ if self.hurried <= 0.0 => self.flee(here, from),
+                _ => {}
+            }
+            if matches!(self.task, Task::Hide(_)) {
+                self.hurried = self.hurried.max(0.3);
+            }
         }
-        let to = flat(self.target - self.at);
+        let inside = flat(self.burrow - self.at).length() < 0.07;
+        let homebound = matches!(self.task, Task::Home | Task::Hide(_));
+        self.sunk += (f32::from(homebound && inside) - self.sunk) * ease(if self.hurried > 0.0 { 14.0 } else { 3.0 });
+        self.timer -= TICK;
+        match self.task {
+            Task::Home if inside => {
+                if abed {
+                    self.needs.sleep(TICK);
+                } else {
+                    self.needs.rest(TICK);
+                    if self.needs.tired <= 0.0 {
+                        self.task = Task::Idle;
+                    }
+                }
+            }
+            Task::Hide(left) => {
+                self.needs.pass(self.nature, &here.day, TICK);
+                self.task = if left > 0.0 { Task::Hide(if inside { left - TICK } else { left - TICK * 0.3 }) } else { Task::Idle };
+            }
+            _ => self.needs.pass(self.nature, &here.day, TICK),
+        }
+        let eating = matches!(self.task, Task::Eat(_)) && flat(self.plate - self.at).length() < 0.6;
+        if eating && self.needs.eat(TICK / 10.0) || eating && self.timer <= 0.0 {
+            self.task = Task::Idle;
+        } else if matches!(self.task, Task::Eat(_)) && self.timer <= 0.0 {
+            // No way there: the sand it stands on has to do.
+            (self.task, self.plate, self.timer) = (Task::Eat(None), self.at, 15.0);
+        }
+        let mut to = flat(self.target - self.at);
+        if homebound {
+            // Straight in if it can; `choose` finds the way around things.
+            if flat(self.burrow - self.at).length() < 3.0 && to.length() < 0.05 {
+                self.target = self.burrow;
+            } else if to.length() < 0.05 {
+                self.choose(here, None, Some(self.burrow));
+            }
+            to = flat(self.target - self.at);
+        }
         let distance = to.length();
         let mut wanted = Vec3::ZERO;
-        if distance > 0.04 {
+        if distance > 0.04 && self.sunk < 0.6 {
             // Sideways, whichever side is nearer.
             let way = yaw_of(to);
             let turn = [PI * 0.5, -PI * 0.5].map(|side| turn_between(self.yaw, way + side));
@@ -1185,12 +1564,15 @@ impl Crab {
             self.yaw = (self.yaw + turn.clamp(-7.0 * TICK, 7.0 * TICK)).rem_euclid(TAU);
             let pace = if self.hurried > 0.0 { 1.9 } else { 0.55 };
             wanted = to / distance * (pace * smoothstep(0.7, 0.2, turn.abs())).min(distance * 6.0);
-            self.timer = self.rng.range(0.4, 6.0);
-        } else {
-            self.timer -= TICK;
-            if self.timer <= 0.0 {
-                self.choose(here, home, None);
+        } else if eating {
+            // A little further every now and then.
+            if self.rng.unit() < TICK * 0.5 {
+                self.target = self.at + Vec3::new(self.rng.signed(), 0.0, self.rng.signed()) * 0.15;
             }
+        } else if matches!(self.task, Task::Eat(_)) {
+            self.choose(here, None, Some(self.plate));
+        } else if self.task == Task::Idle && self.timer <= 0.0 {
+            self.decide(here, home);
         }
         self.velocity = self.velocity + (wanted - self.velocity) * ease(16.0);
         let next = self.at + self.velocity * TICK;
@@ -1200,7 +1582,9 @@ impl Crab {
             (self.velocity, self.target) = (Vec3::ZERO, self.at);
         }
         let (height, gx, gz) = here.terrain.surface(self.at.x, self.at.z);
-        self.at.y += (height - self.at.y).clamp(-2.5 * TICK, 2.5 * TICK);
+        // It may have been dropped from the air.
+        let fall = if self.at.y > height + 0.3 { 6.0 } else { 2.5 };
+        self.at.y += (height - self.at.y).clamp(-fall * TICK, 2.5 * TICK);
         self.up = self.up.lerp(Vec3::new(-gx, 1.0, -gz).normalized_or(UP), ease(12.0)).normalized_or(UP);
         // Signed by the side it goes to.
         let side = self.velocity.dot(Vec3::new(self.yaw.cos(), 0.0, self.yaw.sin()));
@@ -1215,27 +1599,52 @@ impl Crab {
         compose(level, quaternion(BACK, self.over * PI))
     }
 
+    fn eating(&self) -> bool {
+        matches!(self.task, Task::Eat(_)) && flat(self.plate - self.at).length() < 0.6 && self.life.well()
+    }
+
+    fn doing(&self, day: &Day) -> &'static str {
+        match self.task {
+            _ if matches!(self.life, Life::Caught(_)) => "in the beak of a gull",
+            Task::Hide(_) if self.sunk > 0.5 => "hiding in its burrow",
+            Task::Hide(_) => "running for its burrow",
+            Task::Home if self.sunk > 0.5 => if day.abed(self.nature) { "asleep in its burrow" } else { "resting in its burrow" },
+            Task::Home => "going home to its burrow",
+            Task::Eat(_) if !self.eating() => "on its way to food",
+            Task::Eat(Some(Food::Pool)) => "picking through a tide pool",
+            Task::Eat(Some(_)) => "picking through the drift line",
+            Task::Eat(None) => "sifting the sand",
+            Task::Idle if self.hurried > 0.0 => "scuttling away",
+            Task::Idle => "wandering near its burrow",
+        }
+    }
+
     fn pose(&self, roots: &[u32], out: &mut Vec<Instance>) {
         let size = self.size * self.life.size();
-        let body = Frame { at: self.at + self.up * (self.size * (BELLY + 0.004 * (self.stride * 2.0).sin())), turn: self.turn(), scale: size };
+        let body = Frame { at: self.at + self.up * (self.size * (BELLY + 0.004 * (self.stride * 2.0).sin() - 0.17 * self.sunk)), turn: self.turn(), scale: size };
         let start = out.len();
+        // It nods while it picks things up.
+        let picking = f32::from(self.eating()) * 0.12 * (self.needs.hunger * 420.0).sin();
+        let body = Frame { turn: compose(body.turn, quaternion(RIGHT, picking)), ..body };
         out.push(body.part(roots[0], Vec3::ZERO, [0.0, 0.0, 0.0, 1.0]));
-        let moving = smoothstep(0.02, 0.2, self.velocity.length()) * (1.0 - self.over);
+        let going = smoothstep(0.02, 0.2, self.velocity.length()) * (1.0 - self.over);
         for (index, side) in [(0, 1.0f32), (1, 1.0), (2, -1.0), (3, -1.0)] {
             let phase = self.stride + (index % 2) as f32 * PI;
-            let lift = phase.sin().max(0.0) * 0.016 * moving;
-            let reach = Vec3::new(-phase.cos() * 0.02 * moving, lift, 0.0);
+            let lift = phase.sin().max(0.0) * 0.016 * going;
+            let reach = Vec3::new(-phase.cos() * 0.02 * going, lift, 0.0);
             // Upside down, the legs curl in.
             let curl = quaternion(BACK, -side * (0.6 * self.over));
             out.push(body.part(roots[1 + index], reach, curl));
         }
-        if size <= 0.0 {
+        if size <= 0.0 || self.sunk > 0.985 {
             out[start..].iter_mut().for_each(|part| part.flags |= Instance::HIDDEN);
         }
+        let round = quaternion(UP, self.index as f32 * 2.4);
+        out.push(moving(roots[5], self.burrow, round, 0.75 + 0.25 * self.size));
     }
 
     fn touched(&self, blow: &Blow) -> bool {
-        cut_by(blow, self.at + self.up * (BELLY * self.size), 0.12 * self.size)
+        self.sunk < 0.5 && cut_by(blow, self.at + self.up * (BELLY * self.size), 0.12 * self.size)
     }
 
     fn fell(&mut self, blow: &Blow) {
@@ -1337,6 +1746,15 @@ fn finch_wing(kind: usize, side: f32) -> Vec<SourceSurfel> {
     })
 }
 
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Errand {
+    Idle,
+    Sing,
+    Eat(Food),
+    Rest,
+    Roost,
+}
+
 #[derive(Clone, Debug)]
 struct Finch {
     life: Life,
@@ -1362,6 +1780,13 @@ struct Finch {
     index: usize,
     /// Which way it faces next.
     look: f32,
+    nature: Nature,
+    needs: Needs,
+    /// What it came to its perch for.
+    errand: Errand,
+    /// 1 with its feathers fluffed up for the night.
+    puff: f32,
+    dip: f32,
 }
 
 impl Finch {
@@ -1388,6 +1813,11 @@ impl Finch {
             startled: None,
             index,
             look: rng.unit() * TAU,
+            nature: Nature::born(seed ^ 0xF17C ^ (index as u64) << 20),
+            needs: Needs::born(seed ^ 0xF17C ^ (index as u64) << 20),
+            errand: Errand::Idle,
+            puff: 0.0,
+            dip: 0.0,
             rng,
         }
     }
@@ -1425,9 +1855,99 @@ impl Finch {
         best.1.is_some()
     }
 
+    /// Its own perch by day, or the one it sleeps on; not when somebody else
+    /// sits there or stands close.
+    fn choose_own(&mut self, here: &Here, home: usize, taken: &[Vec3], roost: bool) -> bool {
+        let perches = &here.sites.perches[home];
+        let perch = perches[(self.index / PARTIES * 3 + usize::from(roost)) % perches.len()];
+        let free = !here.colliders.is_cut(perch.1)
+            && here.walker.is_none_or(|walker| (walker.at - perch.0).length() > 9.0)
+            && taken.iter().enumerate().all(|(other, at)| other == self.index || (*at - perch.0).length() > 0.3);
+        if free {
+            self.perch = perch;
+        }
+        free
+    }
+
+    /// A place on the ground beside something to eat.
+    fn choose_food(&mut self, here: &Here, home: usize, taken: &[Vec3]) -> bool {
+        let table = &here.sites.larder.woods[home];
+        for attempt in 0..5 {
+            // Its favourite first.
+            let pick = if attempt == 0 && self.rng.unit() < 0.6 { self.index * 3 } else { self.rng.index(97) };
+            let Some(plate) = table.get(pick % table.len().max(1)) else { return false };
+            let angle = self.rng.unit() * TAU;
+            let p = plate.at + Vec3::new(angle.cos(), 0.0, angle.sin()) * (plate.reach + 0.1);
+            let p = Vec3::new(p.x, here.ground(p), p.z);
+            let free = p.y > here.day.sea + 0.2
+                && here.colliders.touch(p + UP * 0.12, 0.1).is_none()
+                && here.walker.is_none_or(|walker| (walker.at - p).length() > 10.0)
+                && taken.iter().enumerate().all(|(other, at)| other == self.index || (*at - p).length() > 0.3);
+            let to = p + UP * 0.2 - self.at;
+            let length = to.length();
+            if free && length > 0.3 && here.colliders.sweep(here.terrain, self.at + UP * 0.1, to / length, 0.05, length - 0.3) >= length - 0.4 {
+                self.perch = (p, plate.plant);
+                self.errand = Errand::Eat(plate.food);
+                self.look = angle + PI * 0.5;
+                return true;
+            }
+        }
+        false
+    }
+
+    /// Settles where to go next. False to stay.
+    fn decide(&mut self, here: &Here, home: usize, around: Vec3, taken: &[Vec3]) -> bool {
+        self.timer = self.rng.range(1.5, 9.0);
+        if here.day.abed(self.nature) {
+            let away = self.errand != Errand::Roost;
+            self.errand = Errand::Roost;
+            let own = away && (self.choose_own(here, home, taken, true) || self.choose_perch(here, home, around, taken, None, true));
+            return own && (self.seat() - self.at).length() > 0.1;
+        }
+        if self.needs.peckish(&here.day) {
+            if self.choose_food(here, home, taken) {
+                return true;
+            }
+            if self.rng.unit() < 0.4 {
+                // Nothing within reach but what lives in the bark.
+                self.errand = Errand::Eat(Food::Bark);
+                return false;
+            }
+        }
+        if here.day.dawn() && self.rng.unit() < 0.5 || self.needs.weary(&here.day) {
+            self.timer = self.rng.range(12.0, 30.0);
+            let own = self.choose_own(here, home, taken, false);
+            self.errand = if self.needs.weary(&here.day) { Errand::Rest } else if own { Errand::Sing } else { Errand::Idle };
+            return own && (self.seat() - self.at).length() > 0.1;
+        }
+        self.errand = Errand::Idle;
+        self.choose_perch(here, home, around, taken, None, true)
+    }
+
+    fn doing(&self) -> &'static str {
+        match self.errand {
+            _ if self.fright.0 > 0.0 => "getting away",
+            Errand::Roost if self.sitting => "asleep on its own branch",
+            Errand::Roost => "flying home to sleep",
+            Errand::Sing if self.sitting => "singing from its favourite perch",
+            Errand::Rest if self.sitting => "resting on its perch",
+            Errand::Sing | Errand::Rest => "flying to its favourite perch",
+            Errand::Eat(_) if !self.sitting => "flying down to feed",
+            Errand::Eat(Food::Bark) => "picking insects off the bark",
+            Errand::Eat(Food::Bush) => "picking berries under a bush",
+            Errand::Eat(Food::Mushrooms) => "pecking at mushrooms",
+            Errand::Eat(Food::Flowers) => "picking seeds from a flower bed",
+            Errand::Eat(_) => "pecking for seeds",
+            Errand::Idle if self.sitting => "looking about",
+            Errand::Idle => "darting to another perch",
+        }
+    }
+
     fn place(&mut self, here: &Here, home: usize, around: Vec3, taken: &[Vec3]) {
         (self.startled, self.fright.0, self.velocity) = (None, 0.0, Vec3::ZERO);
-        if !self.choose_perch(here, home, around, taken, None, false) {
+        let abed = here.day.abed(self.nature);
+        (self.errand, self.puff) = if abed { (Errand::Roost, 1.0) } else { (Errand::Idle, 0.0) };
+        if !(abed && self.choose_own(here, home, taken, true)) && !self.choose_perch(here, home, around, taken, None, false) {
             // Failing all else, one of its own.
             let perches = &here.sites.perches[home];
             self.perch = perches[self.index % perches.len()];
@@ -1439,7 +1959,7 @@ impl Finch {
     fn step(&mut self, here: &Here, home: usize, around: Vec3, taken: &[Vec3]) -> bool {
         let dissolving = self.life.pass(&mut self.rng);
         match self.life {
-            Life::Well => {}
+            Life::Well | Life::Caught(_) => {}
             Life::Fallen(_) => {
                 drop_dead(&mut self.at, &mut self.velocity, 0.026 * self.size, here.terrain);
                 self.effort *= 1.0 - ease(8.0);
@@ -1456,7 +1976,7 @@ impl Finch {
                 return false;
             }
         }
-        if self.startled.is_none() && self.fright.0 <= 0.0 && let Some(from) = here.danger(self.at, 6.0) {
+        if self.startled.is_none() && self.fright.0 <= 0.0 && let Some(from) = here.danger(self.at, 6.0 * self.nature.nerve()) {
             self.startled = Some((self.rng.range(0.0, 0.25), from));
         }
         // A tree that was struck shakes them all out, wherever they sat.
@@ -1466,6 +1986,7 @@ impl Finch {
         if let Some((delay, from)) = &mut self.startled {
             *delay -= TICK;
             if *delay <= 0.0 {
+                self.errand = Errand::Idle;
                 self.fright = (self.rng.range(1.0, 1.7), *from);
                 if self.sitting {
                     let jump = Vec3::new(self.rng.signed(), 0.0, self.rng.signed());
@@ -1487,25 +2008,47 @@ impl Finch {
         self.fold += (1.0 - self.fold) * ease(14.0);
         self.effort *= 1.0 - ease(14.0);
         self.bank *= 1.0 - ease(10.0);
-        self.pitch += (0.42 - self.pitch) * ease(8.0);
+        let abed = here.day.abed(self.nature) && self.errand == Errand::Roost;
+        let t = here.time * 9.0 + self.index as f32;
+        let mut peck = 0.0;
+        match self.errand {
+            Errand::Roost if abed => self.needs.sleep(TICK),
+            Errand::Rest => {
+                self.needs.rest(TICK);
+                self.timer = self.timer.min(if self.needs.tired <= 0.0 { 0.0 } else { 60.0 });
+            }
+            Errand::Eat(_) => {
+                self.needs.pass(self.nature, &here.day, TICK);
+                // A few pecks, a look around, a few more.
+                let busy = (here.time * 1.3 + self.index as f32 * 1.7).sin() > -0.3;
+                peck = if busy { t.sin().max(0.0) } else { 0.0 };
+                self.timer = if self.needs.eat(TICK / 13.0) { 0.0 } else { 1.0 };
+            }
+            _ => self.needs.pass(self.nature, &here.day, TICK),
+        }
+        self.dip += (peck - self.dip) * ease(26.0);
+        self.puff += (f32::from(abed) - self.puff) * ease(1.5);
+        // Singing, the head goes back and trembles with every verse.
+        let song = if self.errand == Errand::Sing && (here.time * 0.9 + self.index as f32).sin() > -0.2 { 0.3 + 0.05 * (t * 4.0).sin() } else { 0.0 };
+        self.pitch += (0.42 + song - 0.95 * self.dip - 0.25 * self.puff - self.pitch) * ease(if self.dip > 0.0 { 26.0 } else { 9.0 });
         self.at = self.at + (self.seat() - self.at) * ease(14.0);
         // Quick little turns, with pauses in between.
-        if !here.night && self.rng.unit() < TICK * 0.8 {
-            self.look = self.yaw + self.rng.signed() * 1.6;
+        if !abed && self.rng.unit() < TICK * 0.8 {
+            self.look = self.yaw + self.rng.signed() * if peck > 0.0 { 0.6 } else { 1.6 };
         }
         self.yaw = (self.yaw + turn_between(self.yaw, self.look) * ease(16.0)).rem_euclid(TAU);
         self.timer -= TICK;
-        if self.timer <= 0.0 && !here.night {
-            self.timer = self.rng.range(1.5, 9.0);
-            if self.choose_perch(here, home, around, taken, None, true) {
-                self.sitting = false;
-                let to = (self.seat() - self.at).normalized_or(UP);
-                self.velocity = to * 2.0 + UP * 1.6;
-            }
+        if self.timer <= 0.0 && self.decide(here, home, around, taken) {
+            self.sitting = false;
+            let to = (self.seat() - self.at).normalized_or(UP);
+            self.velocity = to * 2.0 + UP * 1.6;
         }
     }
 
     fn dart(&mut self, here: &Here, home: usize, around: Vec3, taken: &[Vec3]) {
+        self.needs.pass(self.nature, &here.day, TICK);
+        self.puff *= 1.0 - ease(12.0);
+        self.dip = 0.0;
         let mut agile = 4.5;
         let wanted;
         let burst = (self.beat * 0.09).sin();
@@ -1522,7 +2065,9 @@ impl Finch {
             if distance < 0.05 {
                 self.at = self.at + to;
                 (self.sitting, self.look) = (true, self.yaw);
-                self.timer = self.rng.range(1.5, 9.0);
+                if self.errand == Errand::Idle {
+                    self.timer = self.rng.range(1.5, 9.0);
+                }
                 return;
             }
             // Bounding flight: a burst of beats, then a short dip.
@@ -1534,8 +2079,9 @@ impl Finch {
         let mut change = (wanted - self.velocity) * ease(agile);
         change = change * (45.0 * TICK / change.length().max(1.0e-6)).min(1.0);
         self.velocity = self.velocity + change;
-        self.at = self.at + self.velocity * TICK;
-        let lowest = here.ground(self.at).max(0.0) + 0.12;
+        here.glide(&mut self.at, &mut self.velocity, 0.04);
+        let landing = distance < 0.9 && self.fright.0 <= 0.0;
+        let lowest = here.surface(self.at) + if landing { TOES * self.size * 0.95 } else { 0.12 };
         if self.at.y < lowest {
             self.at.y += (lowest - self.at.y).min(7.0 * TICK);
             self.velocity.y = self.velocity.y.max(0.8);
@@ -1561,7 +2107,10 @@ impl Finch {
     fn pose(&self, roots: &[u32], out: &mut Vec<Instance>) {
         let limp = self.life.limp();
         let size = self.size * self.life.size();
-        let body = Frame { at: self.at, turn: attitude(self.yaw, self.pitch, self.bank), scale: size };
+        // Fluffed up into a ball, it covers its feet.
+        let body = Frame {
+            at: self.at - UP * (0.016 * self.puff * self.size), turn: attitude(self.yaw, self.pitch, self.bank), scale: size * (1.0 + 0.14 * self.puff),
+        };
         let start = out.len();
         let kind = &roots[self.kind * 4..self.kind * 4 + 4];
         // Legs come down just before landing.
@@ -1596,6 +2145,8 @@ impl Finch {
 // ---------------------------------------------------------------------- deer
 
 const HERD: usize = 6;
+/// The herd as a whole is neither bold nor lazy.
+const EVEN: Nature = Nature { bold: 0.5, lazy: 0.5 };
 const DEER_PARTS: usize = 12;
 /// Height of the middle of the barrel, and lengths of the neck and legs.
 const BARREL: f32 = 0.8;
@@ -1763,6 +2314,10 @@ enum Mood {
     Walk,
     /// Running for its life, for at least this many more seconds.
     Bolt(f32),
+    /// Eating from a bush, a bed or whatever `plate` is.
+    Browse,
+    /// Lying down.
+    Rest,
 }
 
 /// A hoof on the ground, or on its way there.
@@ -1804,6 +2359,17 @@ struct Deer {
     fall: (f32, Vec3),
     index: usize,
     ticks: usize,
+    nature: Nature,
+    needs: Needs,
+    /// What it does once it is there.
+    then: Mood,
+    plate: Option<(Plate, bool)>,
+    /// The closest it came to its goal, and for how long it got no closer.
+    progress: (f32, f32),
+    /// 0 standing, 1 lying with its legs folded.
+    couch: f32,
+    /// 1 with its head laid back on its flank.
+    curl: f32,
 }
 
 impl Deer {
@@ -1837,6 +2403,13 @@ impl Deer {
             fall: (0.0, Vec3::ZERO),
             index,
             ticks: index,
+            nature: Nature::born(seed ^ 0xDEE2 ^ (index as u64) << 20),
+            needs: Needs::born(seed ^ 0xDEE2 ^ (index as u64) << 20),
+            then: Mood::Graze,
+            plate: None,
+            progress: (0.0, 0.0),
+            couch: 0.0,
+            curl: 0.0,
             rng,
         }
     }
@@ -1872,6 +2445,10 @@ impl Deer {
         self.mood = if self.rng.unit() < 0.7 { Mood::Graze } else { Mood::Watch };
         self.bow = f32::from(self.mood == Mood::Graze);
         self.timer = self.rng.range(2.0, 12.0);
+        (self.plate, self.couch, self.curl) = (None, 0.0, 0.0);
+        if here.day.abed(self.nature) {
+            (self.mood, self.couch, self.curl, self.bow) = (Mood::Rest, 1.0, 1.0, 0.0);
+        }
         for leg in 0..4 {
             let foot = self.home(leg, here);
             self.hooves[leg] = Hoof { at: foot, from: foot, t: 1.0, done: false };
@@ -1886,11 +2463,101 @@ impl Deer {
         Vec3::new(p.x, here.ground(p), p.z)
     }
 
-    fn step(&mut self, here: &Here, center: Vec3, others: &[Vec3]) -> bool {
+    /// Its own place in the shade: everyone has a side to lie on.
+    fn bed(&mut self, here: &Here, center: Vec3) -> Vec3 {
+        let way = toward(self.index as f32 * TAU / HERD as f32, 0.0);
+        let p = center + way * 2.3;
+        if Self::passable(here, p, self.size) { Vec3::new(p.x, here.ground(p), p.z) } else { self.spot_near(here, center, 5.0).unwrap_or(self.at) }
+    }
+
+    /// Where to stand so that the head reaches the plant.
+    fn beside(&mut self, here: &Here, plate: &Plate) -> Option<Vec3> {
+        let from = yaw_of(self.at - plate.at);
+        (0..9).find_map(|option| {
+            let turn = [0.0, 0.5, -0.5, 1.0, -1.0, 1.7, -1.7, 2.5, 3.1][option];
+            let p = plate.at + toward(from + turn, 0.0) * (plate.reach + 0.95 * self.size);
+            Self::passable(here, p, self.size).then(|| Vec3::new(p.x, here.ground(p), p.z))
+        })
+    }
+
+    fn set_out(&mut self, goal: Vec3, then: Mood) {
+        (self.goal, self.then, self.mood) = (goal, then, Mood::Walk);
+        // Long enough to get there, even around things.
+        self.timer = flat(goal - self.at).length() * 1.6 + 12.0;
+        self.progress = (f32::INFINITY, 0.0);
+    }
+
+    /// Settles what to do next: `center` is where the herd keeps to, and
+    /// `table` what grows around it.
+    fn decide(&mut self, here: &Here, center: Vec3, table: &[Plate]) {
+        let abed = here.day.abed(self.nature);
+        if abed || self.needs.weary(&here.day) {
+            let bed = self.bed(here, center);
+            if flat(bed - self.at).length() < 1.2 {
+                (self.mood, self.timer) = (Mood::Rest, 20.0);
+            } else {
+                self.set_out(bed, Mood::Rest);
+            }
+            return;
+        }
+        if self.needs.peckish(&here.day) && !table.is_empty() {
+            let favourite = self.index * 5 % table.len();
+            let pick = if self.rng.unit() < 0.7 { favourite } else { self.rng.index(table.len()) };
+            if let Some(goal) = self.beside(here, &table[pick]) {
+                self.plate = Some((table[pick], pick == favourite));
+                self.set_out(goal, Mood::Browse);
+                return;
+            }
+        }
+        let strayed = flat(center - self.at).length() > 11.0;
+        let choice = self.rng.unit();
+        if strayed || choice < 0.45 {
+            match self.spot_near(here, center, if strayed { 6.0 } else { 9.0 }) {
+                Some(goal) => self.set_out(goal, Mood::Graze),
+                None => (self.mood, self.timer) = (Mood::Graze, 3.0),
+            }
+        } else if choice < 0.62 {
+            (self.mood, self.timer) = (Mood::Watch, self.rng.range(2.0, 5.0));
+        } else {
+            (self.mood, self.timer) = (Mood::Graze, self.rng.range(5.0, 14.0));
+        }
+    }
+
+    fn doing(&self) -> &'static str {
+        match (self.mood, self.plate) {
+            (Mood::Bolt(_), _) => "running for its life",
+            (Mood::Watch, _) => "listening",
+            (Mood::Graze, _) => "grazing",
+            (Mood::Rest, _) if self.curl > 0.4 => "asleep in its own bed",
+            (Mood::Rest, _) => "lying in the shade, chewing",
+            (Mood::Browse, Some((plate, true))) => match plate.food {
+                Food::Willow => "browsing its favourite willow",
+                Food::Flowers => "eating from its favourite flower bed",
+                Food::Mushrooms => "nibbling at its favourite mushrooms",
+                _ => "browsing its favourite bush",
+            },
+            (Mood::Browse, Some((plate, false))) => match plate.food {
+                Food::Willow => "browsing a willow",
+                Food::Flowers => "eating flowers",
+                Food::Mushrooms => "nibbling at mushrooms",
+                _ => "browsing a bush",
+            },
+            (Mood::Browse, None) => "browsing",
+            (Mood::Walk, _) => match self.then {
+                Mood::Browse => "on its way to something tasty",
+                Mood::Rest => "on its way to bed",
+                _ => "walking with the herd",
+            },
+        }
+    }
+
+    fn step(&mut self, here: &Here, center: Vec3, others: &[Vec3], table: &[Plate]) -> bool {
         let dissolving = self.life.pass(&mut self.rng);
         match self.life {
-            Life::Well => {}
+            Life::Well | Life::Caught(_) => {}
             Life::Fallen(t) => {
+                self.couch *= 1.0 - ease(3.0);
+                self.curl *= 1.0 - ease(6.0);
                 // The legs give way, and it rolls onto its side.
                 self.speed *= 1.0 - ease(2.5);
                 let next = self.at + toward(self.yaw, 0.0) * (self.speed * TICK);
@@ -1912,17 +2579,25 @@ impl Deer {
             }
         }
         self.ticks += 1;
-        self.think(here, center, others);
+        self.think(here, center, others, table);
         self.walk(here);
         false
     }
 
-    fn think(&mut self, here: &Here, center: Vec3, others: &[Vec3]) {
+    fn think(&mut self, here: &Here, center: Vec3, others: &[Vec3], table: &[Plate]) {
         self.timer -= TICK;
+        let abed = here.day.abed(self.nature);
+        match self.mood {
+            Mood::Rest if self.couch > 0.9 => {
+                if abed { self.needs.sleep(TICK) } else { self.needs.rest(TICK) }
+            }
+            _ => self.needs.pass(self.nature, &here.day, TICK),
+        }
         let bolting = matches!(self.mood, Mood::Bolt(_));
         // They notice someone well before they run from them.
-        let noticed = here.danger(self.at, 26.0);
-        if let Some(from) = here.danger(self.at, 13.0) {
+        let ear = self.nature.nerve() * (1.0 - 0.35 * self.curl);
+        let noticed = here.danger(self.at, 26.0 * ear);
+        if let Some(from) = here.danger(self.at, 13.0 * ear) {
             self.danger = from;
             if let Mood::Bolt(left) = &mut self.mood {
                 *left = left.max(1.2);
@@ -1945,30 +2620,33 @@ impl Deer {
                     (self.mood, self.timer) = (Mood::Watch, self.rng.range(3.0, 7.0));
                 }
             }
-            Mood::Walk if to_goal.length() < 0.7 || self.timer < -25.0 => {
-                (self.mood, self.timer) = (Mood::Graze, self.rng.range(6.0, 16.0));
+            Mood::Walk if to_goal.length() < 0.35 || self.timer <= 0.0 || self.progress.1 > 7.0 => {
+                let there = to_goal.length() < 1.5;
+                self.mood = if there { self.then } else { Mood::Graze };
+                self.timer = if self.mood == Mood::Graze { self.rng.range(6.0, 16.0) } else { 25.0 };
             }
-            Mood::Graze | Mood::Watch if self.timer <= 0.0 => {
-                let strayed = flat(center - self.at).length() > 11.0;
-                let choice = self.rng.unit();
-                (self.mood, self.timer) = if strayed || choice < 0.45 {
-                    let spread = if strayed { 6.0 } else { 9.0 };
-                    match self.spot_near(here, center, spread) {
-                        Some(goal) => {
-                            self.goal = goal;
-                            (Mood::Walk, 0.0)
-                        }
-                        None => (Mood::Graze, 3.0),
-                    }
-                } else if choice < 0.68 {
-                    (Mood::Watch, self.rng.range(2.0, 5.0))
-                } else {
-                    (Mood::Graze, self.rng.range(5.0, 14.0))
-                };
+            Mood::Browse => {
+                if self.needs.eat(TICK / 14.0) || self.timer <= 0.0 {
+                    (self.mood, self.timer) = (Mood::Watch, self.rng.range(1.5, 4.0));
+                }
+            }
+            Mood::Rest => {
+                // Up again when rested, or in the morning.
+                if self.timer <= 0.0 && !abed && self.needs.tired <= 0.05 {
+                    (self.mood, self.timer) = (Mood::Watch, self.rng.range(2.0, 6.0));
+                }
+            }
+            Mood::Walk => {
+                let left = to_goal.length();
+                self.progress = if left < self.progress.0 - 0.4 { (left, 0.0) } else { (self.progress.0, self.progress.1 + TICK) };
+            }
+            Mood::Graze | Mood::Watch if self.timer <= 0.0 => self.decide(here, center, table),
+            Mood::Graze => {
+                self.needs.eat(TICK / 55.0);
             }
             _ => {}
         }
-        if noticed.is_some() && matches!(self.mood, Mood::Graze | Mood::Walk) {
+        if noticed.is_some() && matches!(self.mood, Mood::Graze | Mood::Walk | Mood::Browse) {
             (self.mood, self.timer) = (Mood::Watch, 2.5);
         }
         // Steering looks a little farther every few ticks.
@@ -2004,13 +2682,20 @@ impl Deer {
         }
         let aim = match self.mood {
             Mood::Bolt(_) => 10.0 * (0.75 + 0.25 * self.size),
-            Mood::Walk => 0.95,
+            // Quicker when it has far to go.
+            Mood::Walk => 0.95 + 0.65 * smoothstep(6.0, 14.0, to_goal.length()),
             _ => 0.0,
         };
         let off = turn_between(self.yaw, self.course);
         // It turns before it goes, but never spins on the spot.
         let pace = aim * if bolting { 1.0 - 0.5 * smoothstep(0.8, 2.4, off.abs()) } else { smoothstep(1.4, 0.4, off.abs()) * 0.75 + 0.25 };
+        // It has to get up first.
+        let pace = pace * smoothstep(0.35, 0.0, self.couch);
         self.speed += (pace - self.speed) * ease(if bolting { 3.2 } else { 2.2 });
+        let lying = self.mood == Mood::Rest && self.speed < 0.05;
+        self.couch += (f32::from(lying) - self.couch) * ease(if bolting { 9.0 } else { 1.6 });
+        let asleep = lying && abed && self.couch > 0.8 && noticed.is_none();
+        self.curl += (f32::from(asleep) - self.curl) * ease(if bolting { 10.0 } else { 1.0 });
         if on_the_move {
             let rate = if bolting { 4.2 } else { 1.3 };
             let turned = (off * ease(5.0)).clamp(-rate * TICK, rate * TICK);
@@ -2019,11 +2704,28 @@ impl Deer {
             self.lean += (tilt - self.lean) * ease(6.0);
         } else {
             self.lean *= 1.0 - ease(6.0);
+            if let (Mood::Browse, Some((plate, _))) = (self.mood, self.plate) {
+                let turn = turn_between(self.yaw, yaw_of(plate.at - self.at));
+                self.yaw = (self.yaw + (turn * ease(3.0)).clamp(-0.9 * TICK, 0.9 * TICK)).rem_euclid(TAU);
+                self.course = self.yaw;
+            }
         }
+        // How deep the head goes for each kind of food.
+        let deep = match (self.mood, self.plate) {
+            (Mood::Graze, _) => 1.0,
+            (Mood::Browse, Some((plate, _))) => match plate.food {
+                Food::Willow => 0.12,
+                Food::Bush => 0.42,
+                Food::Flowers => 0.66,
+                _ => 1.0,
+            },
+            (Mood::Rest, _) => 0.18,
+            _ => 0.0,
+        };
         let grazing = self.mood == Mood::Graze;
-        self.bow += (f32::from(grazing) - self.bow) * ease(if bolting { 8.0 } else { 2.2 });
+        self.bow += (deep - self.bow) * ease(if bolting { 8.0 } else { 2.2 });
         let watched = noticed.unwrap_or(self.at + toward(self.yaw + 1.1 * (here.time * 0.35 + self.index as f32 * 2.0).sin(), 0.0));
-        let glance = if self.mood == Mood::Watch { turn_between(self.yaw, yaw_of(watched - self.at)).clamp(-1.3, 1.3) } else { 0.0 };
+        let glance = if self.mood == Mood::Watch || self.mood == Mood::Rest { turn_between(self.yaw, yaw_of(watched - self.at)).clamp(-1.3, 1.3) } else { 0.0 };
         let sway = if grazing { 0.35 * (here.time * 0.4 + self.index as f32).sin() } else { 0.0 };
         self.gaze += (glance + sway - self.gaze) * ease(3.0);
         self.flag += (f32::from(bolting) - self.flag) * ease(6.0);
@@ -2046,7 +2748,11 @@ impl Deer {
         // Never into a trunk, whatever it was thinking.
         let middle = self.at + UP * (BARREL * self.size);
         if let Some(contact) = here.colliders.touch(middle, 0.3 * self.size) {
-            self.at = self.at + flat(contact.normal) * contact.depth.min(2.5 * TICK);
+            // Nor over an edge because of it.
+            let aside = self.at + flat(contact.normal) * contact.depth.min(2.5 * TICK);
+            if Self::drop_at(here, aside, self.size) <= Self::drop_at(here, self.at, self.size).max(0.62 * self.size) {
+                self.at = aside;
+            }
         }
         let ahead = toward(self.yaw, 0.0) * (0.33 * self.size);
         let (front, back) = (here.ground(self.at + ahead), here.ground(self.at - ahead));
@@ -2096,11 +2802,12 @@ impl Deer {
         let bob = leap * 0.13 * (phase - 2.2).cos() + (1.0 - run) * 0.012 * (phase * 2.0).sin() * smoothstep(0.1, 0.6, self.speed);
         let rock = leap * 0.17 * (phase - 0.6).cos();
         // Grazing lowers the shoulders a little.
-        let height = ((BARREL + 0.018) * (1.0 - fall) + 0.15 * fall + bob) * size;
+        let stand = (BARREL + 0.018) * (1.0 - self.couch) + 0.17 * self.couch;
+        let height = (stand * (1.0 - fall) + 0.15 * fall + bob) * size;
         let up = Vec3::new(0.0, 1.0, 0.0);
         Frame {
             at: self.at + up * height,
-            turn: attitude(self.yaw, self.slope + rock - 0.09 * self.bow * (1.0 - fall), self.lean * (1.0 - fall) + 1.42 * fall * self.fall.1.x),
+            turn: attitude(self.yaw, self.slope + rock - 0.09 * self.bow * (1.0 - fall) * (1.0 - self.couch), self.lean * (1.0 - fall) + 1.42 * fall * self.fall.1.x),
             scale: size,
         }
     }
@@ -2119,11 +2826,17 @@ impl Deer {
         let low = Vec3::new(side * 0.35, -0.86, -0.44);
         let ran = Vec3::new(side * 0.2, 0.62 + nod, -0.8);
         let limp = Vec3::new(0.0, 0.05, -1.0);
-        let along = high.lerp(ran, run).lerp(low, self.bow).lerp(limp, fall).normalized_or(UP);
+        // Chewing, the head goes up and down a little.
+        let chew = if matches!(self.mood, Mood::Browse | Mood::Rest) { 0.04 * (self.needs.hunger * if self.mood == Mood::Browse { 70.0 } else { 2500.0 }).sin() } else { 0.0 };
+        let back = Vec3::new(0.74, -0.12, 0.5);
+        let along = high.lerp(ran, run).lerp(low, self.bow + chew).lerp(limp, fall);
+        // Asleep, the neck lies around to the flank, by way of the side.
+        let round = Vec3::new(0.95, 0.35, -0.3);
+        let along = along.lerp(round, (self.curl * 2.0).min(1.0)).lerp(back, (self.curl * 2.0 - 1.0).max(0.0)).normalized_or(UP);
         let poll = THROAT + along * NECK;
         out.push(body.part(roots[1], THROAT, hang(THROAT, poll, Vec3::new(0.0, -0.6, -1.0).lerp(Vec3::new(0.0, -1.0, 0.6), self.bow))));
-        let tilt = -0.18 - 0.95 * self.bow - 0.25 * fall;
-        let head = compose(quaternion(UP, -self.gaze * 0.75 * (1.0 - fall)), quaternion(RIGHT, tilt));
+        let tilt = -0.18 - 0.95 * self.bow.max(0.0) - 0.25 * fall - 0.1 * self.curl;
+        let head = compose(quaternion(UP, -self.gaze * 0.75 * (1.0 - fall) * (1.0 - self.curl) - 2.5 * self.curl), quaternion(RIGHT, tilt));
         out.push(body.part(roots[if self.stag { 3 } else { 2 }], poll, head));
         let wag = 0.12 * (self.cycle * TAU).sin() * run;
         out.push(body.part(roots[4], Vec3::new(0.0, 0.105, 0.485), quaternion(RIGHT, -0.22 - 2.0 * self.flag + wag)));
@@ -2141,12 +2854,20 @@ impl Deer {
             let mut hoof = self.hooves[leg].at - joint;
             let aside = flat(hoof).length();
             hoof = flat(hoof) * (0.62 * self.size / aside.max(1.0e-3)).min(1.0) + UP * hoof.y.min(-0.32 * self.size);
-            let wanted = (joint + hoof).lerp(slack, smoothstep(0.0, 0.6, fall));
+            // Lying, the hooves are drawn up under the body.
+            let tucked = body.point(mirror(if leg < 2 { Vec3::new(0.1, -0.13, -0.16) } else { Vec3::new(0.17, -0.13, 0.05) }));
+            let wanted = (joint + hoof).lerp(tucked, self.couch).lerp(slack, smoothstep(0.0, 0.6, fall));
             // Knees bend forwards and hocks backwards, wherever the leg points.
             // The hinge ignores the lean: lined up with the leg, it would flip.
             let level = attitude(self.yaw, 0.0, 1.42 * fall * self.fall.1.x);
             let hinge = rotate(level, if leg < 2 { RIGHT } else { -RIGHT });
-            let (knee, foot) = reach(joint, wanted, lengths.0 * self.size, lengths.1 * self.size, hinge.cross(wanted - joint));
+            let (knee, foot) = reach(joint, wanted, lengths.0 * self.size, lengths.1 * self.size, {
+                // Folded, every joint points forwards along the ground.
+                let bend = hinge.cross(wanted - joint).normalized_or(UP);
+                let out = rotate(level, mirror(RIGHT));
+                let forward = rotate(level, -BACK) + out * 0.25;
+                bend.lerp(out, (self.couch * 2.0).min(1.0)).lerp(forward, (self.couch * 2.0 - 1.0).max(0.0))
+            });
             let front = rotate(body.turn, -BACK);
             out.push(moving(parts[0], joint, hang(joint, knee, front), self.size));
             out.push(moving(parts[1], knee, hang(knee, foot, front), self.size));
@@ -2251,6 +2972,12 @@ struct Butterfly {
     settled: bool,
     timer: f32,
     roll: f32,
+    nature: Nature,
+    needs: Needs,
+    /// The flower it comes back to.
+    favourite: Vec3,
+    /// Taking a rest in the sun.
+    basking: bool,
 }
 
 impl Butterfly {
@@ -2270,6 +2997,10 @@ impl Butterfly {
             settled: false,
             timer: 0.0,
             roll: 0.0,
+            nature: Nature::born(seed ^ 0xB0F1 ^ (index as u64) << 20),
+            needs: Needs::born(seed ^ 0xB0F1 ^ (index as u64) << 20),
+            favourite: Vec3::ZERO,
+            basking: false,
             rng,
         }
     }
@@ -2288,6 +3019,7 @@ impl Butterfly {
 
     fn place(&mut self, here: &Here, home: usize) {
         self.home = Some(home);
+        self.favourite = self.flower(here, home);
         self.goal = self.flower(here, home);
         self.at = self.goal;
         (self.velocity, self.settled) = (Vec3::ZERO, true);
@@ -2298,12 +3030,12 @@ impl Butterfly {
         let Some(home) = self.home else { return false };
         let dissolving = self.life.pass(&mut self.rng);
         match self.life {
-            Life::Well => {}
+            Life::Well | Life::Caught(_) => {}
             Life::Fallen(_) => {
                 // Flutters down like a leaf.
                 self.velocity.y = (self.velocity.y - 4.0 * TICK).max(-1.1);
                 self.velocity = Vec3::new(self.velocity.x * 0.98, self.velocity.y, self.velocity.z * 0.98);
-                let floor = here.ground(self.at).max(0.0) + 0.02;
+                let floor = here.surface(self.at) + 0.02;
                 if self.at.y > floor {
                     self.at = self.at + self.velocity * TICK;
                     self.yaw += 3.0 * TICK;
@@ -2319,23 +3051,37 @@ impl Butterfly {
                 return false;
             }
         }
-        let asleep = here.night || here.winter;
+        let asleep = here.day.abed(self.nature) || here.day.winter;
+        // Too much wind for it, or too dark: it holds on where it is.
+        self.basking = self.needs.weary(&here.day) || self.basking && self.needs.tired > 0.1;
+        let still = asleep || here.day.foul || self.basking;
         self.timer -= TICK;
-        let fright = here.danger(self.at, 1.7);
+        let fright = here.danger(self.at, 1.7 * self.nature.nerve());
         if self.settled {
             // Basking: the wings open and close slowly; at night they stay shut.
             let slow = 0.5 + 0.5 * (here.time * 1.1 + self.size * 40.0).sin();
             let wanted = if asleep { 0.03 } else { 0.1 + 0.8 * slow * slow };
+            if asleep {
+                self.needs.sleep(TICK);
+            } else if still {
+                self.needs.rest(TICK);
+            } else {
+                self.needs.pass(self.nature, &here.day, TICK);
+                self.needs.eat(TICK / 22.0);
+            }
             self.open += (wanted - self.open) * ease(5.0);
             self.roll *= 1.0 - ease(6.0);
-            if fright.is_some() || self.timer <= 0.0 && !asleep {
+            if fright.is_some() || self.timer <= 0.0 && !still {
                 self.settled = false;
-                self.goal = self.flower(here, home);
-                self.timer = self.rng.range(4.0, 14.0);
+                self.goal = if self.rng.unit() < 0.3 { self.favourite } else { self.flower(here, home) };
+                // Straight to the next flower when hungry, else a round first.
+                let hungry = self.needs.hunger > 0.3;
+                self.timer = if hungry { self.rng.range(1.0, 3.0) } else { self.rng.range(4.0, 14.0) };
                 self.velocity = UP * 0.6;
             }
             return false;
         }
+        self.needs.pass(self.nature, &here.day, TICK);
         let to = self.goal - self.at;
         let distance = to.length();
         if distance < 0.03 && fright.is_none() {
@@ -2343,13 +3089,13 @@ impl Butterfly {
             self.timer = self.rng.range(2.0, 9.0);
             return false;
         }
-        if distance < 0.8 && self.timer > 0.0 && !asleep {
+        if distance < 0.8 && self.timer > 0.0 && !still {
             self.goal = self.flower(here, home);
         }
         // Never a straight line: every beat throws it somewhere else.
         let t = here.time * 2.3 + self.size * 90.0;
         let mut toss = Vec3::new((t * 1.7).sin() + (t * 2.9).cos(), 0.9 * (t * 2.3).sin(), (t * 2.1).cos() + (t * 3.7).sin());
-        let landing = self.timer <= 0.0 || asleep;
+        let landing = self.timer <= 0.0 || still;
         let calm = if landing { smoothstep(0.0, 1.6, distance) } else { 1.0 };
         toss = toss * (0.75 * calm);
         let height = if landing { 0.0 } else { 0.5 + 0.35 * (t * 0.4).sin() };
@@ -2360,7 +3106,7 @@ impl Butterfly {
         }
         self.velocity = self.velocity + (wanted - self.velocity) * ease(5.0);
         self.at = self.at + self.velocity * TICK;
-        let lowest = here.ground(self.at).max(0.0) + 0.15;
+        let lowest = here.surface(self.at) + 0.15;
         self.at.y += (lowest - self.at.y).clamp(0.0, 2.0 * TICK);
         let speed = flat(self.velocity).length();
         let turned = turn_between(self.yaw, yaw_of(self.velocity)) * smoothstep(0.05, 0.5, speed) * ease(7.0);
@@ -2369,6 +3115,18 @@ impl Butterfly {
         self.beat += TICK * TAU * (6.5 + 1.5 * (t * 0.9).sin());
         self.open = 0.52 + 0.5 * self.beat.sin();
         false
+    }
+
+    fn doing(&self, day: &Day) -> &'static str {
+        match self.settled {
+            true if day.abed(self.nature) => "asleep with its wings shut",
+            true if day.foul => "sitting out the weather",
+            true if self.basking => "basking",
+            true if (self.goal - self.favourite).length() < 0.05 => "drinking from its favourite flower",
+            true => "drinking from a flower",
+            false if self.timer > 3.0 => "fluttering about",
+            false => "on its way to the next flower",
+        }
     }
 
     fn pose(&self, roots: &[u32], out: &mut Vec<Instance>, absent: bool) {
@@ -2452,6 +3210,10 @@ struct Fish {
     roll: f32,
     beat: f32,
     scare: (f32, Vec3),
+    nature: Nature,
+    needs: Needs,
+    /// Seconds of nosing about at the bottom left.
+    feeding: f32,
 }
 
 /// The shoal as a whole: a point that wanders through the shallows.
@@ -2464,7 +3226,12 @@ struct Shoal {
 
 impl Shoal {
     fn deep_enough(here: &Here, p: Vec3) -> bool {
-        (-3.4..-0.75).contains(&here.terrain.height(p.x, p.z))
+        (-3.4..(here.day.sea - 0.7).min(-0.75)).contains(&here.terrain.height(p.x, p.z))
+    }
+
+    /// Fish keep to one hour, being all of one mind.
+    fn asleep(day: &Day) -> bool {
+        !(5.6..18.7).contains(&day.hour)
     }
 
     fn step(&mut self, here: &Here, home: usize) {
@@ -2485,13 +3252,17 @@ impl Shoal {
         }
         let turned = turn_between(self.yaw, yaw_of(wish)).clamp(-1.0, 1.0) * ease(2.2);
         self.yaw = (self.yaw + turned).rem_euclid(TAU);
-        self.speed = 0.55 + 0.3 * (t * 0.17).sin();
+        // At night it hangs almost still above the bed; at noon it idles.
+        let night = Self::asleep(&here.day);
+        let pace = if night { 0.12 } else if here.day.noon() { 0.5 } else { 1.0 };
+        self.speed += ((0.55 + 0.3 * (t * 0.17).sin()) * pace - self.speed) * ease(1.0);
         let next = self.at + toward(self.yaw, 0.0) * (self.speed * TICK);
         if Self::deep_enough(here, next) || !Self::deep_enough(here, self.at) {
             self.at = next;
         }
         let bed = here.terrain.height(self.at.x, self.at.z);
-        self.at.y += (bed * 0.45 - self.at.y) * ease(1.5);
+        let depth = if night { 0.8 } else { 0.45 };
+        self.at.y += (bed + (here.day.sea - bed) * (1.0 - depth) - self.at.y) * ease(1.5);
     }
 }
 
@@ -2509,6 +3280,9 @@ impl Fish {
             roll: 0.0,
             beat: rng.unit() * TAU,
             scare: (0.0, Vec3::ZERO),
+            nature: Nature::born(seed ^ 0xF154 ^ (index as u64) << 20),
+            needs: Needs::born(seed ^ 0xF154 ^ (index as u64) << 20),
+            feeding: 0.0,
             rng,
         }
     }
@@ -2528,32 +3302,76 @@ impl Fish {
         self.scare.0 = 0.0;
     }
 
-    fn keep_under(&mut self, here: &Here) {
-        let bed = here.ground(self.at);
-        self.at.y = self.at.y.min(-0.24).max((bed + 0.1).min(-0.1));
+    /// The height it may swim at here that is closest to where it is.
+    fn level(&self, here: &Here) -> f32 {
+        let sea = here.day.sea;
+        self.at.y.min(sea - 0.24).max((here.ground(self.at) + 0.1).min(sea - 0.1))
     }
 
-    fn step(&mut self, here: &Here, home: usize, shoal: &Shoal) -> bool {
+    fn keep_under(&mut self, here: &Here) {
+        self.at.y = self.level(here);
+    }
+
+    fn doing(&self, day: &Day) -> &'static str {
+        match self.life {
+            Life::Caught(_) => "in the beak of a gull",
+            _ if self.scare.0 > 0.0 => "darting away",
+            _ if Shoal::asleep(day) => "asleep above the sea bed",
+            _ if self.feeding > 0.0 => "nibbling weed off the sea bed",
+            _ if day.noon() => "idling in the shallows",
+            _ => "swimming with its shoal",
+        }
+    }
+
+    fn step(&mut self, here: &Here, shoal: &Shoal, hawks: &[Vec3]) -> bool {
         let dissolving = self.life.pass(&mut self.rng);
         match self.life {
             Life::Well => {}
+            // Whoever holds it moves it.
+            Life::Caught(_) => {
+                self.beat += TICK * 24.0;
+                return false;
+            }
             Life::Fallen(_) => {
                 // Drifts up, belly to the side.
+                if self.at.y > here.surface(self.at) + 0.03 {
+                    // Dropped by a gull.
+                    drop_dead(&mut self.at, &mut self.velocity, 0.03, here.terrain);
+                    return dissolving;
+                }
                 self.velocity = self.velocity * (1.0 - 2.0 * TICK);
                 self.at = self.at + self.velocity * TICK;
-                self.at.y += (-0.05 - self.at.y).clamp(-0.4 * TICK, 0.4 * TICK);
+                self.at.y += (here.day.sea - 0.05 - self.at.y).clamp(-0.4 * TICK, 0.4 * TICK);
                 return dissolving;
             }
             Life::Gone(left) => {
-                if left <= 0.0 && here.unseen(here.sites.shallows[home], 60.0) {
+                // Nobody can see far under water.
+                if left <= 0.0 && here.unseen(self.station(here, shoal), 22.0) {
                     self.life = Life::Well;
                     self.place(here, shoal);
                 }
                 return false;
             }
         }
-        if let Some(from) = here.danger(self.at, 2.6) && self.scare.0 <= 0.0 {
+        let threat = here.danger(self.at, 2.6 * self.nature.nerve())
+            .or_else(|| hawks.iter().copied().find(|hawk| (*hawk - self.at).length() < 1.7));
+        if let Some(from) = threat && self.scare.0 <= 0.0 {
             self.scare = (self.rng.range(0.7, 1.5), from);
+        }
+        let asleep = Shoal::asleep(&here.day);
+        self.feeding = (self.feeding - TICK).max(0.0);
+        if asleep {
+            self.needs.sleep(TICK);
+        } else if self.feeding > 0.0 {
+            self.needs.pass(self.nature, &here.day, TICK);
+            self.needs.eat(TICK / 8.0);
+        } else if here.day.noon() {
+            self.needs.rest(TICK);
+        } else {
+            self.needs.pass(self.nature, &here.day, TICK);
+        }
+        if self.feeding <= 0.0 && !asleep && self.needs.peckish(&here.day) {
+            self.feeding = self.rng.range(6.0, 11.0);
         }
         let wanted = if self.scare.0 > 0.0 {
             self.scare.0 -= TICK;
@@ -2561,22 +3379,27 @@ impl Fish {
             let aside = Vec3::new(self.station.z, 0.0, -self.station.x) * 0.5;
             (flat(self.at - self.scare.1).normalized_or(self.facing) + aside).normalized_or(self.facing) * dash
         } else {
-            let to = self.station(here, shoal) - self.at;
+            let mut place = self.station(here, shoal);
+            if self.feeding > 1.0 {
+                // Head down to the weed, with little pulls at it.
+                place.y = here.ground(place) + 0.13 + 0.05 * (here.time * 3.0 + self.size * 50.0).sin();
+            }
+            let to = place - self.at;
             let lead = toward(shoal.yaw, 0.0) * shoal.speed;
             let pull = to * 1.3;
             lead + pull * (1.6 / pull.length().max(1.6))
         };
         self.velocity = self.velocity + (wanted - self.velocity) * ease(if self.scare.0 > 0.0 { 9.0 } else { 3.0 });
         let next = self.at + self.velocity * TICK;
-        if here.ground(next) < -0.38 || here.ground(self.at) >= -0.38 {
-            self.at = next;
+        let edge = here.day.sea - 0.38;
+        if here.ground(next) < edge || here.ground(self.at) >= edge {
+            here.glide(&mut self.at, &mut self.velocity, 0.05);
         } else {
             // Up against the beach: turn along it.
             self.velocity = self.velocity * 0.9;
             self.at.y -= 0.2 * TICK;
         }
-        let bed = here.ground(self.at);
-        let level = self.at.y.min(-0.24).max((bed + 0.1).min(-0.1));
+        let level = self.level(here);
         self.at.y += (level - self.at.y).clamp(-0.8 * TICK, (0.8 + 2.5 * self.velocity.length()) * TICK);
         let was = self.facing;
         self.facing = self.facing.lerp(self.velocity.normalized_or(self.facing), ease(8.0)).normalized_or(self.facing);
@@ -2674,8 +3497,9 @@ pub struct Wildlife {
     /// Time not yet lived through, less than a tick.
     lag: f32,
     eye: Option<Camera>,
-    night: bool,
-    winter: bool,
+    day: Day,
+    /// How many hunts of the gulls came off, and how many did not.
+    pub hunts: (u32, u32),
     wind: Vec3,
     alarms: Vec<(Vec3, f32)>,
     before: Vec<Instance>,
@@ -2701,6 +3525,7 @@ impl Wildlife {
             ("crab legs", || crab_legs(1)),
             ("crab legs", || mirrored(&crab_legs(0))),
             ("crab legs", || mirrored(&crab_legs(1))),
+            ("burrow", burrow),
             ("robin", || finch_body(0, true)),
             ("robin aloft", || finch_body(0, false)),
             ("robin wing", || finch_wing(0, 1.0)),
@@ -2738,11 +3563,11 @@ impl Wildlife {
             roots: Arc::new(Roots {
                 petals: roots[0],
                 gull: roots[1..9].to_vec(),
-                crab: roots[9..14].to_vec(),
-                finch: roots[14..22].to_vec(),
-                deer: roots[22..31].to_vec(),
-                butterfly: roots[31..39].to_vec(),
-                fish: roots[39],
+                crab: roots[9..15].to_vec(),
+                finch: roots[15..23].to_vec(),
+                deer: roots[23..32].to_vec(),
+                butterfly: roots[32..40].to_vec(),
+                fish: roots[40],
             }),
             gulls: (0..GULLS).map(|index| Gull::hatch(index, seed)).collect(),
             crabs: (0..CRABS).map(|index| Crab::hatch(index, seed)).collect(),
@@ -2764,8 +3589,7 @@ impl Wildlife {
             self.butterflies.iter_mut().for_each(|butterfly| butterfly.home = None);
         }
         self.eye = Some(*eye);
-        self.night = !(5.6..18.7).contains(&environment.hour.rem_euclid(24.0));
-        self.winter = (1.55..2.7).contains(&environment.season.rem_euclid(4.0));
+        self.day = Day::read(environment);
         self.wind = Vec3::new(environment.wind_heading.cos(), 0.0, environment.wind_heading.sin()) * environment.wind;
     }
 
@@ -2790,7 +3614,7 @@ impl Wildlife {
         let sites = self.sites.clone();
         let here = Here {
             terrain, colliders, sites: &sites, eye: self.eye, walker, alarms: &alarms,
-            night: self.night, winter: self.winter, wind: self.wind, time: self.clock,
+            day: self.day, wind: self.wind, time: self.clock,
         };
         for flock in 0..FLOCKS {
             let home = self.flocks[flock];
@@ -2806,12 +3630,18 @@ impl Wildlife {
                 }
             }
         }
-        for gull in &mut self.gulls {
-            let Some(home) = self.flocks[gull.flock] else { continue };
-            if gull.step(&here, home) {
+        self.pick_prey(&here);
+        for index in 0..GULLS {
+            let Some(home) = self.flocks[self.gulls[index].flock] else { continue };
+            let quarry = self.gulls[index].prey.and_then(|prey| self.quarry(prey));
+            let gull = &mut self.gulls[index];
+            let hunting = matches!(gull.mode, Flight::Stoop(_));
+            if gull.step(&here, home, quarry) {
                 release(&mut self.puffs, gull.at, 0.9);
             }
+            self.hunts.1 += u32::from(hunting && gull.prey.is_none());
         }
+        self.snatch(&here);
         self.crawl(&here);
         self.flit(&here);
         self.graze(&here);
@@ -2826,6 +3656,147 @@ impl Wildlife {
         }
     }
 
+    /// Where a gull has to go for its prey, while that can be had at all.
+    fn quarry(&self, prey: Prey) -> Option<Vec3> {
+        match prey {
+            Prey::Crab(index) => Some(&self.crabs[index]).filter(|crab| crab.life.well() && crab.sunk < 0.4).map(|crab| crab.at + UP * 0.05),
+            Prey::Fish(index) => Some(&self.fish[index]).filter(|fish| fish.life.well()).map(|fish| fish.at),
+        }
+    }
+
+    /// Sends hungry gulls after crabs and fish, few at a time, and only while
+    /// there are plenty of either.
+    fn pick_prey(&mut self, here: &Here) {
+        let hungry = |gull: &Gull| {
+            gull.life.well() && gull.mode == Flight::Soar && gull.prey.is_none() && gull.timer < 6.0
+                && gull.needs.peckish(&here.day) && !here.day.abed(gull.nature)
+        };
+        let hunters = self.gulls.iter().filter(|gull| matches!(gull.mode, Flight::Stoop(_))).count();
+        if hunters >= HUNTERS {
+            return;
+        }
+        let Some(index) = (0..GULLS).find(|&index| hungry(&self.gulls[index])) else { return };
+        let crabs = self.crabs.iter().filter(|crab| crab.life.well()).count() > CRABS / 2;
+        let fish = self.fish.iter().filter(|fish| fish.life.well()).count() > FISH * 2 / 3;
+        let prey = (0..CRABS).filter(|_| crabs).map(Prey::Crab).chain((0..FISH).filter(|_| fish).map(Prey::Fish));
+        let at = self.gulls[index].at;
+        let choice = prey
+            .filter_map(|prey| self.quarry(prey).map(|place| (prey, place)))
+            // Within its reach under water, and nobody about.
+            .filter(|(_, place)| place.y > here.day.sea - 1.0)
+            .filter(|(_, place)| here.walker.is_none_or(|walker| (walker.at - *place).length() > 13.0))
+            .map(|(prey, place)| {
+                // Some prefer crabs, others fish.
+                let liked = matches!(prey, Prey::Crab(_)) == index.is_multiple_of(2);
+                (prey, flat(place - at).length() + if liked { 0.0 } else { 30.0 })
+            })
+            .filter(|(_, distance)| *distance < 85.0)
+            .min_by(|a, b| a.1.total_cmp(&b.1));
+        if let Some((prey, _)) = choice {
+            (self.gulls[index].prey, self.gulls[index].mode) = (Some(prey), Flight::Stoop(0.0));
+        }
+    }
+
+    /// The moment a gull reaches its prey, and what becomes of that.
+    fn snatch(&mut self, here: &Here) {
+        for index in 0..GULLS {
+            let Some(prey) = self.gulls[index].prey else { continue };
+            let beak = self.gulls[index].beak();
+            if matches!(self.gulls[index].mode, Flight::Stoop(_)) && self.gulls[index].life.well() {
+                let near = self.quarry(prey).is_some_and(|place| (place - beak).length() < 0.42);
+                if !near {
+                    continue;
+                }
+                let luck = self.gulls[index].rng.unit();
+                let slips = match prey {
+                    Prey::Crab(crab) => self.crabs[crab].hurried > 0.0 && luck < 0.4,
+                    Prey::Fish(_) => luck < 0.5,
+                };
+                let gull = &mut self.gulls[index];
+                gull.velocity = gull.velocity * 0.55 + UP * 3.0;
+                gull.mode = Flight::Soar;
+                if slips {
+                    gull.miss();
+                    self.hunts.1 += 1;
+                    if let Prey::Crab(crab) = prey {
+                        self.crabs[crab].flee(here, beak);
+                    }
+                    continue;
+                }
+                (gull.caught, gull.timer) = (true, 1.5);
+                self.hunts.0 += 1;
+            }
+            let gull = &mut self.gulls[index];
+            if !gull.caught {
+                continue;
+            }
+            // Eaten up, or dropped by a gull that was struck down.
+            let eaten = gull.mode == Flight::Stand && gull.meal <= 0.0;
+            let dropped = !gull.life.well();
+            let left = if gull.mode == Flight::Stand { (gull.meal / (MEAL * 0.6)).clamp(0.05, 1.0) } else { 1.0 };
+            let wait = 40.0 + 50.0 * gull.rng.unit();
+            let (across, drift) = (Vec3::new(gull.yaw.cos(), 0.0, gull.yaw.sin()), gull.velocity);
+            if eaten || dropped {
+                (gull.caught, gull.prey) = (false, None);
+            }
+            let life = if eaten { Life::Gone(wait) } else if dropped { Life::Fallen(0.0) } else { Life::Caught(left) };
+            match prey {
+                Prey::Crab(index) => {
+                    let crab = &mut self.crabs[index];
+                    crab.at = Vec3::new(beak.x, (beak.y - BELLY * crab.size).max(here.ground(beak)), beak.z);
+                    (crab.life, crab.velocity, crab.sunk) = (life, Vec3::ZERO, 0.0);
+                    if dropped && here.ground(crab.at) > here.day.sea + 0.1 {
+                        // It gets away with a fright.
+                        (crab.life, crab.target) = (Life::Well, crab.at);
+                        crab.flee(here, beak);
+                    }
+                }
+                Prey::Fish(index) => {
+                    let fish = &mut self.fish[index];
+                    (fish.life, fish.velocity, fish.facing) = (life, drift, across);
+                    fish.at = Vec3::new(beak.x, beak.y.max(here.ground(beak) + 0.02), beak.z);
+                }
+            }
+        }
+        // Nobody holds it any more: its gull went to live elsewhere.
+        let held = |prey: Prey| self.gulls.iter().any(|gull| gull.caught && gull.prey == Some(prey));
+        for index in 0..CRABS {
+            if matches!(self.crabs[index].life, Life::Caught(_)) && !held(Prey::Crab(index)) {
+                self.crabs[index].life = Life::Gone(20.0);
+            }
+        }
+        for index in 0..FISH {
+            if matches!(self.fish[index].life, Life::Caught(_)) && !held(Prey::Fish(index)) {
+                self.fish[index].life = Life::Gone(20.0);
+            }
+        }
+    }
+
+    /// Gulls on their way down, for those they may be after.
+    fn hawks(&self) -> Vec<Vec3> {
+        self.gulls.iter().filter(|gull| matches!(gull.mode, Flight::Stoop(_)) && gull.life.well()).map(|gull| gull.at).collect()
+    }
+
+    /// The animal closest to `p`, and what it is doing.
+    pub fn nearest(&self, p: Vec3) -> Option<Sighting> {
+        let day = &self.day;
+        let there = |life: Life| matches!(life, Life::Well | Life::Caught(_));
+        let seen = |kind: &'static str, at: Vec3, nature: Nature, doing: &'static str| {
+            Sighting { kind, at, distance: (at - p).length(), temper: nature.word(), doing }
+        };
+        let mut all: Vec<Sighting> = Vec::new();
+        all.extend(self.gulls.iter().filter(|a| there(a.life) && self.flocks[a.flock].is_some()).map(|a| seen("gull", a.at, a.nature, a.doing(day))));
+        all.extend(self.crabs.iter().filter(|a| there(a.life) && self.shore.is_some()).map(|a| seen("crab", a.at, a.nature, a.doing(day))));
+        all.extend(self.finches.iter().filter(|a| there(a.life) && self.parties[a.party].is_some())
+            .map(|a| seen(["robin", "tit"][a.kind], a.at, a.nature, a.doing())));
+        all.extend(self.herd.iter().filter(|a| there(a.life) && self.meadow.is_some())
+            .map(|a| seen(if a.stag { "stag" } else if a.size < 0.8 { "fawn" } else { "doe" }, a.at, a.nature, a.doing())));
+        all.extend(self.butterflies.iter().filter(|a| there(a.life) && a.home.is_some() && !day.winter)
+            .map(|a| seen("butterfly", a.at, a.nature, a.doing(day))));
+        all.extend(self.fish.iter().filter(|a| there(a.life) && self.water.is_some()).map(|a| seen("fish", a.at, a.nature, a.doing(day))));
+        all.into_iter().min_by(|a, b| a.distance.total_cmp(&b.distance))
+    }
+
     fn crawl(&mut self, here: &Here) {
         if (self.crabs.iter().filter(|crab| crab.life.well()).all(|crab| here.unseen(crab.at, 70.0)) || self.shore.is_none())
             && let Some(site) = here.resettle(&here.sites.beaches, self.shore, &[], RANGE, 0.0, 90.0)
@@ -2838,8 +3809,9 @@ impl Wildlife {
             }
         }
         let Some(home) = self.shore else { return };
+        let hawks = self.hawks();
         for crab in &mut self.crabs {
-            if crab.step(here, home) {
+            if crab.step(here, home, &hawks) {
                 release(&mut self.puffs, crab.at, 0.5);
             }
         }
@@ -2893,8 +3865,13 @@ impl Wildlife {
         {
             self.meadow = Some(site);
             self.pasture = (here.sites.meadows[site], 50.0);
+            let bedded = here.day.abed(EVEN) || here.day.noon();
             for deer in self.herd.iter_mut().filter(|deer| deer.life.well()) {
-                let at = deer.spot_near(here, self.pasture.0, 9.0).unwrap_or(self.pasture.0);
+                let at = if bedded {
+                    deer.bed(here, here.sites.larder.shade[site])
+                } else {
+                    deer.spot_near(here, self.pasture.0, 9.0).unwrap_or(self.pasture.0)
+                };
                 deer.put(at, here);
             }
         }
@@ -2922,9 +3899,11 @@ impl Wildlife {
                 self.pasture.0 = next;
             }
         }
+        // Under the trees at noon and by night, out on the grass otherwise.
+        let center = if here.day.abed(EVEN) || here.day.noon() { here.sites.larder.shade[home] } else { self.pasture.0 };
         let others: Vec<Vec3> = self.herd.iter().map(|deer| if deer.life.well() { deer.at } else { Vec3::new(1.0e6, 0.0, 0.0) }).collect();
         for deer in &mut self.herd {
-            if deer.step(here, self.pasture.0, &others) {
+            if deer.step(here, center, &others, &here.sites.larder.meadows[home]) {
                 release(&mut self.puffs, deer.at + UP * 0.3, 1.8 * deer.size);
             }
         }
@@ -2960,8 +3939,9 @@ impl Wildlife {
         }
         let Some(home) = self.water else { return };
         self.shoal.step(here, home);
+        let hawks = self.hawks();
         for fish in &mut self.fish {
-            if fish.step(here, home, &self.shoal) {
+            if fish.step(here, &self.shoal, &hawks) {
                 release(&mut self.puffs, fish.at + UP * 0.1, 0.3);
             }
         }
@@ -2998,7 +3978,7 @@ impl Wildlife {
             deer.pose(&self.roots.deer, &mut out);
         }
         for butterfly in &self.butterflies {
-            butterfly.pose(&self.roots.butterfly, &mut out, self.winter);
+            butterfly.pose(&self.roots.butterfly, &mut out, self.day.winter);
         }
         for fish in &self.fish {
             fish.pose(self.roots.fish, &mut out, self.water.is_none());
@@ -3109,22 +4089,27 @@ mod tests {
         }
         for deer in wildlife.herd.iter().filter(|deer| deer.life.well()) {
             assert!(world.terrain.height(deer.at.x, deer.at.z) > 1.2, "a deer in the sea: {deer:?}");
-            assert!((deer.at.y - ground(deer.at)).abs() < 0.5, "a deer off the ground: {deer:?}");
+            assert!((deer.at.y - ground(deer.at)).abs() < 0.5, "a deer off the ground: {} {deer:?}", ground(deer.at));
             let trunk = world.colliders.touch(deer.at + UP * (BARREL * deer.size), 0.12 * deer.size);
             assert!(trunk.is_none(), "a deer in a trunk: {deer:?}");
             for hoof in &deer.hooves {
                 assert!(hoof.at.y > ground(hoof.at) - 0.12, "a hoof in the ground: {deer:?}");
             }
         }
-        for crab in wildlife.crabs.iter().filter(|crab| crab.life.well()) {
-            assert!(world.terrain.height(crab.at.x, crab.at.z) > 0.0, "a crab went swimming: {crab:?}");
+        for crab in wildlife.crabs.iter().filter(|crab| crab.life.well() && !wildlife.gulls.iter().any(|gull| !gull.life.well())) {
+            assert!(world.terrain.height(crab.at.x, crab.at.z) > wildlife.day.sea, "a crab went swimming: {crab:?}");
             assert!((crab.at.y - ground(crab.at)).abs() < 0.12, "a crab off the sand: {crab:?}");
         }
-        for fish in &wildlife.fish {
-            assert!(fish.at.y < 0.0 && fish.at.y > ground(fish.at) - 0.02, "a fish out of water: {fish:?}");
+        for fish in wildlife.fish.iter().filter(|fish| fish.life.well()) {
+            assert!(fish.at.y < wildlife.day.sea && fish.at.y > ground(fish.at) - 0.02, "a fish out of water: {fish:?}");
         }
-        for (at, low) in wildlife.gulls.iter().map(|gull| (gull.at, 0.03)).chain(wildlife.finches.iter().map(|finch| (finch.at, 0.01))) {
-            assert!(at.y > ground(at).max(-0.05) + low, "a bird underground: {at:?}");
+        for gull in &wildlife.gulls {
+            // After a fish they go under for a moment, but never deep.
+            let low = ground(gull.at).max(wildlife.day.sea - if gull.life.well() { 1.5 } else { 0.05 });
+            assert!(gull.at.y > low + 0.03, "a gull underground: {gull:?} over {low}");
+        }
+        for finch in &wildlife.finches {
+            assert!(finch.at.y > ground(finch.at).max(wildlife.day.sea - 0.05) + 0.01, "a songbird underground: {finch:?}");
         }
     }
 
@@ -3195,7 +4180,7 @@ mod tests {
             assert!(gull.mode != Flight::Stand && gull.at.y > beach.y + 2.0, "{gull:?}");
         }
         for crab in &wildlife.crabs {
-            assert!((crab.at - beach).length() > 2.5, "{crab:?}");
+            assert!((crab.at - beach).length() > 2.5 || crab.sunk > 0.9, "{crab:?}");
         }
         let start = island().start.0;
         let mut wildlife = undisturbed(start, 3.0);
@@ -3218,11 +4203,99 @@ mod tests {
     #[test]
     fn birds_and_butterflies_roost_at_night() {
         let mut wildlife = undisturbed(at_the_beach(), 1.0);
-        wildlife.night = true;
+        wildlife.day.hour = 23.0;
         run(&mut wildlife, 90.0, None);
         assert!(wildlife.gulls.iter().filter(|gull| gull.mode == Flight::Stand).count() >= GULLS - 1);
         assert!(wildlife.finches.iter().all(|finch| finch.sitting));
         assert!(wildlife.butterflies.iter().all(|butterfly| butterfly.settled && butterfly.open < 0.1));
+    }
+
+    /// A whole day beside the sea, thirty seconds to the hour: what everybody
+    /// did, and how it left them.
+    fn live_a_day(watch: bool) -> (Wildlife, std::collections::BTreeSet<&'static str>) {
+        const HOUR: usize = 30 * 60;
+        let world = island();
+        let beach = at_the_beach();
+        let eye = Camera::looking_at(beach + UP * 2.0, beach + BACK, 60.0);
+        let mut wildlife = world.wildlife.clone();
+        let mut deeds = std::collections::BTreeSet::new();
+        let mut starved = [0usize; HERD + GULLS + CRABS + FINCHES + BUTTERFLIES + FISH];
+        for tick in 0..24 * HOUR {
+            if tick % 30 == 0 {
+                wildlife.sense(&Environment { hour: 4.0 + tick as f32 / HOUR as f32, ..Environment::default() }, &eye);
+            }
+            wildlife.update(TICK, &world.terrain, &world.colliders, None);
+            if !watch || tick % 20 != 0 {
+                continue;
+            }
+            assert_sound(&wildlife);
+            let hunger = wildlife.herd.iter().map(|a| a.needs).chain(wildlife.gulls.iter().map(|a| a.needs)).chain(wildlife.crabs.iter().map(|a| a.needs))
+                .chain(wildlife.finches.iter().map(|a| a.needs)).chain(wildlife.butterflies.iter().map(|a| a.needs)).chain(wildlife.fish.iter().map(|a| a.needs));
+            for (index, (needs, starved)) in hunger.zip(&mut starved).enumerate() {
+                *starved = if needs.hunger > 0.97 { *starved + 20 } else { 0 };
+                assert!(*starved < 150 * 60, "animal {index} starves: {needs:?}");
+            }
+            for deer in &wildlife.herd {
+                assert!((deer.at - beach).length() < 400.0, "ran away: {deer:?}");
+            }
+            let day = &wildlife.day;
+            deeds.extend(wildlife.gulls.iter().filter(|a| a.life.well()).map(|a| a.doing(day)));
+            deeds.extend(wildlife.crabs.iter().filter(|a| a.life.well()).map(|a| a.doing(day)));
+            deeds.extend(wildlife.finches.iter().map(|a| a.doing()));
+            deeds.extend(wildlife.herd.iter().map(|a| a.doing()));
+            deeds.extend(wildlife.butterflies.iter().map(|a| a.doing(day)));
+            deeds.extend(wildlife.fish.iter().filter(|a| a.life.well()).map(|a| a.doing(day)));
+        }
+        (wildlife, deeds)
+    }
+
+    #[test]
+    fn a_day_has_meals_rest_sleep_and_hunts_and_is_the_same_every_time() {
+        island();
+        let ((wildlife, deeds), (again, _)) = std::thread::scope(|scope| {
+            let other = scope.spawn(|| live_a_day(false));
+            (live_a_day(true), other.join().unwrap())
+        });
+        println!("DEEDS {deeds:#?}\nHUNTS {:?}", wildlife.hunts);
+        let needs = |kind: &str| -> Vec<Needs> {
+            match kind {
+                "gull" => wildlife.gulls.iter().map(|a| a.needs).collect(),
+                "crab" => wildlife.crabs.iter().map(|a| a.needs).collect(),
+                "finch" => wildlife.finches.iter().map(|a| a.needs).collect(),
+                "deer" => wildlife.herd.iter().map(|a| a.needs).collect(),
+                "butterfly" => wildlife.butterflies.iter().map(|a| a.needs).collect(),
+                _ => wildlife.fish.iter().map(|a| a.needs).collect(),
+            }
+        };
+        let kinds = ["gull", "crab", "finch", "deer", "butterfly", "fish"];
+        for kind in kinds {
+            let all = needs(kind);
+            let list = |of: fn(&Needs) -> u32| all.iter().map(of).collect::<Vec<_>>();
+            println!("NEEDS {kind} meals {:?} rests {:?} nights {:?} hunger {:.2?}", list(|n| n.meals), list(|n| n.rests), list(|n| n.nights), all.iter().map(|n| n.hunger).collect::<Vec<_>>());
+        }
+        for kind in kinds {
+            for need in needs(kind) {
+                assert!(need.meals > 0 && need.nights > 0, "{kind}: {need:?}");
+            }
+            assert!(needs(kind).iter().map(|need| need.rests).sum::<u32>() > 0, "no {kind} ever rested");
+        }
+        assert!(wildlife.hunts.0 > 0 && wildlife.hunts.1 > 0, "{:?}", wildlife.hunts);
+        for deed in ["carrying off a crab", "asleep in its own bed", "singing from its favourite perch", "asleep in its burrow", "drinking from its favourite flower"] {
+            assert!(deeds.contains(deed), "nobody was ever {deed}");
+        }
+        assert_eq!(wildlife.now, again.now);
+        assert_eq!(wildlife.hunts, again.hunts);
+    }
+
+    #[test]
+    fn the_nearest_animal_tells_what_it_does() {
+        let mut wildlife = undisturbed(at_the_beach(), 2.0);
+        let stag = wildlife.herd[0].at;
+        let near = wildlife.nearest(stag).unwrap();
+        assert!(near.kind == "stag" && near.distance < 0.01 && !near.doing.is_empty(), "{near:?}");
+        wildlife.herd[0].life = Life::Gone(5.0);
+        assert_ne!(wildlife.nearest(stag).unwrap().kind, "stag");
+        assert!(Wildlife::default().nearest(stag).is_none());
     }
 
     fn blow_at(target: Vec3, from: Vec3) -> Blow {
