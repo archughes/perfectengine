@@ -3,6 +3,7 @@
 // lie in a layer of their own above the lit sea bed.
 
 import super::common::{
+    in_hull,
     MATERIAL_MOVING, MAT_METAL, MAT_SILK, MAT_PLASMA, MAT_CLOUD,
     View, Globals, NEAR, PI, TAU, MAT_LEAF, MAT_NEEDLE, MAT_PETAL, MAT_GRASS, MAT_GLOW, MAT_TERRAIN, MAT_ROCK,
     pixel_ray, oct_decode, screen_noise, luminance, hash_u32, unit, unit2, noise2, fbm2, to_view, to_previous_view, swell,
@@ -293,7 +294,7 @@ fn contact_shadow(s: Surface, noise: f32) -> f32 {
 // Sunlight gathered into a net of bright lines by the waves above.
 fn caustics(p: vec3<f32>) -> f32 {
     let depth = globals.ground.x - p.y;
-    if (depth <= 0.0) {
+    if (depth <= 0.0 || in_hull(globals.boat, globals.boat_turn, p)) {
         return 1.0;
     }
     let time = globals.wind.w;
@@ -641,6 +642,18 @@ fn wave_normal(water: vec3<f32>, xz: vec2<f32>, distance: f32) -> vec3<f32> {
     if (d < 9.0 && globals.hero.y < 0.25 && globals.hero.y > -2.5) {
         let stirred = (0.05 + 0.05 * min(globals.hero.w, 4.0)) * exp(-0.42 * d) * smoothstep(0.1, 0.5, d);
         slope += aside / (d + 0.01) * sin(d * 7.5 - time * 7.0) * stirred;
+    }
+    // A boat under way leaves two arms of ripples opening astern.
+    let speed = length(globals.boat_motion.xy);
+    let astern = xz - globals.boat.xz;
+    if (speed > 0.15 && dot(astern, astern) < 400.0) {
+        let ahead = globals.boat_motion.xy / speed;
+        let across = vec2<f32>(-ahead.y, ahead.x);
+        let back = -dot(astern, ahead);
+        let side = dot(astern, across);
+        let off = abs(side) - (0.45 + 0.34 * max(back, 0.0));
+        let arm = exp(-off * off * 4.0) * smoothstep(-1.4, 0.2, back) * exp(-0.12 * max(back, 0.0)) * min(speed, 2.5) * 0.09;
+        slope += across * sign(side) * sin(off * 8.0) * arm;
     }
     return normalize(vec3<f32>(-slope.x, 1.0, -slope.y));
 }

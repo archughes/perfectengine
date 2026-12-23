@@ -1050,7 +1050,11 @@ fn spray_drop(entry: vec2<u32>, index: u32, time: f32) -> Drop {
     // Feet throw up water around them.
     let aside = xz - globals.hero.xz;
     let kicked = exp(-dot(aside, aside) * 1.6) * smoothstep(0.7, 5.0, globals.hero.w) * (1.0 - smoothstep(0.1, 0.5, globals.hero.y - globals.ground.x));
-    if (max(breaking, kicked) < unit(hash_u32(again + 3u))) {
+    // Oar blades throw drops as they enter and leave.
+    let port = xz - globals.blades.xy;
+    let starboard = xz - globals.blades.zw;
+    let dripped = max(exp(-dot(port, port) * 5.0), exp(-dot(starboard, starboard) * 5.0)) * globals.boat_motion.z;
+    if (max(max(breaking, kicked), dripped) < unit(hash_u32(again + 3u))) {
         return nothing;
     }
     let angle = vary.x * TAU;

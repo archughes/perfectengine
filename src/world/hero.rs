@@ -15,6 +15,7 @@ use std::f32::consts::{PI, TAU};
 
 use crate::geometry::implicit::Vec3;
 use super::asset::{Material, Shape, SourceSurfel};
+use super::boat::Seat;
 use super::noise::{fbm3, smoothstep, Rng};
 use super::player::{Gait, Player};
 use super::props::sample_shell;
@@ -2080,6 +2081,10 @@ pub enum Act {
     Strike { t: f32, forward: Vec3, side: Vec3 },
     /// Seconds into the ceremony.
     Tea { t: f32 },
+    /// Both hands to a boat's side, putting her weight into it.
+    Shove { hands: [Vec3; 2] },
+    /// In the boat: climbing in, rowing or climbing out.
+    Row(Seat),
 }
 
 pub const STRIKE_LENGTH: f32 = 0.55;
@@ -2193,6 +2198,11 @@ impl Hero {
             Gait::Swim => self.swimming(speed),
             Gait::Fly => self.soaring(player, smoothstep(1.0, 16.0, speed)),
         };
+        match act {
+            Act::Shove { .. } => (target.body[0], target.body[1]) = (target.body[0] - 0.18, target.body[1] + 0.44),
+            Act::Row(seat) => target = Pose { body: [0.0, seat.lean, 0.0, 0.0], head: [-0.4 * seat.lean, 0.0], turn: [0.25; 2], ..Pose::default() },
+            _ => {}
+        }
         // Landings are soaked up by the knees; great leaps start from there too.
         let crouch = player.impact.max(player.charge * (1.0 - smoothstep(0.3, 1.5, speed)));
         target.body[0] -= 0.3 * crouch;
@@ -2229,6 +2239,8 @@ impl Hero {
         let rate = match act {
             Act::Strike { .. } => 26.0,
             Act::Tea { .. } => 4.0,
+            Act::Shove { .. } => 14.0,
+            Act::Row(_) => 16.0,
             Act::None if player.gait == Gait::Ground && speed > 0.25 => 22.0,
             // At rest nothing is hurried.
             Act::None if self.idle > 0.9 => 3.4,
@@ -2266,6 +2278,8 @@ impl Hero {
                 let pleased = keyed(t, &[(0.0, 0.3), (7.5, 0.35), (9.6, 0.1), (10.6, 1.0), (13.5, 0.8)]);
                 Mood { smile: pleased, parted: 0.5 * blow, raise: 0.35 * pleased - 0.2 * blow, quirk: 0.0, worry: 0.3 * pleased, squint: 0.18 * pleased }
             }
+            Act::Shove { .. } => Mood { smile: 0.1, parted: 0.3, raise: -0.3, worry: -0.6, squint: 0.3, quirk: 0.0 },
+            Act::Row(_) => Mood { smile: 0.5, raise: 0.15, ..Mood::default() },
             Act::None => match player.gait {
                 Gait::Air if player.velocity.y < -12.0 => Mood { smile: 0.1, parted: 0.45, raise: 0.8, worry: 0.3, ..Mood::default() },
                 Gait::Air | Gait::Glide | Gait::Fly => Mood { smile: 0.45 + 0.4 * fast, parted: 0.25 * fast, raise: 0.2 - 0.4 * fast, worry: -0.3 * fast, squint: 0.25 * fast, quirk: 0.0 },
@@ -2553,6 +2567,8 @@ impl Hero {
             sink = sink.min(offset);
         }
         let hips = player.position + UP * (HIP + pose.body[0] + sink * 0.85) + rotate(yaw, RIGHT * pose.sway[0]);
+        // Seated, the boat says where her hips are and how they are turned.
+        let (hips, yaw) = if let Act::Row(seat) = act { (seat.hips, seat.turn) } else { (hips, yaw) };
         let yaw_only = yaw;
         // Turning over in the air happens about the hips.
         let yaw = compose(yaw, quaternion(RIGHT, -self.flip));
@@ -2650,6 +2666,8 @@ impl Hero {
                     }
                 }
             }
+            Act::Shove { hands } => held = hands.map(|at| Some((at, rotate(yaw, -BACK)))),
+            Act::Row(seat) => held = seat.hands.map(|at| Some((at, rotate(yaw, -BACK)))),
             Act::None => {}
         }
 
@@ -2681,7 +2699,12 @@ impl Hero {
             let placed = player.position + rotate(yaw_only, ankles[side]);
             let hanging = hips + rotate(pelvis, pose.feet[side] - UP * HIP);
             let front = rotate(if pose.planted > 0.5 { yaw } else { pelvis }, -BACK);
-            let (knee, ankle) = reach(hip, hanging.lerp(placed, pose.planted), THIGH, SHIN, front);
+            let (goal, front) = match act {
+                // Knees up and forward, feet braced.
+                Act::Row(seat) => (seat.feet[side], rotate(yaw, UP - BACK * 0.5)),
+                _ => (hanging.lerp(placed, pose.planted), front),
+            };
+            let (knee, ankle) = reach(hip, goal, THIGH, SHIN, front);
             parts[THIGHS + side] = part(THIGHS + side, hip, hang(hip, knee, front), 1.0);
             // The foot is part of the shin; toes borrow a little of its angle.
             let shin = compose(hang(knee, ankle, front), quaternion(RIGHT, pose.toes[side].max(-0.6) * 0.12));

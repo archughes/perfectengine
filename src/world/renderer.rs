@@ -95,6 +95,8 @@ struct GlobalUniform {
     hzb_levels: [[u32; 4]; HZB_LEVELS],
     lights: [[f32; 4]; MAX_LIGHTS],
     pools: [[f32; 4]; tidepool::MAX_POOLS],
+    /// Hull position (w: present), its turn, the blade tips, drift and splash.
+    boat: [[f32; 4]; 4],
 }
 
 unsafe impl bytemuck::Zeroable for GlobalUniform {}
@@ -142,6 +144,8 @@ pub struct Live {
     pub hero: Option<[f32; 4]>,
     /// A blast wave along the ground: where it started, and metres travelled.
     pub shock: Option<[f32; 4]>,
+    /// The boat, from `Boat::uniform`; all zero without one.
+    pub boat: [[f32; 4]; 4],
 }
 
 struct SeasonLook {
@@ -734,6 +738,7 @@ impl WorldRenderer {
             hzb_levels: self.targets.hzb_levels,
             lights: std::array::from_fn(|index| live.lights.get(index).copied().unwrap_or([0.0; 4])),
             pools: self.scene.pools,
+            boat: live.boat,
         };
         for cascade in 0..CASCADES {
             // The nearest is always fresh; the others take turns.
@@ -1555,7 +1560,7 @@ mod tests {
         assert_eq!(size_of::<ViewUniform>(), 13 * 16);
         assert_eq!(offset_of!(ViewUniform, size), 8 * 16);
         assert_eq!(offset_of!(ViewUniform, flags), 12 * 16);
-        assert_eq!(size_of::<GlobalUniform>(), (12 + 3 + HZB_LEVELS + MAX_LIGHTS + tidepool::MAX_POOLS) * 16);
+        assert_eq!(size_of::<GlobalUniform>(), (12 + 3 + HZB_LEVELS + MAX_LIGHTS + tidepool::MAX_POOLS + 4) * 16);
         assert!(size_of::<ViewUniform>() as u64 <= UNIFORM_STRIDE);
     }
 

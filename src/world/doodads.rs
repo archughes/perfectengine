@@ -6,6 +6,7 @@ use std::collections::HashMap;
 
 use crate::geometry::implicit::Vec3;
 use super::asset::{Material, Shape as Mask, SourceSurfel, SurfelAsset};
+use super::boat::{keel, sheer, width, Boat, HALF, OAR_INBOARD};
 use super::collide::{Limb, Shape};
 use super::noise::{fbm3, smoothstep, Rng};
 use super::parallel_map;
@@ -523,23 +524,30 @@ fn basin() -> Model {
     Model { name: "basin", surfels: out, shape: Some(shape), feet: vec![Vec3::ZERO] }
 }
 
+/// The boat taken apart, so that it can move; see boat.rs.
+pub(super) struct BoatParts {
+    /// In the hull's own frame: keel on y = 0 amidships, bow along +z.
+    pub hull: Surfels,
+    /// One oar: its pivot at the origin, the blade flat and along +z.
+    pub oar: Surfels,
+    /// The mooring line and its stake, in the site's frame.
+    pub line: Surfels,
+    pub stake: Surfels,
+    /// How the hull lies: keel height amidships, pitch (bow up), roll.
+    pub lie: (f32, f32, f32),
+    /// Where each oar is stowed, port last: pivot and direction of the blade.
+    pub stowed: [(Vec3, Vec3); 2],
+    pub stake_at: Vec3,
+}
+
 /// A clinker-built rowing boat drawn up on the sand, bow along +z, with oars,
 /// a coil of rope and a line to a stake.
-fn boat(ground: Ground) -> Model {
+pub(super) fn boat_parts(ground: &dyn Fn(f32, f32) -> f32) -> BoatParts {
     let mut out = Vec::new();
     // The keel rests on the line between two points of sand; it lists a little.
     let (aft, fore) = (ground(0.0, -1.0), ground(0.0, 1.0));
     let cross = ((ground(0.7, 0.0) - ground(-0.7, 0.0)) / 1.4).atan().clamp(-0.2, 0.2);
-    let (roll_sin, roll_cos) = (cross + 0.09).sin_cos();
-    let pitch = (fore - aft) / 2.0;
-    let settle = move |p: Vec3| {
-        let turned = Vec3::new(p.x * roll_cos - p.y * roll_sin, p.x * roll_sin + p.y * roll_cos, p.z);
-        turned + UP * ((aft + fore) * 0.5 + pitch * p.z - 0.01)
-    };
-    const HALF: f32 = 1.75;
-    let width = |z: f32| 0.68 * (1.0 - (z / HALF).abs().powf(2.3)).max(0.0).powf(0.75) * if z < -1.3 { 1.1 } else { 1.0 };
-    let keel = |z: f32| 0.13 * (z / HALF).powi(4);
-    let sheer = |z: f32| 0.52 + 0.2 * (z / HALF).powi(2);
+    let lie = ((aft + fore) * 0.5 - 0.01, ((fore - aft) / 2.0).atan(), cross + 0.09);
     let hull = |z: f32, v: f32, inset: f32| {
         let w = (width(z) - inset).max(0.0) * (v * std::f32::consts::FRAC_PI_2).sin().powf(0.75);
         Vec3::new(w, keel(z) + inset + (sheer(z) - keel(z) - inset) * v.powf(1.7), z)
@@ -553,13 +561,12 @@ fn boat(ground: Ground) -> Model {
                 let v = if (side > 0.0) == inward { v } else { 1.0 - v };
                 let mut p = hull(z, v, inset - lap);
                 p.x *= side;
-                settle(p)
+                p
             }
         };
         let outside = |p: Vec3, n: Vec3| {
-            let height = p.y - (aft + fore) * 0.5 - pitch * p.z;
-            let seam = smoothstep(0.022, 0.004, ((height / 0.105).fract()).abs() * 0.105);
-            let paint = if height > 0.43 { [0.04, 0.16, 0.3] } else if height > 0.34 { [0.62, 0.6, 0.52] } else { [0.22, 0.13, 0.07] };
+            let seam = smoothstep(0.022, 0.004, ((p.y / 0.105).fract()).abs() * 0.105);
+            let paint = if p.y > 0.43 { [0.04, 0.16, 0.3] } else if p.y > 0.34 { [0.62, 0.6, 0.52] } else { [0.22, 0.13, 0.07] };
             let worn = smoothstep(0.1, 0.3, fbm3(Vec3::new(p.x * 8.0, p.y * 8.0, p.z * 3.0), 4, 53));
             let color = tint(blend(paint, [0.26, 0.19, 0.12], worn), mottle(p, 9.0, 54) * (1.0 - 0.6 * seam));
             (mossed(color, p, n, 0.0), Material::Solid)
@@ -568,60 +575,90 @@ fn boat(ground: Ground) -> Model {
         patch(&mut out, 0.022, true, skin(0.045, true), |p, _| timber([0.2, 0.13, 0.07], p, Z));
         let gunwale = |t: f32| {
             let z = HALF * (2.0 * t - 1.0);
-            settle(Vec3::new(side * (width(z) - 0.02), sheer(z) + 0.01, z))
+            Vec3::new(side * (width(z) - 0.02), sheer(z) + 0.01, z)
         };
         tube(&mut out, 0.017, gunwale, |_| 0.036, |p, _| timber([0.3, 0.16, 0.07], p, Z));
     }
     let wood = |p: Vec3, _: Vec3| timber([0.34, 0.22, 0.11], p, X);
     for (z, half_width) in [(-0.95f32, 0.56), (0.15, 0.62), (1.0, 0.45)] {
-        let ends = [settle(Vec3::new(-half_width, 0.37, z)), settle(Vec3::new(half_width, 0.37, z))];
-        let along = (ends[1] - ends[0]).normalized_or(X);
-        block(&mut out, 0.018, ends[0].lerp(ends[1], 0.5), [along, Z.cross(along), Z], Vec3::new(half_width, 0.022, 0.11), wood);
-    }
-    for (side, skew) in [(-1.0f32, 0.1f32), (1.0, -0.04)] {
-        let grip = settle(Vec3::new(side * 0.16, 0.43, -1.2));
-        let neck = settle(Vec3::new(side * 0.3 + skew, 0.43, 0.9));
-        let tip = settle(Vec3::new(side * 0.33 + skew * 1.2, 0.44, 1.48));
-        rod(&mut out, 0.012, grip, neck, 0.024, |p, _| timber([0.42, 0.29, 0.14], p, Z));
-        let along = (tip - neck).normalized_or(Z);
-        let flat = along.cross(UP).normalized_or(X);
-        block(&mut out, 0.014, neck.lerp(tip, 0.5), [along, flat.cross(along), flat], Vec3::new((tip - neck).length() * 0.5, 0.014, 0.085), |p, _| {
-            timber([0.42, 0.29, 0.14], p, Z)
-        });
+        block(&mut out, 0.018, Vec3::new(0.0, 0.37, z), [X, UP, Z], Vec3::new(half_width, 0.022, 0.11), wood);
     }
     let hemp = |p: Vec3, _: Vec3| (tint([0.4, 0.3, 0.13], mottle(p, 60.0, 55)), Material::Solid);
     let coil = |t: f32| {
         let angle = t * TAU * 5.0;
         let r = 0.2 - 0.012 * (t * 5.0);
-        settle(Vec3::new(r * angle.cos(), 0.085 + 0.075 * t, -0.42 + r * angle.sin()))
+        Vec3::new(r * angle.cos(), 0.085 + 0.075 * t, -0.42 + r * angle.sin())
     };
     tube(&mut out, 0.011, coil, |_| 0.019, hemp);
-    let stake = Vec3::new(0.55, ground(0.55, 2.9), 2.9);
+    // Stem and stern posts.
+    for z in [-HALF, HALF] {
+        rod(&mut out, 0.015, Vec3::new(0.0, keel(z), z * 0.985), Vec3::new(0.0, sheer(z) + 0.1, z), 0.04, wood);
+    }
+    let mut oar = Vec::new();
+    let pale = |p: Vec3, _: Vec3| timber([0.42, 0.29, 0.14], p, Z);
+    let (grip, neck, tip) = (-OAR_INBOARD, 2.1 - OAR_INBOARD, 2.69 - OAR_INBOARD);
+    rod(&mut oar, 0.012, Z * grip, Z * neck, 0.024, pale);
+    block(&mut oar, 0.014, Z * ((neck + tip) * 0.5), [Z, UP, -X], Vec3::new((tip - neck) * 0.5, 0.014, 0.085), pale);
+    let stowed = [(-1.0f32, 0.1f32), (1.0, -0.04)].map(|(side, skew)| {
+        let grip = Vec3::new(side * 0.16, 0.43, -1.2);
+        let along = (Vec3::new(side * 0.33 + skew * 1.2, 0.44, 1.48) - grip).normalized_or(Z);
+        (grip + along * OAR_INBOARD, along)
+    });
+    let (roll_sin, roll_cos) = lie.2.sin_cos();
+    let pitch = (fore - aft) / 2.0;
+    let settle = |p: Vec3| {
+        Vec3::new(p.x * roll_cos - p.y * roll_sin, p.x * roll_sin + p.y * roll_cos, p.z) + UP * (lie.0 + pitch * p.z)
+    };
+    let stake_at = Vec3::new(0.55, ground(0.55, 2.9), 2.9);
     let bow = settle(Vec3::new(0.0, sheer(HALF), HALF));
-    let line = |t: f32| {
-        let p = bow.lerp(stake + UP * 0.22, t);
+    let line_at = |t: f32| {
+        let p = bow.lerp(stake_at + UP * 0.22, t);
         let slack = (bow.y - ground(p.x, p.z)).max(0.0) * 0.9 * (t * std::f32::consts::PI).sin();
         Vec3::new(p.x, (p.y - slack).max(ground(p.x, p.z) + 0.02), p.z)
     };
-    tube(&mut out, 0.012, line, |_| 0.018, hemp);
-    rod(&mut out, 0.014, stake - UP * 0.25, stake + UP * 0.3, 0.045, |p, _| timber([0.17, 0.13, 0.09], p, UP));
-    // Stem and stern posts.
-    for z in [-HALF, HALF] {
-        rod(&mut out, 0.015, settle(Vec3::new(0.0, keel(z), z * 0.985)), settle(Vec3::new(0.0, sheer(z) + 0.1, z)), 0.04, wood);
+    let (mut line, mut stake) = (Vec::new(), Vec::new());
+    tube(&mut line, 0.012, line_at, |_| 0.018, hemp);
+    rod(&mut stake, 0.014, stake_at - UP * 0.25, stake_at + UP * 0.3, 0.045, |p, _| timber([0.17, 0.13, 0.09], p, UP));
+    BoatParts { hull: out, oar, line, stake, lie, stowed, stake_at }
+}
+
+/// All of it as it lies, for planning where it goes.
+fn boat(ground: Ground) -> Model {
+    let parts = boat_parts(ground);
+    let (level, pitch, roll) = parts.lie;
+    let (roll_sin, roll_cos) = roll.sin_cos();
+    let turn = |v: Vec3| Vec3::new(v.x * roll_cos - v.y * roll_sin, v.x * roll_sin + v.y * roll_cos, v.z);
+    let lay = |mut surfel: SourceSurfel| {
+        surfel.position = turn(surfel.position) + UP * (level + pitch.tan() * surfel.position.z);
+        (surfel.normal, surfel.tangent) = (turn(surfel.normal), turn(surfel.tangent));
+        surfel
+    };
+    let mut out: Surfels = parts.hull.iter().copied().map(lay).collect();
+    for (pivot, along) in parts.stowed {
+        let across = UP.cross(along).normalized_or(X);
+        let up = along.cross(across);
+        let place = |v: Vec3| across * v.x + up * v.y + along * v.z;
+        out.extend(parts.oar.iter().map(|&surfel| {
+            let (position, normal, tangent) = (pivot + place(surfel.position), place(surfel.normal), place(surfel.tangent));
+            lay(SourceSurfel { position, normal, tangent, ..surfel })
+        }));
     }
+    out.extend(parts.line);
+    out.extend(parts.stake);
     let boxes = (0..5)
         .flat_map(|i| {
             let z = -1.3 + i as f32 * 0.65;
             let w = width(z);
-            let base = settle(Vec3::new(0.0, 0.0, z));
+            let base = turn(Vec3::ZERO) + UP * (level + pitch.tan() * z);
+            let side = |x: f32| turn(Vec3::new(x, 0.33, z)) + UP * (level + pitch.tan() * z);
             [
-                (base + UP * 0.08, Vec3::new(w * 0.7, 0.08, 0.33)),
-                (settle(Vec3::new(w - 0.07, 0.33, z)), Vec3::new(0.06, 0.22, 0.33)),
-                (settle(Vec3::new(0.07 - w, 0.33, z)), Vec3::new(0.06, 0.22, 0.33)),
+                (Vec3::new(base.x, base.y + 0.08, z), Vec3::new(w * 0.7, 0.08, 0.33)),
+                (side(w - 0.07), Vec3::new(0.06, 0.22, 0.33)),
+                (side(0.07 - w), Vec3::new(0.06, 0.22, 0.33)),
             ]
         })
         .collect();
-    let feet = vec![Vec3::new(0.0, aft, -1.0), Vec3::new(0.0, fore, 1.0), stake];
+    let feet = vec![Vec3::new(0.0, ground(0.0, -1.0), -1.0), Vec3::new(0.0, ground(0.0, 1.0), 1.0), parts.stake_at];
     Model { name: "boat", surfels: out, shape: Some(Shape::Boxes(boxes)), feet }
 }
 
@@ -1564,6 +1601,10 @@ pub fn furnish(world: &mut World, seed: u64, downhill: f32) {
         .iter()
         .zip(&plan.models)
         .map(|(asset, model)| {
+            // The boat moves, so it is not scenery.
+            if model.name == "boat" {
+                return 0;
+            }
             let root = world.add_asset(asset);
             if let Some(shape) = &model.shape {
                 world.colliders.set_shape(root, shape.clone());
@@ -1573,8 +1614,12 @@ pub fn furnish(world: &mut World, seed: u64, downhill: f32) {
         .collect();
     let mut shown = std::collections::HashSet::new();
     for (index, site) in plan.sites.iter().enumerate() {
-        world.instances.push(site.instance(roots[site.model], 2000 + index as u32));
         let name = plan.models[site.model].name;
+        if name == "boat" {
+            world.boat = Some(Boat::moor(world, site.at, site.yaw));
+        } else {
+            world.instances.push(site.instance(roots[site.model], 2000 + index as u32));
+        }
         if shown.insert((name, site.model)) {
             let (eye, look) = view(&world.terrain, &taken, site, &plan.models[site.model]);
             println!(
