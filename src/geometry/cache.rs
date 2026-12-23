@@ -1,6 +1,6 @@
 use super::{
     implicit::FieldProgram,
-    sampling::{Aabb, AdaptiveSurfelSampler, SamplingError, SamplingResult, SamplerConfig},
+    sampling::{Aabb, AdaptiveSurfelSampler, SamplerConfig, SamplingError, SamplingResult},
 };
 
 /// Current state of the cached renderable surface relative to its build inputs.
@@ -53,11 +53,9 @@ impl ProceduralGeometry {
     }
 
     /// Replaces the procedural source and marks any prior surfel data stale.
-    pub fn replace_field(
-        &mut self,
-        field: FieldProgram,
-    ) -> Result<u64, GeometryCacheError> {
-        let next_revision = self.field_revision
+    pub fn replace_field(&mut self, field: FieldProgram) -> Result<u64, GeometryCacheError> {
+        let next_revision = self
+            .field_revision
             .checked_add(1)
             .ok_or(GeometryCacheError::RevisionOverflow)?;
 
@@ -66,11 +64,7 @@ impl ProceduralGeometry {
         Ok(next_revision)
     }
 
-    pub fn cache_state(
-        &self,
-        sampler: &AdaptiveSurfelSampler,
-        bounds: Aabb,
-    ) -> SurfelCacheState {
+    pub fn cache_state(&self, sampler: &AdaptiveSurfelSampler, bounds: Aabb) -> SurfelCacheState {
         match self.surfel_cache.as_ref() {
             None => SurfelCacheState::Empty,
             Some(entry)
@@ -122,11 +116,7 @@ mod tests {
     };
 
     fn bounds() -> Aabb {
-        Aabb::new(
-            Vec3::new(-1.5, -1.5, -1.5),
-            Vec3::new(1.5, 1.5, 1.5),
-        )
-        .unwrap()
+        Aabb::new(Vec3::new(-1.5, -1.5, -1.5), Vec3::new(1.5, 1.5, 1.5)).unwrap()
     }
 
     fn sampler(error: f32) -> AdaptiveSurfelSampler {
@@ -141,21 +131,36 @@ mod tests {
         let sampler = sampler(0.2);
         let bounds = bounds();
 
-        assert_eq!(geometry.cache_state(&sampler, bounds), SurfelCacheState::Empty);
+        assert_eq!(
+            geometry.cache_state(&sampler, bounds),
+            SurfelCacheState::Empty
+        );
         geometry.rebuild_surfels(&sampler, bounds).unwrap();
-        assert_eq!(geometry.cache_state(&sampler, bounds), SurfelCacheState::Fresh);
+        assert_eq!(
+            geometry.cache_state(&sampler, bounds),
+            SurfelCacheState::Fresh
+        );
         assert!(geometry.cached_surfels(&sampler, bounds).is_some());
 
         assert_eq!(geometry.replace_field(second).unwrap(), 1);
-        assert_eq!(geometry.cache_state(&sampler, bounds), SurfelCacheState::Stale);
+        assert_eq!(
+            geometry.cache_state(&sampler, bounds),
+            SurfelCacheState::Stale
+        );
         assert!(geometry.cached_surfels(&sampler, bounds).is_none());
 
         geometry.rebuild_surfels(&sampler, bounds).unwrap();
-        assert_eq!(geometry.cache_state(&sampler, bounds), SurfelCacheState::Fresh);
+        assert_eq!(
+            geometry.cache_state(&sampler, bounds),
+            SurfelCacheState::Fresh
+        );
         let samples = geometry.cached_surfels(&sampler, bounds).unwrap();
-        assert!(samples.surfels.iter().all(|surfel| {
-            (surfel.position.length() - 0.72).abs() <= 2.0e-5
-        }));
+        assert!(
+            samples
+                .surfels
+                .iter()
+                .all(|surfel| { (surfel.position.length() - 0.72).abs() <= 2.0e-5 })
+        );
         assert!(samples.surfels.iter().all(|surfel| surfel.material_id == 2));
     }
 
@@ -165,18 +170,17 @@ mod tests {
         let mut geometry = ProceduralGeometry::new(field);
         let original_sampler = sampler(0.2);
         let original_bounds = bounds();
-        geometry.rebuild_surfels(&original_sampler, original_bounds).unwrap();
+        geometry
+            .rebuild_surfels(&original_sampler, original_bounds)
+            .unwrap();
 
         assert_eq!(
             geometry.cache_state(&sampler(0.1), original_bounds),
             SurfelCacheState::Stale
         );
 
-        let changed_bounds = Aabb::new(
-            Vec3::new(-1.25, -1.25, -1.25),
-            Vec3::new(1.25, 1.25, 1.25),
-        )
-        .unwrap();
+        let changed_bounds =
+            Aabb::new(Vec3::new(-1.25, -1.25, -1.25), Vec3::new(1.25, 1.25, 1.25)).unwrap();
         assert_eq!(
             geometry.cache_state(&original_sampler, changed_bounds),
             SurfelCacheState::Stale
@@ -190,9 +194,9 @@ mod tests {
         let sampler = sampler(0.2);
         let original_bounds = bounds();
         geometry.rebuild_surfels(&sampler, original_bounds).unwrap();
-        geometry.replace_field(
-            FieldProgram::sphere(Vec3::ZERO, 0.6, 2).unwrap()
-        ).unwrap();
+        geometry
+            .replace_field(FieldProgram::sphere(Vec3::ZERO, 0.6, 2).unwrap())
+            .unwrap();
 
         let invalid_bounds = Aabb {
             min: Vec3::ZERO,

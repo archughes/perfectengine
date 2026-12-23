@@ -21,3 +21,7 @@ pub mod surfel_renderer;
 #[allow(dead_code)]
 #[path = "../../graphics/gpu_surfel_renderer.rs"]
 pub mod gpu_surfel_renderer;
+
+#[allow(dead_code)]
+#[path = "../../graphics/brdf.rs"]
+pub mod brdf;

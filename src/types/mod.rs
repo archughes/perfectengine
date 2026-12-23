@@ -1,8 +1,9 @@
-pub mod hud;
-pub mod pixel;
-pub mod object;
-pub mod view_state;
-pub mod uniforms;
-pub mod light;
 pub mod event_callback;
+pub mod hud;
+pub mod light;
+pub mod material;
+pub mod object;
+pub mod pixel;
 pub mod renderer;
+pub mod uniforms;
+pub mod view_state;
