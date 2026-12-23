@@ -2199,7 +2199,7 @@ impl Hero {
             Gait::Fly => self.soaring(player, smoothstep(1.0, 16.0, speed)),
         };
         match act {
-            Act::Shove { .. } => (target.body[0], target.body[1]) = (target.body[0] - 0.18, target.body[1] + 0.44),
+            Act::Shove { .. } => (target.body[0], target.body[1]) = (target.body[0] - 0.34, target.body[1] + 0.58),
             Act::Row(seat) => target = Pose { body: [0.0, seat.lean, 0.0, 0.0], head: [-0.4 * seat.lean, 0.0], turn: [0.25; 2], ..Pose::default() },
             _ => {}
         }

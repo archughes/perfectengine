@@ -151,7 +151,14 @@ impl Play {
     /// same key can do something else.
     pub fn use_boat(&mut self, world: &World) -> bool {
         let free = self.act == Act::None;
-        self.boat.as_mut().is_some_and(|boat| free && boat.board(&self.player, &world.terrain, &self.sunder.colliders))
+        self.boat.as_mut().is_some_and(|boat| free && boat.board(&self.player, &|x, z| world.terrain.surface(x, z), &self.sunder.colliders))
+    }
+
+    /// Sets the boat afloat where the sea is `depth` deep.
+    pub fn float_boat(&mut self, world: &World, depth: f32) {
+        if let Some(boat) = &mut self.boat {
+            boat.launch(&world.terrain, self.player.sea, depth);
+        }
     }
 
     /// The tide, and the wind the boat's waves run before.
@@ -196,7 +203,14 @@ impl Play {
         let haul = self.boat.filter(Boat::rowing).map_or(0.0, |boat| 2.0 * boat.afloat);
         self.follow.haul += (haul - self.follow.haul) * (1.0 - (-1.5 * dt).exp());
         self.follow.stoop += (stoop - self.follow.stoop) * (1.0 - (-2.5 * dt).exp());
-        self.follow.update(dt, &self.player, &world.terrain, &self.sunder.colliders)
+        let mut camera = self.follow.update(dt, &self.player, &world.terrain, &self.sunder.colliders);
+        // The view rocks a little with the hull.
+        if let Some(boat) = self.boat.filter(Boat::rowing) {
+            let heel = boat.heel().sin();
+            camera.position = camera.position + camera.basis().0 * (0.35 * heel);
+            camera.pitch += 0.03 * heel;
+        }
+        camera
     }
 
     /// Blast waves and afterimages: what inhuman speed does to its surroundings.

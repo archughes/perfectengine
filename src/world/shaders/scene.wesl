@@ -1059,7 +1059,10 @@ fn spray_drop(entry: vec2<u32>, index: u32, time: f32) -> Drop {
     let port = xz - globals.blades.xy;
     let starboard = xz - globals.blades.zw;
     let dripped = max(exp(-dot(port, port) * 5.0), exp(-dot(starboard, starboard) * 5.0)) * globals.boat_motion.z;
-    if (max(max(breaking, kicked), dripped) < unit(hash_u32(again + 3u))) {
+    // And it comes over the side of the boat when the sea gets in.
+    let gunwale = length(xz - globals.boat.xz) - 0.8;
+    let slopped = exp(-gunwale * gunwale * 6.0) * globals.boat_motion.w;
+    if (max(max(breaking, kicked), max(dripped, slopped)) < unit(hash_u32(again + 3u))) {
         return nothing;
     }
     let angle = vary.x * TAU;
