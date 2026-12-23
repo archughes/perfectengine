@@ -7,9 +7,11 @@ import super::common::{ NEAR,
     MAT_LEAF, MAT_PETAL, MAT_TERRAIN, MAT_GRASS, MAT_BARK, MAT_NEEDLE, MAT_ROCK,
     hash_u32, hash_cell, unit, unit2, unit4, noise2, fbm2, oct_decode, rotate,
     INSTANCE_LEAFY, INSTANCE_BLOSSOM, INSTANCE_KEEPS_LEAVES, INSTANCE_MOVING, INSTANCE_CLOTH, INSTANCE_CUT, INSTANCE_GHOST,
-    INSTANCE_CLOUD, LIVE_CAPACITY, MAT_PLASMA, MAT_CLOUD, swell,
+    INSTANCE_CLOUD, INSTANCE_SKY, LIVE_CAPACITY, MAT_PLASMA, MAT_CLOUD, MAT_STAR, swell,
 };
+import super::heavens::light_reach;
 import super::tidepool::{pooled_ground, pooled_water, near_pool, ROCK};
+import super::holes::{stir, shove, puff_surfel, wisp, wisp_surfel};
 
 @group(0) @binding(0) var<uniform> globals: Globals;
 @group(0) @binding(1) var<uniform> view: View;
@@ -42,6 +44,10 @@ const SPRAY_CELL = 4.0;
 const SPRAY_SIDE = 40u;
 const SPRAY_BATCHES = 3u;
 const SPRAY_RANGE = 78.0;
+
+// Loose vapour around a hole in the clouds. The second word is a point of the
+// trail, bits 0..8 a batch.
+const KIND_WISPS = 6u;
 
 // Root tiles along one side, and their size in metres. Eleven halvings take a
 // tile to half a metre, and cell numbers just fit their sixteen bits.
@@ -376,7 +382,9 @@ fn accept_spare_lanes(count: f32) {
 // Clouds are vapour: refining their puffs down to a pixel would only turn them
 // into stone.
 fn target_pixels(flags: u32) -> f32 {
-    return view.lod.x * select(1.0, 1.5, (flags & INSTANCE_CLOUD) != 0u);
+    // Stars never merge, however small. The moon, which moves, may.
+    let whole = (flags & (INSTANCE_SKY | INSTANCE_MOVING)) == INSTANCE_SKY;
+    return view.lod.x * select(1.0, 1.5, (flags & INSTANCE_CLOUD) != 0u) * select(1.0, 0.0, whole);
 }
 
 // How many footprint-sized surfels it takes to cover a whole asset's area.
@@ -393,11 +401,19 @@ fn root_need(entry: vec2<u32>, footprint: f32) -> f32 {
 // World-space radius that projects to the LOD target at a cluster.
 fn cluster_footprint(node: ClusterNode, instance: Instance) -> f32 {
     let pixels = target_pixels(instance.flags);
+    let center = instance.position + rotate(instance.rotation, node.center) * instance.scale;
+    if ((instance.flags & INSTANCE_CLOUD) != 0u && globals.vapour.y > 0.0) {
+        // The edge of a hole needs finer puffs than the cloud around it.
+        return min(plain_footprint(center, node.bound_radius * instance.scale, pixels), stir(center, node.bound_radius * instance.scale).detail);
+    }
+    return plain_footprint(center, node.bound_radius * instance.scale, pixels);
+}
+
+fn plain_footprint(center: vec3<f32>, bound: f32, pixels: f32) -> f32 {
     if ((view.flags.x & VIEW_ORTHO) != 0u) {
         return pixels / view.size.z;
     }
-    let center = instance.position + rotate(instance.rotation, node.center) * instance.scale;
-    let distance = max(length(center - view.position.xyz) - node.bound_radius * instance.scale, NEAR);
+    let distance = max(length(center - view.position.xyz) - bound, NEAR);
     return pixels * distance / view.size.z;
 }
 
@@ -497,16 +513,26 @@ fn asset_surfel(entry: vec2<u32>, index: u32, footprint: f32) -> Surfel {
     let radius = max(stored, min(stored * grow, largest));
     let aspect = f32(word.z >> 24u) / 255.0;
     if (material == MAT_CLOUD) {
+        // The instance's top byte says how much of the cloud has formed.
+        var opacity = f32((word.w >> 24u) * (instance.flags >> 24u)) / 65025.0;
+        var size = radius;
+        if (globals.vapour.y > 0.0) {
+            let moved = shove(position, slot);
+            position += moved.offset;
+            size = min(size, moved.largest);
+            opacity *= moved.left;
+            normal = normalize(normal + moved.lean);
+        }
         // A puff is round, so its disc faces whoever looks; the normal is kept
         // for the light. Long ones shorten when seen from their end.
-        let toward = select(normalize(view.position.xyz - position), -view.forward.xyz, (view.flags.x & VIEW_ORTHO) != 0u);
-        let along = tangent - toward * dot(tangent, toward);
-        let seen = max(length(along), 1.0e-3);
-        let across = radius * aspect;
-        return Surfel(position, normal, along / seen * max(radius * seen, across), cross(toward, along / seen) * across,
-            kind_bits | ((slot & 0xffu) << 8u)
-                // The top byte says how much of the cloud has formed.
-                | ((((word.w >> 24u) * (instance.flags >> 24u) + 127u) / 255u) << 16u));
+        return puff_surfel(position, normal, tangent, size, aspect, slot, opacity);
+    }
+    if (material == MAT_STAR) {
+        // A light covers a few pixels, however far away and small it is.
+        let to = view.position.xyz - position;
+        let across = normalize(cross(to, vec3<f32>(to.z, to.x, to.y)));
+        let reach = light_reach(f32(word.w >> 24u) / 255.0, view.size.y) * length(to) / view.size.z;
+        return Surfel(position, normalize(to), across * reach, normalize(cross(across, to)) * reach, kind_bits);
     }
     if ((instance.flags & INSTANCE_GHOST) != 0u) {
         return Surfel(position, normal, tangent * radius, cross(normal, tangent) * (radius * aspect),
@@ -538,6 +564,15 @@ fn season_leaf_color(color: vec3<f32>, tree: u32, slot: u32) -> vec3<f32> {
     return mix(green, autumn * (0.6 + 0.7 * own), turn);
 }
 
+// Where a puff would be if nobody had pushed it.
+fn cloud_rest(entry: vec2<u32>, index: u32) -> vec3<f32> {
+    let node = nodes[entry.y];
+    let instance = instances[entry.x];
+    let word = stored_surfel(node.surfel_offset + index);
+    let q = vec3<f32>(f32(word.x & 0xffffu), f32(word.x >> 16u), f32(word.y & 0xffffu)) / 65535.0;
+    return instance.position + rotate(instance.rotation, node.origin + q * node.extent) * instance.scale;
+}
+
 fn asset_look(entry: vec2<u32>, index: u32) -> SurfelLook {
     let node = nodes[entry.y];
     let instance = instances[entry.x];
@@ -551,6 +586,11 @@ fn asset_look(entry: vec2<u32>, index: u32) -> SurfelLook {
     }
     if (material == MAT_CLOUD) {
         // Not a colour: how thin, how open to the sky, how icy.
+        if (globals.vapour.y > 0.0) {
+            // The rim of a hole stands in the light, its walls don't.
+            let moved = shove(cloud_rest(entry, index), slot);
+            color = vec3<f32>(max(color.r, 0.35 * moved.rim), mix(color.g, 1.0, 0.8 * moved.rim) * (1.0 - 0.95 * moved.wall), color.b);
+        }
         return SurfelLook(color, color.g);
     }
     if (material == MAT_LEAF) {
@@ -861,6 +901,9 @@ fn fetch_surfel(entry: vec2<u32>, index: u32, footprint: f32) -> Surfel {
     if (kind == KIND_SPRAY) {
         return spray_surfel(entry, index, globals.wind.w);
     }
+    if (kind == KIND_WISPS) {
+        return wisp_surfel(entry, index);
+    }
     return grass_surfel(entry, index);
 }
 
@@ -877,6 +920,10 @@ fn previous_position(entry: vec2<u32>, index: u32, position: vec3<f32>) -> vec3<
         }
         if (kind == KIND_SPRAY) {
             return position - spray_velocity(entry, index, globals.wind.w) * globals.drift.x;
+        }
+        if (kind == KIND_WISPS) {
+            let w = wisp(entry, index);
+            return position + w.before - w.position - vec3<f32>(globals.vapour.z, 0.0, globals.vapour.w);
         }
         return position;
     }
@@ -895,7 +942,12 @@ fn previous_position(entry: vec2<u32>, index: u32, position: vec3<f32>) -> vec3<
         }
         local = drape(flat, cloth_bend(old), globals.wind.w - globals.drift.x);
     }
-    return old.position + rotate(old.rotation, local) * old.scale;
+    let was = old.position + rotate(old.rotation, local) * old.scale;
+    if ((instance.flags & INSTANCE_CLOUD) != 0u && globals.vapour.y > 0.0) {
+        let moved = shove(cloud_rest(entry, index), nodes[entry.y].surfel_offset + index);
+        return was + moved.before - moved.offset;
+    }
+    return was;
 }
 
 // ------------------------------------------------- falling leaves and snow

@@ -469,7 +469,7 @@ impl Stage<'_> {
                 spot.ok_or("There is no open, dry ground in front of you.")
             };
             let done = match name {
-                "crab" | "butterfly" => self.play.wildlife.summon(name, ahead(2.6)?, terrain, &self.play.sunder.colliders),
+                "crab" | "butterfly" => self.play.wildlife.summon(name, ahead(3.0)?, terrain, &self.play.sunder.colliders),
                 // Any nearer and it would bolt at the sight of her.
                 "deer" => self.play.wildlife.summon(name, ahead(17.0)?, terrain, &self.play.sunder.colliders),
                 "gull" => self.play.wildlife.summon(name, ahead(10.0)?, terrain, &self.play.sunder.colliders),

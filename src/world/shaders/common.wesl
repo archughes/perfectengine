@@ -19,6 +19,9 @@ const MAT_SILK = 10u;
 const MAT_PLASMA = 11u;
 // Water droplets: soft puffs that turn towards whoever looks at them.
 const MAT_CLOUD = 12u;
+// The moon, and points of light; see heavens.wesl.
+const MAT_MOON = 14u;
+const MAT_STAR = 15u;
 // Set beside the material when the G-buffer carries a motion vector.
 const MATERIAL_MOVING = 128u;
 
@@ -81,6 +84,10 @@ struct Globals {
     drift: vec4<f32>,
     // Centre of a blast wave on the ground; w: how far it has travelled.
     shock: vec4<f32>,
+    // Direction towards the moon; w: how brightly it lights the land.
+    moon: vec4<f32>,
+    // Rotation from the fixed stars to the world.
+    stars: vec4<f32>,
     // Offsets of the terrain bound pyramid levels.
     bound_levels: array<vec4<u32>, 3>,
     // offset, width, height of each hierarchical-depth level.
@@ -95,7 +102,19 @@ struct Globals {
     boat_turn: vec4<f32>,
     blades: vec4<f32>,
     boat_motion: vec4<f32>,
+    // Thickness of the cloud around the camera, points in `holes`, and how far
+    // the holes drifted since the last frame, along x and z.
+    vapour: vec4<f32>,
+    // Sphere around all that the holes touch.
+    hole_bound: vec4<f32>,
+    // The trail torn through the clouds, three vectors a point: position and
+    // radius; last frame's radius, age, whether it is joined to the point
+    // before, kind of mouth (0 none, 1 entry, 2 exit); the surface's normal at
+    // a mouth and a number of its own.
+    holes: array<vec4<f32>, 72>,
 };
+
+const HOLE_POINTS = 24u;
 
 struct ClusterNode {
     center: vec3<f32>,
@@ -128,8 +147,9 @@ const INSTANCE_CUT = 32u;
 const INSTANCE_HIDDEN = 64u;
 const INSTANCE_GHOST = 128u;
 const INSTANCE_CLOUD = 256u;
+const INSTANCE_SKY = 4096u;
 // Movers have last frame's copy of themselves this many records further on.
-const LIVE_CAPACITY = 1088u;
+const LIVE_CAPACITY = 1280u;
 
 fn hash_u32(value: u32) -> u32 {
     var h = value * 747796405u + 2891336453u;

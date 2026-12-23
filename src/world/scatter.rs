@@ -55,6 +55,11 @@ impl Instance {
     /// One of the clouds, which only their own shadow cascade draws. The top
     /// byte is its opacity.
     pub const CLOUD: u32 = 256;
+    /// Set in the seed of a cloud's inside; the rest is the cloud's own.
+    pub const FILLING_SEED: u32 = 1 << 20;
+    /// A body in the sky, which casts no shadow. `seed` says what kind, and the
+    /// top byte how brightly it shines.
+    pub const SKY: u32 = 4096;
     /// The top byte says how hard a tree was just shaken: it sheds leaves.
     pub const SHAKE_SHIFT: u32 = 24;
 

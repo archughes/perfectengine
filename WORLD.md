@@ -127,6 +127,7 @@ cargo run --release --bin world -- scene=grow age=0.02..1 orbit=0..70 frames=120
 - **Garden** (`props.rs`). Flower borders and round beds, planted flower by flower in drill rows inside clipped box hedges.
 - **Rocks, ruin and lanterns** (`props.rs`). The ruin is CSG built with the engine's own `FieldProgram`. The teapot is `mesh_output.msh`.
 - **Clouds** (`clouds.rs`). Ten surfel assets: heaped cumulus, sheets of ripples and streaks of ice. A few hundred copies drift with the wind.
+- **Holes in the clouds** (`holes.rs`, `shaders/holes.wesl`). Flying through a cloud leaves a trail of up to 24 points that drifts with it. The shaders push the puffs near the trail aside, in the picture and in the cloud shadow map, and add loose vapour along it. A hole is 6 m to 40 m in radius, depending on speed, and closes after about half a minute. `study=pierce` films one.
 - **Forest** (`scatter.rs`). Placement follows height, slope, moisture and light, so willows line wet ground and spruces climb.
 
 ## Character, collisions and cutting
@@ -139,9 +140,13 @@ cargo run --release --bin world -- scene=grow age=0.02..1 orbit=0..70 frames=120
 
 ## Animals
 
-`wildlife.rs` populates the surroundings of the viewer: gulls that wheel over the shore and rest on the beach, crabs, two parties of small songbirds, a herd of deer, butterflies and a shoal of fish. Like the character they are ordinary assets whose instances move, 320 in all.
+`wildlife.rs` populates the surroundings of the viewer: gulls that wheel over the shore and rest on the beach, crabs, two parties of small songbirds, a herd of deer, butterflies and a shoal of fish. Like the character they are ordinary assets whose instances move, 328 in all.
 
-They think in fixed steps, so the same seed and time give the same animals at any frame rate. They flee from anyone who comes close, sooner from a runner, and from every cut. They cannot hurt, push or block you. Only the blade fells them: the animal falls, lies still and turns into petals, the rest of its group flees, and after a minute or two another one wanders in from out of sight. Holding `R` brings all of them back, and so does `mend` in the console. Birds and butterflies roost at night, and there are no butterflies in winter.
+They think in fixed steps, so the same seed and time give the same animals at any frame rate. They flee from anyone who comes close, sooner from a runner, and from every cut. They cannot hurt, push or block you. Only the blade fells them: the animal falls, lies still and turns into petals, the rest of its group flees, and after a minute or two another one wanders in from out of sight. Holding `R` brings all of them back, and so does `mend` in the console. There are no butterflies in winter.
+
+`habits.rs` holds what drives their day. Hunger and tiredness rise with time, faster or slower with the hour, the weather and the tide, and each animal has its own temperament (bold, shy, lazy or calm), a home and a favourite place. At dawn birds sing and deer come out to feed; at noon the herd lies in the shade; at dusk everyone eats once more and goes home to sleep. Deer browse bushes, willows and flower beds, songbirds pick up seeds and berries, crabs go through the drift line and the tide pools, butterflies go from flower to flower and fish nibble weed. Hungry gulls walk the water's edge at low tide, or stoop on crabs and fish. Those run for their burrows or scatter, so about half the hunts fail; what was caught is replaced later.
+
+`Wildlife::nearest(position)` names the closest animal, its temperament and what it is doing. `Environment` has no rain yet; when it does, add it to `foul` in `Day::read`.
 
 ## How it stays fast
 
@@ -160,6 +165,10 @@ A stored surfel takes 16 bytes.
 Single-scattering atmosphere, surfel clouds that shade the ground and each other, height fog with sun shafts, light through leaves, an analytic ray-traced sea with screen-space reflections, moonlight, stars, lanterns and fireflies.
 
 Clouds come in three layers: cumulus, a sheet of small ripples halfway up the sky, and high streaks of cirrus. The cloud cover wanders around the amount set by `clouds`, so a clear sky can gather clouds and lose them again. A cloud is made of puffs that turn to face the eye. They are drawn as a random share of the pixels they cover, thinning towards the rim, and the temporal filter turns that into vapour. The sea has a long swell with sharpened crests, and a glitter path of facets that flash one at a time. Its reflections come from the screen and the sky. Ground-truth ambient occlusion, short contact shadows and caustics on the sea bed fill in what the shadow maps miss. Lanterns throw light through their windows in spokes. Temporal antialiasing, bloom, sun shafts, local exposure and AgX tone mapping finish the image.
+
+The night sky (`heavens.rs`) holds 6400 stars, which are ordinary surfels very far away: clouds, hills and leaves hide them like anything else, and by day they are left out and cost nothing. They turn around a pole in the north, and each season shows others. Low ones twinkle, high ones hardly. Sun, moon and five planets travel along one arc; planets shine steadily. The moon is a ball of surfels lit by the real sun, so its phases come by themselves, over a month of twelve days (`day=`). The glow of the galaxy and its nebulae is painted per pixel. Now and then a meteor falls.
+
+Every hour has its own light: rose and gold under the clouds when the sun is low, bright rims against it, the shadow of the earth rising opposite the sunset, moonlit edges at night, flat grey light under a closed sky. Exposure and white balance follow the hour.
 
 ## Measurements
 

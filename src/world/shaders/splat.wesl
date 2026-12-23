@@ -6,6 +6,7 @@
 
 import super::common::{View, NEAR, VIEW_ORTHO, MAT_TERRAIN, MAT_CLOUD, to_view, screen_noise, noise2};
 import super::scene::{globals, view, Surfel, fetch_surfel, entry_footprint};
+import super::holes::uncut;
 
 struct ReadQueue {
     dispatch: vec3<u32>,
@@ -110,7 +111,10 @@ fn splat(surfel: Surfel, identity: u32, mode: u32) {
         // Casters in front of the slab still cast: pancake them onto it.
         depth = min(depth, 1.0);
     } else {
-        if (c.z < NEAR * 1.5) {
+        // Beside the view, a disc nearly level with the eye would project to
+        // something endless and cover everything.
+        if (c.z < NEAR * 1.5 || abs(c.x) * view.cull.x - c.z * view.cull.y > radius
+            || abs(c.y) * view.cull.z - c.z * view.cull.w > radius) {
             return;
         }
         let facing = dot(n, c);
@@ -179,6 +183,11 @@ fn splat(surfel: Surfel, identity: u32, mode: u32) {
                     // Worn away unevenly, or they would look like discs.
                     let worn = max(1.0 - q - wear * noise2(d * grain + layer * 40.0, 7u).x * smoothstep(0.0, 0.3, q), 0.0);
                     share *= min(1.7 * worn * worn, 1.0);
+                    if (globals.vapour.y > 0.0) {
+                        let u = (d.x * axis_v.y - d.y * axis_v.x) / det;
+                        let v = (axis_u.x * d.y - axis_u.y * d.x) / det;
+                        share *= uncut(surfel.position + surfel.axis_u * u + surfel.axis_v * v);
+                    }
                 }
                 if (fract(screen_noise(vec2<u32>(u32(x), u32(y)), frame) + level) > share) {
                     continue;
