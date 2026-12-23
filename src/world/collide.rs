@@ -11,6 +11,7 @@ use std::sync::Arc;
 
 use crate::geometry::implicit::{FieldProgram, Vec3};
 use super::asset::SourceSurfel;
+use super::props::Crag;
 use super::scatter::{rotate, unrotate, Instance};
 use super::sunder::Cut;
 use super::terrain::Terrain;
@@ -58,6 +59,8 @@ pub enum Shape {
     /// Axis-aligned boxes: centre and half extents.
     Boxes(Vec<(Vec3, Vec3)>),
     Field(FieldProgram),
+    /// Bedded rock, exactly as its surfels were laid.
+    Crag(Crag),
 }
 
 impl Shape {
@@ -153,6 +156,7 @@ impl Shape {
                     q.max(Vec3::ZERO).length() + q.x.max(q.y).max(q.z).min(0.0)
                 })
                 .fold(f32::INFINITY, f32::min),
+            Self::Crag(crag) => crag.distance(p),
             Self::Field(field) => field.sample(p).map_or(f32::INFINITY, |sample| sample.value),
         }
     }
@@ -177,6 +181,7 @@ impl Shape {
                 let far = center.abs() + *half;
                 (f32::max(reach, (far.x * far.x + far.z * far.z).sqrt()), f32::min(low, center.y - half.y), f32::max(high, center.y + half.y))
             }),
+            Self::Crag(crag) => (crag.reach * 1.1, -1.2, crag.height + 0.3),
             Self::Field(_) => (6.5, -1.0, 7.0),
         }
     }

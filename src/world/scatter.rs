@@ -1,7 +1,7 @@
 //! Deterministic instance placement.
 
 use crate::geometry::implicit::Vec3;
-use super::noise::{fbm2, hash3, Rng};
+use super::noise::{fbm2, hash3, smoothstep, Rng};
 use super::terrain::Terrain;
 
 /// GPU instance record (48 bytes).
@@ -95,6 +95,10 @@ pub struct Palette {
     pub cypress: Vec<u32>,
     pub beech: Vec<u32>,
     pub ancient: Vec<u32>,
+    /// Sea stacks, outcrops and angular boulders, in that order.
+    pub crag: Vec<u32>,
+    /// Lengths of the line that high tide leaves on the beach.
+    pub wrack: Vec<u32>,
 }
 
 /// Plants a forest on a jittered grid. `clearing` is (centre, radius) kept open.
@@ -111,6 +115,9 @@ pub fn plant(terrain: &Terrain, palette: &Palette, seed: u64, spacing: f32, clea
             if height < -3.0 {
                 continue;
             }
+            let [sand, _, crag, _] = terrain.zones(x, z, height);
+            // Ledges and dunes differ from the broad slope by more than roots hide.
+            let height = if sand + crag > 0.0 { terrain.surface(x, z).0 } else { height };
             let normal = Vec3::new(-gx, 1.0, -gz).normalized_or(Vec3::new(0.0, 1.0, 0.0));
             let [wet, _, forest, _] = terrain.map(x, z);
             let slope = (gx * gx + gz * gz).sqrt();
@@ -141,6 +148,8 @@ pub fn plant(terrain: &Terrain, palette: &Palette, seed: u64, spacing: f32, clea
             let rocky = 0.012 + 0.16 * ((slope - 0.45) * 2.0).clamp(0.0, 1.0)
                 + 0.05 * ((height - 110.0) / 50.0).clamp(0.0, 1.0)
                 + if height < 2.0 { 0.05 } else { 0.0 };
+            // Rounded boulders have no business on clean sand or fresh ledges.
+            let rocky = rocky * (1.0 - 0.95 * (sand + crag).min(1.0));
             if rng.unit() < rocky && from_clearing > 0.6 {
                 let scale = 0.35 + 2.2 * rng.unit().powi(4);
                 place(&palette.rock, 0.3, scale, 0.8, &mut rng);
@@ -189,6 +198,79 @@ pub fn plant(terrain: &Terrain, palette: &Palette, seed: u64, spacing: f32, clea
         planted
     })
     .concat()
+}
+
+/// Dresses the coast: stacks in the surf, outcrops among the ledges, boulders
+/// where they fell, and a drift line along the beaches.
+pub fn dress_shore(terrain: &Terrain, palette: &Palette, seed: u64) -> Vec<Instance> {
+    let [stack, slab, outcrop, block, chunk] = palette.crag[..] else { return Vec::new() };
+    let half = terrain.size * 0.5;
+    let grid = |spacing: f32, salt: i32, place: &(dyn Fn(f32, f32, f32, &mut Rng) -> Option<Instance> + Sync)| {
+        let rows: Vec<i32> = (0..(terrain.size / spacing) as i32).collect();
+        super::parallel_map(&rows, |&row| {
+            (0..rows.len() as i32)
+                .filter_map(|column| {
+                    let mut rng = Rng::new(hash3(column, row, salt, seed as u32) as u64);
+                    let (x, z) = ((column as f32 + rng.unit()) * spacing - half, (row as f32 + rng.unit()) * spacing - half);
+                    place(x, z, terrain.height(x, z), &mut rng)
+                })
+                .collect::<Vec<_>>()
+        })
+        .concat()
+    };
+    let crag = |x: f32, z: f32, height: f32| terrain.zones(x, z, height)[2];
+    // Beds keep their direction, so stacks turn only a little.
+    let upright = |x: f32, z: f32, sink: f32, scale: f32, root: u32, rng: &mut Rng| {
+        let y = terrain.surface(x, z).0 - sink * scale;
+        Some(Instance::new(Vec3::new(x, y, z), 0.25 * rng.signed(), scale, root, rng.next_u64() as u32))
+    };
+    let mut placed = grid(6.5, 11, &|x, z, height, rng| {
+        let rock = crag(x, z, height);
+        let chance = rng.unit();
+        if (-4.2..-0.4).contains(&height) && rock > 0.35 && chance < 0.13 {
+            // Tall enough to stand clear of the water it stands in.
+            let scale = rng.range(0.75, 1.15) + 0.12 * -height;
+            return upright(x, z, 0.3, scale, if rng.unit() < 0.6 { stack } else { slab }, rng);
+        }
+        ((0.4..6.5).contains(&height) && rock > 0.6 && chance < 0.16)
+            .then(|| upright(x, z, 0.35, rng.range(0.55, 1.15), if rng.unit() < 0.7 { outcrop } else { slab }, rng))
+            .flatten()
+    });
+    placed.extend(grid(2.6, 12, &|x, z, height, rng| {
+        let rock = crag(x, z, height);
+        if !(-1.6..2.6).contains(&height) || rng.unit() > 0.3 * smoothstep(0.08, 0.5, rock) {
+            return None;
+        }
+        let scale = 0.3 + 0.95 * rng.unit().powi(3);
+        let place = Vec3::new(x, terrain.surface(x, z).0 + 0.1 * scale, z);
+        let up = (Vec3::new(0.0, 1.0, 0.0) + rng.direction() * 0.7).normalized_or(Vec3::new(0.0, 1.0, 0.0));
+        let root = if rng.unit() < 0.5 { block } else { chunk };
+        Some(Instance::new(place, rng.unit() * std::f32::consts::TAU, scale, root, rng.next_u64() as u32).tilted(up))
+    }));
+    placed.extend(grid(1.7, 13, &|x, z, height, rng| {
+        const LINE: f32 = 0.86;
+        let (_, gx, gz) = terrain.sample(x, z);
+        let steep = gx * gx + gz * gz;
+        if palette.wrack.is_empty() || (height - LINE).abs() > 0.9 * steep.sqrt() || !(0.0009..0.06).contains(&steep) {
+            return None;
+        }
+        // Slide to the contour, then lie along it.
+        let step = (LINE - height) / steep;
+        let (x, z) = (x + gx * step, z + gz * step);
+        let [sand, dune, ..] = terrain.zones(x, z, LINE);
+        if sand < 0.75 || dune > 0.4 || (terrain.height(x, z) - LINE).abs() > 0.08 {
+            return None;
+        }
+        // The line thins out and breaks off here and there.
+        if fbm2(x / 13.0, z / 13.0, 2, seed as u32 ^ 0xB5) < -0.22 {
+            return None;
+        }
+        let root = palette.wrack[rng.index(palette.wrack.len())];
+        let place = Vec3::new(x, terrain.surface(x, z).0, z);
+        let yaw = gx.atan2(gz) + 0.2 * rng.signed();
+        Some(Instance::new(place, yaw, rng.range(0.8, 1.15), root, rng.next_u64() as u32).tilted(terrain.normal(x, z)))
+    }));
+    placed
 }
 
 #[cfg(test)]

@@ -8,6 +8,7 @@
 use crate::geometry::implicit::Vec3;
 use super::noise::{fbm2, ridged2, smoothstep, Rng};
 use super::parallel_map;
+use super::shore::{self, Slope, Zones, SHORE_HIGH, SHORE_LOW};
 
 pub struct Terrain {
     /// Texels per side.
@@ -19,19 +20,24 @@ pub struct Terrain {
     pub hermite: Vec<[f32; 4]>,
     /// `[wetness, sky visibility, forest density, grass density]`.
     pub maps: Vec<[u8; 4]>,
+    /// `[sand, dunes, crags, sea]`: what the coast is made of, see `shore.rs`.
+    pub shore: Zones,
     /// (min, max) mip chain; level k has cells spanning 2^k texels.
     pub bounds: Vec<[f32; 2]>,
     /// Offset of each mip level inside `bounds`.
     pub bound_levels: Vec<u32>,
 }
 
+/// `hash_u32` from common.wesl.
+pub fn shader_hash(value: u32) -> u32 {
+    let h = value.wrapping_mul(747_796_405).wrapping_add(2_891_336_453);
+    let h = ((h >> ((h >> 28) + 4)) ^ h).wrapping_mul(277_803_737);
+    (h >> 22) ^ h
+}
+
 /// `noise2` from common.wesl, bit for bit: value in [-1, 1] and its gradient.
 pub fn lattice_noise(x: f32, z: f32, salt: u32) -> (f32, f32, f32) {
-    fn hash(value: u32) -> u32 {
-        let h = value.wrapping_mul(747_796_405).wrapping_add(2_891_336_453);
-        let h = ((h >> ((h >> 28) + 4)) ^ h).wrapping_mul(277_803_737);
-        (h >> 22) ^ h
-    }
+    use shader_hash as hash;
     let (x0, z0) = (x.floor(), z.floor());
     let corner = |dx: i32, dz: i32| {
         let (cx, cz) = ((x0 as i32 + dx) as u32, (z0 as i32 + dz) as u32);
@@ -57,6 +63,7 @@ impl Terrain {
             heights: raw_heights(seed as u32, resolution, size),
             hermite: Vec::new(),
             maps: Vec::new(),
+            shore: vec![[0; 4]; resolution * resolution],
             bounds: Vec::new(),
             bound_levels: Vec::new(),
         };
@@ -65,6 +72,7 @@ impl Terrain {
         let droplets = resolution * resolution / 3;
         erode(&mut terrain.heights, resolution, texel, droplets, seed);
         relax_slopes(&mut terrain.heights, resolution, texel * 1.35, 12);
+        terrain.shore = shore::shape(&mut terrain.heights, resolution, texel, seed as u32);
         terrain.finish(seed as u32);
         terrain
     }
@@ -77,6 +85,7 @@ impl Terrain {
             heights: vec![height; resolution * resolution],
             hermite: Vec::new(),
             maps: Vec::new(),
+            shore: vec![[0; 4]; resolution * resolution],
             bounds: Vec::new(),
             bound_levels: Vec::new(),
         };
@@ -142,6 +151,11 @@ impl Terrain {
                         * smoothstep(170.0, 110.0, h)
                         * smoothstep(0.72, 0.4, slope)
                         * (0.72 + 0.5 * fbm2(wx / 17.0, wz / 17.0, 3, seed ^ 0xF1)).clamp(0.0, 1.0);
+                    let [sand, dune, crag, _] = this.shore[index].map(|v| v as f32 / 255.0);
+                    let forest = forest * (1.0 - sand) * (1.0 - crag * smoothstep(7.0, 4.0, h));
+                    // Dune grass holds on to the crests; beaches stay bare.
+                    let crest = smoothstep(0.35, 0.75, shore::dune_relief(wx, wz, 0.0).0) * smoothstep(0.35, 0.8, dune);
+                    let grass = (grass * (1.0 - sand) * (1.0 - 0.7 * crag)).max(0.34 * crest);
                     [wet, this.sky_visibility(x as isize, z as isize), forest, grass]
                         .map(|v| (v.clamp(0.0, 1.0) * 255.0) as u8)
                 })
@@ -149,18 +163,38 @@ impl Terrain {
         })
         .concat();
 
+        self.hermite = hermite;
+        self.maps = maps;
+
         // Level 0 cells span one texel; their four corners bound the bilinear
         // surface and the Hermite overshoot is covered by the shader's margin.
-        let mut bounds: Vec<[f32; 2]> = (0..n * n)
-            .map(|index| {
-                let (x, z) = ((index % n) as isize, (index / n) as isize);
-                let corners = [this.at(x, z), this.at(x + 1, z), this.at(x, z + 1), this.at(x + 1, z + 1)];
-                [
-                    corners.into_iter().fold(f32::INFINITY, f32::min),
-                    corners.into_iter().fold(f32::NEG_INFINITY, f32::max),
-                ]
-            })
-            .collect();
+        // Dunes and ledges reach farther, so on the coast the surface itself is
+        // measured every half metre or so.
+        let this = &*self;
+        let mut bounds: Vec<[f32; 2]> = parallel_map(&rows, |&z| {
+            (0..n)
+                .map(|x| {
+                    let (x, z) = (x as isize, z as isize);
+                    let mut range = [f32::INFINITY, f32::NEG_INFINITY];
+                    let mut include = |h: f32| range = [range[0].min(h), range[1].max(h)];
+                    let mut plain = true;
+                    for (dx, dz) in [(0, 0), (1, 0), (0, 1), (1, 1)] {
+                        include(this.at(x + dx, z + dz));
+                        let last = n as isize - 1;
+                        let [sand, _, crag, _] = this.shore[((z + dz).min(last) * n as isize + (x + dx).min(last)) as usize];
+                        plain &= sand == 0 && crag == 0;
+                    }
+                    if !plain {
+                        for step in 0..25 {
+                            let at = |cell: isize, step: i32| (cell as f32 + step as f32 * 0.25 - n as f32 * 0.5) * texel;
+                            include(this.surface(at(x, step % 5), at(z, step / 5)).0);
+                        }
+                    }
+                    range
+                })
+                .collect::<Vec<_>>()
+        })
+        .concat();
         let mut levels = vec![0u32];
         let (mut start, mut width) = (0usize, n);
         while width > 1 {
@@ -179,8 +213,6 @@ impl Terrain {
             start = levels[levels.len() - 1] as usize;
             width = half;
         }
-        self.hermite = hermite;
-        self.maps = maps;
         self.bounds = bounds;
         self.bound_levels = levels;
     }
@@ -232,19 +264,72 @@ impl Terrain {
     /// Like [`Self::sample`], plus the detail octaves the shader draws up close
     /// (`terrain_surface` in scene.wesl), so feet meet the visible ground.
     pub fn surface(&self, x: f32, z: f32) -> (f32, f32, f32) {
+        self.detailed(x, z, 0.0)
+    }
+
+    /// `terrain_surface` in scene.wesl: only what samples `spacing` metres apart
+    /// can show.
+    pub fn detailed(&self, x: f32, z: f32, spacing: f32) -> (f32, f32, f32) {
         let (mut height, mut gx, mut gz) = self.sample(x, z);
-        let roughness = 0.022 + 0.085 * smoothstep(0.45, 1.0, (gx * gx + gz * gz).sqrt());
+        let [sand, dune, crag, _] = self.zones(x, z, height);
+        let slope = (gx * gx + gz * gz).sqrt();
+        let roughness = (0.022 + 0.085 * smoothstep(0.45, 1.0, slope)) * (1.0 - 0.97 * sand);
         let (mut wavelength, mut qx, mut qz) = (5.3, x, z);
+        let mut lump = 0.0;
         for octave in 0..5 {
-            let (value, dx, dz) = lattice_noise(qx / wavelength, qz / wavelength, 40 + octave);
-            height += value * roughness * wavelength;
-            gx += dx * roughness;
-            gz += dz * roughness;
+            let fade = 1.0 - smoothstep(wavelength * 0.22, wavelength * 0.5, spacing);
+            // Rock gets its finer detail from ledges and cracks instead.
+            let weight = fade * roughness * if octave > 1 { 1.0 - crag } else { 1.0 };
+            if weight > 0.0 {
+                let (value, dx, dz) = lattice_noise(qx / wavelength, qz / wavelength, 40 + octave);
+                height += value * weight * wavelength;
+                gx += dx * weight;
+                gz += dz * weight;
+                if octave == 0 {
+                    lump = value * fade;
+                }
+            }
             wavelength *= 0.41;
             qx += 17.3;
             qz -= 9.1;
         }
-        (height, gx, gz)
+        let blend = |a: Slope, b: Slope, t: f32| (a.0 + (b.0 - a.0) * t, a.1 + (b.1 - a.1) * t, a.2 + (b.2 - a.2) * t);
+        let mut surface = (height, gx, gz);
+        if crag > 0.0 {
+            surface = blend(surface, shore::crag_relief(x, z, surface, lump, spacing), crag);
+        }
+        if dune > 0.0 {
+            let relief = shore::dune_relief(x, z, spacing);
+            surface = (surface.0 + relief.0 * dune, surface.1 + relief.1 * dune, surface.2 + relief.2 * dune);
+        } else if sand > 0.0 {
+            surface = blend(surface, shore::beach_ripples(surface, spacing), sand);
+        }
+        surface
+    }
+
+    /// `[sand, dunes, crags, sea]` in [0, 1], blended as the GPU's sampler does.
+    /// Zero wherever `height` is not that of a coast.
+    pub fn zones(&self, x: f32, z: f32, height: f32) -> [f32; 4] {
+        if !(SHORE_LOW..SHORE_HIGH).contains(&height) {
+            return [0.0; 4];
+        }
+        self.shore_map(x, z)
+    }
+
+    fn shore_map(&self, x: f32, z: f32) -> [f32; 4] {
+        let n = self.resolution;
+        let limit = n as f32 - 1.001;
+        let u = (x / self.texel() + n as f32 * 0.5).clamp(0.0, limit);
+        let v = (z / self.texel() + n as f32 * 0.5).clamp(0.0, limit);
+        let (iu, iv) = (u as usize, v as usize);
+        let (fu, fv) = (u.fract(), v.fract());
+        let at = |du: usize, dv: usize| self.shore[(iv + dv) * n + iu + du];
+        let four = [at(0, 0), at(1, 0), at(0, 1), at(1, 1)];
+        std::array::from_fn(|c| {
+            let [a, b, c, d] = four.map(|cell| cell[c] as f32 / 255.0);
+            let (low, high) = (a + (b - a) * fu, c + (d - c) * fu);
+            low + (high - low) * fv
+        })
     }
 
     /// Removes the grass around a point.
@@ -302,7 +387,7 @@ impl Terrain {
                 let angle = step as f32 * std::f32::consts::TAU / 12.0;
                 let ring = |r: f32| self.height(x + r * angle.cos(), z + r * angle.sin());
                 relief = relief.max((ring(18.0) - h).abs());
-                sea = sea.max(smoothstep(0.0, -4.0, ring(190.0)));
+                sea = sea.max(self.shore_map(x + 190.0 * angle.cos(), z + 190.0 * angle.sin())[3]);
                 peak = peak.max(ring(420.0) - h);
             }
             let score = -relief * 1.4 - (dx * dx + dz * dz).sqrt() * 14.0

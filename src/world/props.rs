@@ -57,6 +57,171 @@ pub fn rock(seed: u64, surfels: usize) -> Vec<SourceSurfel> {
         .collect()
 }
 
+/// Bedded coastal rock: a stack of slabs, each split along the same few joints
+/// but worn back by its own amount, so that ledges and overhangs remain. The
+/// same numbers give the surfels and the collider.
+#[derive(Clone, Debug)]
+pub struct Crag {
+    slabs: Vec<Slab>,
+    /// Direction the beds face; matches the ledges in the ground.
+    up: Vec3,
+    pub reach: f32,
+    pub height: f32,
+}
+
+#[derive(Clone, Debug)]
+struct Slab {
+    low: f32,
+    high: f32,
+    faces: Vec<(Vec3, f32)>,
+}
+
+/// Crags continue this far below their origin.
+const CRAG_ROOT: f32 = 0.9;
+
+impl Crag {
+    /// `reach` is the half width at the foot, `height` the top; both in metres.
+    pub fn new(seed: u64, reach: f32, height: f32) -> Self {
+        let mut rng = Rng::new(seed ^ 0xC4A6);
+        let slender = (height / (2.0 * reach)).clamp(0.3, 1.6);
+        let turn = rng.unit() * std::f32::consts::TAU;
+        // Joint sets meet at sharp but uneven angles.
+        let joints: Vec<(Vec3, f32, f32)> = (0..7)
+            .map(|index| {
+                let angle = turn + index as f32 / 7.0 * std::f32::consts::TAU + 0.3 * rng.signed();
+                let lean = rng.range(-0.02, 0.24);
+                (Vec3::new(angle.cos(), lean, angle.sin()).normalized_or(UP), reach * rng.range(0.62, 0.95), rng.unit())
+            })
+            .collect();
+        let mut slabs = Vec::new();
+        let mut low = -CRAG_ROOT;
+        while low < height - 0.12 {
+            let thick = if slabs.len() % 2 == 0 { rng.range(0.6, 0.95) } else { rng.range(0.28, 0.5) } * (0.5 + 0.35 * reach).min(1.0);
+            let high = (low + thick).min(height);
+            let level = (high / height).max(0.0);
+            let worn = reach * (0.05 + 0.2 * rng.unit().powi(2));
+            let mut faces: Vec<(Vec3, f32)> = joints
+                .iter()
+                .map(|&(normal, distance, own)| {
+                    // Upper beds have lost more blocks than lower ones.
+                    let lost = if rng.unit() < 0.22 + 0.3 * level { reach * 0.35 * rng.unit() } else { 0.0 };
+                    let taper = reach * level * (0.12 + 0.5 * own) / slender.max(0.8);
+                    (normal, (distance - worn - lost - taper).max(reach * 0.14))
+                })
+                .collect();
+            if rng.unit() < 0.5 {
+                // A corner broken away along a joint of its own.
+                let angle = rng.unit() * std::f32::consts::TAU;
+                faces.push((Vec3::new(angle.cos(), 0.35 * rng.signed(), angle.sin()).normalized_or(UP), reach * rng.range(0.25, 0.6)));
+            }
+            slabs.push(Slab { low, high, faces });
+            low = high;
+        }
+        Self { slabs, up: Vec3::new(-0.11, 1.0, 0.17).normalized_or(UP), reach, height }
+    }
+
+    /// Distance to the surface, never overestimated.
+    pub fn distance(&self, p: Vec3) -> f32 {
+        let level = p.dot(self.up);
+        self.slabs
+            .iter()
+            .map(|slab| {
+                // Beds overlap a little, which leaves no surface between them.
+                let flat = (level - slab.high).max(slab.low - 0.04 - level);
+                slab.faces.iter().fold(flat, |far, &(normal, distance)| far.max(normal.dot(p) - distance))
+            })
+            .fold(f32::INFINITY, f32::min)
+    }
+
+    pub fn skin(&self, seed: u64, spacing: f32) -> Vec<SourceSurfel> {
+        let half = (self.reach * 1.1).max((self.height + CRAG_ROOT) * 0.5 + 0.3);
+        let middle = Vec3::new(0.0, (self.height - CRAG_ROOT) * 0.5, 0.0);
+        let exact = |p: Vec3| Ok::<f32, std::convert::Infallible>(self.distance(p));
+        let Ok(shell) = sample_shell(exact, half, middle, spacing);
+        let offset = Vec3::new((seed % 97) as f32, 0.0, 0.0);
+        shell
+            .into_iter()
+            .map(|(p, face)| {
+                let level = p.dot(self.up);
+                let bed = self.slabs.iter().position(|slab| level < slab.high).unwrap_or(self.slabs.len() - 1);
+                let grain = fbm3(p * 5.0 + offset, 4, 8);
+                let layers = fbm3(Vec3::new(p.x * 0.6, level * 13.0, p.z * 0.6) + offset, 3, 9);
+                let own = Rng::new(seed * 64 + bed as u64).unit();
+                let shade = (0.17 + 0.13 * own) * (1.0 + 0.35 * grain + 0.3 * layers);
+                // The foot of every riser sits in the shadow of the one above.
+                let slab = &self.slabs[bed];
+                let tucked = smoothstep(0.1, 0.0, level - slab.low) * (1.0 - face.y.abs());
+                let tilt = Vec3::new(fbm3(p * 3.1, 2, 51), fbm3(p * 3.1, 2, 52), fbm3(p * 3.1, 2, 53)) * 0.3;
+                let normal = (face + tilt).normalized_or(face);
+                let lichen = 0.6 * smoothstep(0.25, 0.5, fbm3(p * 2.3 + offset, 4, 12)) * smoothstep(0.1, 0.6, face.y);
+                let stone = [shade * 1.05, shade * 0.98, shade * 0.86];
+                let gold = [0.3, 0.21, 0.06];
+                let color = std::array::from_fn(|c| stone[c] + (gold[c] - stone[c]) * lichen);
+                let mut surfel = SourceSurfel::disc(p + face * (0.012 * layers), normal, spacing * 0.8, color, Material::Rock);
+                surfel.ao = 1.0 - 0.45 * tucked;
+                surfel
+            })
+            .collect()
+    }
+}
+
+/// Two metres of what the last high tide left behind: weed, pebbles and shells.
+pub fn wrack(seed: u64) -> Vec<SourceSurfel> {
+    let mut rng = Rng::new(seed ^ 0x3EA);
+    let mut surfels = Vec::new();
+    let spot = |rng: &mut Rng, spread: f32| {
+        let x = rng.signed() * 1.15;
+        Vec3::new(x, 0.0, 0.1 * (x * 2.7 + seed as f32).sin() + spread * (rng.unit() + rng.unit() + rng.unit() - 1.5))
+    };
+    // Bladed weed, lying in heaps.
+    for _ in 0..46 {
+        let heap = spot(&mut rng, 0.09);
+        let mut angle = rng.unit() * std::f32::consts::TAU;
+        let mut p = heap + UP * 0.006;
+        let shade = rng.range(0.6, 1.5);
+        let green = rng.unit() < 0.25;
+        let color = if green { [0.05 * shade, 0.08 * shade, 0.018 * shade] } else { [0.062 * shade, 0.04 * shade, 0.016 * shade] };
+        let width = rng.range(0.008, 0.02);
+        for step in 0..rng.index(9) + 6 {
+            let along = Vec3::new(angle.cos(), 0.3 * (step as f32 * 1.3).sin(), angle.sin()).normalized_or(UP);
+            let side = along.cross(UP).normalized_or(along.any_perpendicular());
+            let normal = (side.cross(along) + rng.direction() * 0.3).normalized_or(UP);
+            let normal = (normal - along * normal.dot(along)).normalized_or(UP);
+            surfels.push(SourceSurfel {
+                tangent: along, aspect: width / 0.03, closed: false,
+                ..SourceSurfel::disc(p + UP * (0.012 * rng.unit()), normal, 0.03, color, Material::Needle)
+            });
+            p = p + along * 0.034;
+            p.y = p.y.clamp(0.004, 0.035);
+            angle += 0.55 * rng.signed();
+        }
+    }
+    // Pebbles and shells, half sunk.
+    for index in 0..150 {
+        let shell = index % 4 == 0;
+        let at = spot(&mut rng, if shell { 0.22 } else { 0.16 });
+        let size = if shell { rng.range(0.012, 0.03) } else { 0.01 + 0.035 * rng.unit().powi(3) };
+        let flat = if shell { 0.5 } else { rng.range(0.5, 0.8) };
+        let shade = rng.range(0.7, 1.2);
+        let color = if shell {
+            [0.72 * shade, 0.62 * shade, 0.52 * shade]
+        } else {
+            let warm = rng.unit();
+            [(0.17 + 0.14 * warm) * shade, (0.165 + 0.07 * warm) * shade, (0.16 + 0.02 * warm) * shade]
+        };
+        for part in 0..22 {
+            let y = 1.0 - (part as f32 + 0.5) / 22.0 * 1.25;
+            let ring = (1.0 - y * y).max(0.0).sqrt();
+            let angle = part as f32 * 2.399_963;
+            let out = Vec3::new(ring * angle.cos(), y, ring * angle.sin());
+            let ribs = if shell { 0.8 + 0.2 * (angle * 5.0).sin() } else { 1.0 };
+            let normal = Vec3::new(out.x, out.y / flat, out.z).normalized_or(UP);
+            surfels.push(SourceSurfel::disc(at + Vec3::new(out.x, out.y * flat, out.z) * size, normal, size * 0.48, color.map(|c| c * ribs), Material::Rock));
+        }
+    }
+    surfels
+}
+
 /// Covers the zero set of a distance field with one disc per surface cell.
 ///
 /// The engine's adaptive sampler certifies its error everywhere, which costs
@@ -612,6 +777,19 @@ mod tests {
             let outward = rock.iter().filter(|s| s.normal.dot(s.position) > 0.0).count();
             assert!(outward as f32 > 0.99 * rock.len() as f32);
             assert!(rock.iter().all(|s| (0.2..2.0).contains(&s.position.length())));
+        }
+    }
+
+    #[test]
+    fn crags_are_bedded_rock_whose_collider_matches_their_surfels() {
+        for (seed, reach, height) in [(1, 1.5, 4.2), (2, 2.2, 1.7), (3, 0.8, 0.9)] {
+            let crag = Crag::new(seed, reach, height);
+            let skin = crag.skin(seed, 0.05);
+            assert!(skin.len() > 1_500, "{}", skin.len());
+            assert!(skin.iter().all(|surfel| crag.distance(surfel.position).abs() < 0.03));
+            // Mostly flat treads and upright faces, hardly anything between.
+            let hard = skin.iter().filter(|surfel| !(0.45..0.8).contains(&surfel.normal.y.abs())).count();
+            assert!(hard as f32 > 0.85 * skin.len() as f32, "{hard} of {}", skin.len());
         }
     }
 

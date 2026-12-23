@@ -19,6 +19,7 @@ pub mod props;
 pub mod renderer;
 pub mod scatter;
 pub mod scenes;
+pub mod shore;
 pub mod sunder;
 pub mod terrain;
 pub mod tree;

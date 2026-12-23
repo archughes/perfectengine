@@ -1262,8 +1262,8 @@ fn upload_scene(
         wgpu::TextureUsages::TEXTURE_BINDING, Some(bytemuck::cast_slice(&terrain.hermite)),
     );
     let maps = gpu.texture(
-        "Terrain Maps", [resolution, resolution, 1], wgpu::TextureFormat::Rgba8Unorm,
-        wgpu::TextureUsages::TEXTURE_BINDING, Some(bytemuck::cast_slice(&terrain.maps)),
+        "Terrain Maps", [resolution, resolution * 2, 1], wgpu::TextureFormat::Rgba8Unorm,
+        wgpu::TextureUsages::TEXTURE_BINDING, Some(bytemuck::cast_slice(&[&terrain.maps[..], &terrain.shore[..]].concat())),
     );
     let view_slot = wgpu::BindingResource::Buffer(wgpu::BufferBinding {
         buffer: views,
