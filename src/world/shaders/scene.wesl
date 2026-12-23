@@ -127,7 +127,7 @@ fn terrain_surface(xz: vec2<f32>, spacing: f32) -> vec3<f32> {
     for (var octave = 0u; octave < 6u; octave++) {
         let fade = 1.0 - smoothstep(wavelength * 0.22, wavelength * 0.5, spacing);
         // Rock gets its finer detail from ledges and cracks instead.
-        let weight = fade * roughness * select(1.0, 1.0 - zones.z, octave > 1u);
+        let weight = fade * roughness * (1.0 - zones.z * select(0.5, 1.0, octave > 1u));
         if (weight <= 0.0) {
             break;
         }
@@ -140,7 +140,7 @@ fn terrain_surface(xz: vec2<f32>, spacing: f32) -> vec3<f32> {
         q += vec2<f32>(17.3, -9.1);
     }
     if (zones.z > 0.0) {
-        surface = mix(surface, crag_relief(xz, surface, lump, spacing), zones.z);
+        surface = mix(surface, crag_relief(xz, surface, lump, spacing), smoothstep(0.1, 0.5, zones.z));
     }
     if (zones.y > 0.0) {
         surface += dune_relief(xz, spacing) * zones.y;
@@ -289,8 +289,8 @@ fn crag_relief(xz: vec2<f32>, ground: vec3<f32>, lump: f32, spacing: f32) -> vec
 // Ripples that waves leave on wet sand. They follow the contours.
 fn beach_ripples(ground: vec3<f32>, spacing: f32) -> vec3<f32> {
     let slope = length(ground.yz);
-    let amount = 0.004 * (1.0 - smoothstep(0.02, 0.05, spacing)) * smoothstep(-1.5, -0.2, ground.x) * smoothstep(0.75, 0.35, ground.x)
-        * smoothstep(0.02, 0.05, slope) * smoothstep(0.16, 0.1, slope);
+    let amount = 0.003 * (1.0 - smoothstep(0.02, 0.05, spacing)) * smoothstep(-1.5, -0.2, ground.x) * smoothstep(0.75, 0.35, ground.x)
+        * smoothstep(0.035, 0.065, slope) * smoothstep(0.16, 0.1, slope);
     let angle = ground.x * 620.0;
     return vec3<f32>(ground.x + amount * sin(angle), ground.yz * (1.0 + amount * 620.0 * cos(angle)));
 }
@@ -682,11 +682,15 @@ fn grass_blade(entry: vec2<u32>, blade: u32) -> Blade {
     let dune = smoothstep(0.1, 0.3, terrain_shore(xz).y);
     var spread = vec2<f32>(0.0);
     if (dune > 0.0) {
-        // Dune grass grows in tussocks.
-        let tussock = floor(xz / 0.6);
-        let middle = (tussock + 0.25 + 0.5 * unit2(hash_cell(vec2<i32>(tussock), 92u))) * 0.6;
-        spread = (xz - middle) * 1.6 * dune;
-        xz = mix(xz, middle + (xz - middle) * 0.22, dune);
+        // Dune grass grows in tussocks of every size, with gaps in between.
+        let tussock = floor(xz / 0.7);
+        let own = unit4(hash_cell(vec2<i32>(tussock), 92u));
+        if (own.z < 0.55 * dune - 0.3 * noise2(xz * 0.31, 93u).x) {
+            return Blade(vec3<f32>(0.0), 0.0, vec2<f32>(0.0), 0.0, 0u);
+        }
+        let middle = (tussock + own.xy) * 0.7;
+        spread = (xz - middle) * 1.5 * dune;
+        xz = mix(xz, middle + (xz - middle) * mix(0.12, 0.34, own.w), dune);
     }
     let ground = terrain_surface(xz, 0.04);
     let distance = length(vec3<f32>(xz.x, ground.x, xz.y) - globals_eye());

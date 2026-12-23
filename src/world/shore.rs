@@ -78,7 +78,7 @@ fn soft_max(a: f32, b: f32, round: f32) -> f32 {
 }
 
 /// Heaps sand and rock against the coast and says which lies where. Land more
-/// than thirty metres from the water keeps its height exactly.
+/// than about forty metres from the water keeps its height exactly.
 pub fn shape(heights: &mut [f32], n: usize, texel: f32, seed: u32) -> Zones {
     let cells = |metres: f32| ((metres / texel).round() as usize).max(1);
     let land: Vec<bool> = heights.iter().map(|&h| h > 0.0).collect();
@@ -93,6 +93,7 @@ pub fn shape(heights: &mut [f32], n: usize, texel: f32, seed: u32) -> Zones {
     let water: Vec<f32> = sea.iter().map(|&is| is as u8 as f32).collect();
     let open = blur(&water, n, cells(75.0));
     let relief = blur(&heights.iter().map(|h| h.clamp(0.0, 60.0)).collect::<Vec<_>>(), n, cells(34.0));
+    let broad = blur(&blur(heights, n, cells(5.0)), n, cells(3.0));
     let slopes: Vec<f32> = (0..n * n)
         .map(|index| {
             let (x, z) = (index % n, index / n);
@@ -104,27 +105,52 @@ pub fn shape(heights: &mut [f32], n: usize, texel: f32, seed: u32) -> Zones {
     let slopes = blur(&slopes, n, cells(3.0));
     let at = |x: isize, z: isize| z.clamp(0, n as isize - 1) as usize * n + x.clamp(0, n as isize - 1) as usize;
 
-    let byte = |v: f32| (v * 255.0 + 0.5) as u8;
-    let mut zones: Zones = heights.iter().map(|&h| [0, 0, 0, byte(smoothstep(0.0, -4.0, h))]).collect();
-    for index in 0..n * n {
-        let d = inward[index];
-        if !(-130.0..42.0).contains(&d) {
-            continue;
-        }
-        let (column, row) = (index % n, index / n);
-        let (x, z) = ((column as f32 - n as f32 * 0.5) * texel, (row as f32 - n as f32 * 0.5) * texel);
+    let place = |index: usize| {
+        let at = |cell: usize| (cell as f32 - n as f32 * 0.5) * texel;
+        (at(index % n), at(index / n))
+    };
+
+    // How rocky and how windblown each stretch of the waterline is.
+    let mut kinds = vec![(0.0f32, 0.0f32); n * n];
+    for index in (0..n * n).filter(|&index| inward[index].abs() < 16.0f32.max(4.0 * texel)) {
+        let (x, z) = place(index);
         let steep = relief[index] / (9.0 * (1.0 - open[index]).max(0.15));
         // Exposure, steepness, and a slow drift of its own.
-        let rock = 2.2 * (open[index] - 0.5) + 0.75 * (steep - 0.45) + 0.85 * fbm2(x / 120.0, z / 120.0, 2, seed ^ 0x51);
-        let crag = smoothstep(0.08, 0.24, rock);
+        let rock = 2.6 * (open[index] - 0.5) + 0.75 * (steep - 0.45) + 0.85 * fbm2(x / 120.0, z / 120.0, 2, seed ^ 0x51);
+        let crag = smoothstep(0.16, 0.32, rock);
         let fetch = (1..5)
             .filter(|&step| {
                 let reach = step as f32 * 40.0 / texel;
-                sea[at(column as isize - (WIND.0 * reach) as isize, row as isize - (WIND.1 * reach) as isize)]
+                sea[at((index % n) as isize - (WIND.0 * reach) as isize, (index / n) as isize - (WIND.1 * reach) as isize)]
             })
             .count() as f32 / 4.0;
         let blown = 0.3 * (fetch - 0.5) + 0.9 * fbm2(x / 95.0, z / 95.0, 2, seed ^ 0x52) - 0.4 * (steep - 0.4);
-        let dune = smoothstep(-0.08, 0.1, blown) * (1.0 - crag);
+        kinds[index] = (crag, smoothstep(-0.08, 0.1, blown));
+    }
+    // Land and sea bed take after the nearest stretch, so that a beach goes on
+    // under the water as it began above it.
+    let coast: Vec<usize> = (0..n * n).filter(|&index| (-130.0..42.0).contains(&inward[index])).collect();
+    let (mut crags, mut dunes) = (vec![0.0f32; n * n], vec![0.0f32; n * n]);
+    for &index in &coast {
+        let (mut column, mut row) = ((index % n) as f32, (index / n) as f32);
+        for _ in 0..4 {
+            let (c, r) = (column.round() as isize, row.round() as isize);
+            let (gx, gz) = (inward[at(c + 1, r)] - inward[at(c - 1, r)], inward[at(c, r + 1)] - inward[at(c, r - 1)]);
+            let step = inward[at(c, r)] / texel / (gx * gx + gz * gz).sqrt().max(1.0e-3);
+            column -= gx * step;
+            row -= gz * step;
+        }
+        (crags[index], dunes[index]) = kinds[at(column.round() as isize, row.round() as isize)];
+    }
+    let (crags, dunes) = (blur(&crags, n, cells(6.0)), blur(&dunes, n, cells(6.0)));
+
+    let byte = |v: f32| (v * 255.0 + 0.5) as u8;
+    let mut zones: Zones = heights.iter().map(|&h| [0, 0, 0, byte(smoothstep(0.0, -4.0, h))]).collect();
+    for index in coast {
+        let d = inward[index];
+        let (x, z) = place(index);
+        let crag = crags[index];
+        let dune = dunes[index] * (1.0 - crag);
 
         // Beach: a gentle ramp up to a berm, then nearly level ground. Offshore the
         // bed falls evenly for forty metres, which lets breakers roll in.
@@ -141,6 +167,11 @@ pub fn shape(heights: &mut [f32], n: usize, texel: f32, seed: u32) -> Zones {
             + 7.0 * ribs * smoothstep(-34.0, -14.0, d) * smoothstep(20.0, 4.0, d);
         let profile = lerp(sand_profile, crag_profile, crag) - 0.2 * (d - 12.0).max(0.0);
         let h = heights[index];
+        // The banks behind a beach are bare rock too, where they are too steep
+        // for soil. Ledges replace the rounded lumps that rain left there.
+        let bank = smoothstep(0.42, 0.7, slopes[index]) * smoothstep(42.0, 28.0, d) * smoothstep(-6.0, 2.0, d)
+            * smoothstep(SHORE_HIGH, 9.5, h) * smoothstep(1.8, 3.2, h);
+        let h = lerp(h, broad[index], 0.85 * bank);
         let mut shaped = if d < 30.0 { soft_max(h, profile, 0.6) } else { h };
 
         let near = smoothstep(30.0, 14.0, d);
@@ -153,12 +184,8 @@ pub fn shape(heights: &mut [f32], n: usize, texel: f32, seed: u32) -> Zones {
         shaped += 0.16 * cusps * sand * (1.0 - dune) * smoothstep(-0.4, 0.3, shaped) * smoothstep(1.7, 0.9, shaped);
         heights[index] = shaped;
 
-        let dune = dune * near * smoothstep(1.2, 2.0, shaped) * smoothstep(5.2, 3.6, shaped);
+        let dune = (dune * smoothstep(1.2, 2.0, shaped)).min(sand);
         let crag = crag * smoothstep(26.0, 12.0, d) * smoothstep(9.0, 6.5, shaped) * smoothstep(SHORE_LOW, -4.0, shaped);
-        // The banks behind a beach are the same rock, where they are too steep
-        // for soil.
-        let bank = smoothstep(0.42, 0.7, slopes[index]) * smoothstep(42.0, 28.0, d) * smoothstep(-6.0, 2.0, d)
-            * smoothstep(SHORE_HIGH, 9.5, shaped) * smoothstep(1.8, 3.2, shaped);
         let crag = crag.max(bank * (1.0 - sand));
         zones[index][..3].copy_from_slice(&[sand, dune, crag].map(byte));
     }
@@ -293,10 +320,10 @@ pub fn beach_ripples(ground: Slope, spacing: f32) -> Slope {
     let (h, gx, gz) = ground;
     let slope = (gx * gx + gz * gz).sqrt();
     let amount = (1.0 - smoothstep(0.02, 0.05, spacing)) * smoothstep(-1.5, -0.2, h) * smoothstep(0.75, 0.35, h)
-        * smoothstep(0.02, 0.05, slope) * smoothstep(0.16, 0.1, slope);
+        * smoothstep(0.035, 0.065, slope) * smoothstep(0.16, 0.1, slope);
     let angle = h * 620.0;
-    let rate = 0.004 * amount * angle.cos() * 620.0;
-    (h + 0.004 * amount * angle.sin(), gx * (1.0 + rate), gz * (1.0 + rate))
+    let rate = 0.003 * amount * angle.cos() * 620.0;
+    (h + 0.003 * amount * angle.sin(), gx * (1.0 + rate), gz * (1.0 + rate))
 }
 
 #[cfg(test)]

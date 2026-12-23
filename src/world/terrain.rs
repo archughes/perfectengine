@@ -279,7 +279,7 @@ impl Terrain {
         for octave in 0..5 {
             let fade = 1.0 - smoothstep(wavelength * 0.22, wavelength * 0.5, spacing);
             // Rock gets its finer detail from ledges and cracks instead.
-            let weight = fade * roughness * if octave > 1 { 1.0 - crag } else { 1.0 };
+            let weight = fade * roughness * (1.0 - crag * if octave > 1 { 1.0 } else { 0.5 });
             if weight > 0.0 {
                 let (value, dx, dz) = lattice_noise(qx / wavelength, qz / wavelength, 40 + octave);
                 height += value * weight * wavelength;
@@ -296,7 +296,7 @@ impl Terrain {
         let blend = |a: Slope, b: Slope, t: f32| (a.0 + (b.0 - a.0) * t, a.1 + (b.1 - a.1) * t, a.2 + (b.2 - a.2) * t);
         let mut surface = (height, gx, gz);
         if crag > 0.0 {
-            surface = blend(surface, shore::crag_relief(x, z, surface, lump, spacing), crag);
+            surface = blend(surface, shore::crag_relief(x, z, surface, lump, spacing), smoothstep(0.1, 0.5, crag));
         }
         if dune > 0.0 {
             let relief = shore::dune_relief(x, z, spacing);
