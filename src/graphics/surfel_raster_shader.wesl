@@ -76,7 +76,8 @@ fn write_coverage(
     let is_translucent = alpha > 0.0 && alpha < 1.0;
 
     if (stage == 0u) {
-        if (alpha >= 1.0) {
+        // Skipping losing fragments saves a contended read-modify-write.
+        if (alpha >= 1.0 && depth_key > opaque_depth) {
             atomicMax(&depth_buffer[index], depth_key);
         }
     } else if (stage == 1u) {
@@ -135,8 +136,14 @@ fn visit_footprint(surfel: TransformedSurfel, local_index: u32, stage: u32) {
     let line_axis = select(axis_v, axis_u, axis_u_length_sq >= axis_v_length_sq);
     let line_length_sq = max(major_length_sq, 1.0e-8);
 
-    let extent_x = min(max(abs(axis_u.x) + abs(axis_v.x), 0.5), uniforms.canvas_width);
-    let extent_y = min(max(abs(axis_u.y) + abs(axis_v.y), 0.5), uniforms.canvas_height);
+    var extent_x = min(max(abs(axis_u.x) + abs(axis_v.x), 0.5), uniforms.canvas_width);
+    var extent_y = min(max(abs(axis_u.y) + abs(axis_v.y), 0.5), uniforms.canvas_height);
+    if (!use_line_support) {
+        // The ellipse's own bounding box, padded against rounding. It holds
+        // the same covered pixels as the parallelogram bound above.
+        extent_x = min(extent_x, sqrt(axis_u.x * axis_u.x + axis_v.x * axis_v.x) + 0.02);
+        extent_y = min(extent_y, sqrt(axis_u.y * axis_u.y + axis_v.y * axis_v.y) + 0.02);
+    }
     let center_x = screen.x;
     let center_y = screen.y;
     let min_x = max(i32(floor(center_x - extent_x)), 0);
@@ -145,7 +152,21 @@ fn visit_footprint(surfel: TransformedSurfel, local_index: u32, stage: u32) {
     let max_y = min(i32(ceil(center_y + extent_y)), i32(uniforms.canvas_height) - 1);
 
     for (var y = min_y; y <= max_y; y = y + 1) {
-        for (var x = min_x; x <= max_x; x = x + 1) {
+        var first_x = min_x;
+        var last_x = max_x;
+        if (!use_line_support) {
+            // Solve the ellipse for this row and visit only that span. The span
+            // is padded, and every pixel still takes the exact test below.
+            let row = f32(y) + 0.5 - center_y;
+            let a = axis_u.y * axis_u.y + axis_v.y * axis_v.y;
+            let b = (axis_u.x * axis_u.y + axis_v.x * axis_v.y) * row;
+            let reach = abs(determinant) * sqrt(max(a - row * row, 0.0));
+            if (a > 0.25) {
+                first_x = max(first_x, i32(ceil(center_x + (b - reach) / a - 0.6)));
+                last_x = min(last_x, i32(floor(center_x + (b + reach) / a - 0.4)));
+            }
+        }
+        for (var x = first_x; x <= last_x; x = x + 1) {
             let delta = vec2<f32>(f32(x) + 0.5 - center_x, f32(y) + 0.5 - center_y);
             var inside = false;
             if (!use_line_support && abs(determinant) > 1.0e-8) {
