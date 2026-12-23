@@ -79,7 +79,9 @@ fn scatter(direction: vec3<f32>, sun: vec3<f32>) -> vec3<f32> {
         previous = next;
         let altitude = max(length(p) - GROUND, 0.0);
         let d = densities(altitude);
-        let light = transmittance(p, sun);
+        // Dust and spray near the horizon redden a low sun beyond what clear
+        // air would do.
+        let light = transmittance(p, sun) * mix(vec3<f32>(1.0, 0.62, 0.3), vec3<f32>(1.0), smoothstep(-0.02, 0.36, sun.y));
         // Cheap stand-in for higher scattering orders: they are nearly
         // isotropic and fade with the local sun elevation.
         let lifted = smoothstep(-0.12, 0.25, dot(normalize(p), sun));

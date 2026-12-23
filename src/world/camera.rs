@@ -1,4 +1,4 @@
-//! Perspective fly/walk camera. Yaw 0 looks towards -z; pitch is positive up.
+//! Perspective free camera. Yaw 0 looks towards -z; pitch is positive up.
 
 use crate::geometry::implicit::Vec3;
 use super::terrain::Terrain;
@@ -45,14 +45,10 @@ impl Camera {
         self.pitch = (self.pitch + pitch).clamp(-1.54, 1.54);
     }
 
-    /// Keeps the camera out of the ground, or glued at eye height when walking.
-    pub fn collide(&mut self, terrain: &Terrain, walking: bool) {
+    /// Keeps the camera out of the ground and the sea.
+    pub fn collide(&mut self, terrain: &Terrain) {
         let ground = terrain.height(self.position.x, self.position.z).max(0.0);
-        if walking {
-            self.position.y = ground + 1.7;
-        } else {
-            self.position.y = self.position.y.max(ground + 0.35);
-        }
+        self.position.y = self.position.y.max(ground + 0.35);
     }
 }
 
@@ -76,12 +72,13 @@ mod tests {
     }
 
     #[test]
-    fn walking_follows_the_ground() {
+    fn the_ground_stops_a_free_camera() {
         let terrain = Terrain::flat(64, 256.0, 5.0);
         let mut camera = Camera::looking_at(Vec3::new(0.0, 50.0, 0.0), Vec3::new(1.0, 50.0, 0.0), 60.0);
-        camera.collide(&terrain, false);
+        camera.collide(&terrain);
         assert_eq!(camera.position.y, 50.0);
-        camera.collide(&terrain, true);
-        assert!((camera.position.y - 6.7).abs() < 1.0e-3);
+        camera.position.y = -3.0;
+        camera.collide(&terrain);
+        assert!((camera.position.y - 5.35).abs() < 1.0e-3);
     }
 }

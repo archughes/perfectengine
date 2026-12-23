@@ -9,12 +9,17 @@
 pub mod app;
 pub mod asset;
 pub mod camera;
+pub mod collide;
 pub mod gpu;
+pub mod hero;
 pub mod noise;
+pub mod play;
+pub mod player;
 pub mod props;
 pub mod renderer;
 pub mod scatter;
 pub mod scenes;
+pub mod sunder;
 pub mod terrain;
 pub mod tree;
 

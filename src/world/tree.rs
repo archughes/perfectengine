@@ -25,11 +25,22 @@ pub enum Species {
     Cherry,
     Snag,
     Bush,
+    /// Bare red trunk under a few flat clouds of needles.
+    Pine,
+    /// Small, many-stemmed, layered and scarlet.
+    Maple,
+    /// A dark green column.
+    Cypress,
+    /// Tall and smooth-barked; every other one is a copper beech.
+    Beech,
+    /// An oak some centuries on: squat, hollow, hung with ivy.
+    Ancient,
 }
 
 impl Species {
-    pub const ALL: [Self; 7] = [
+    pub const ALL: [Self; 12] = [
         Self::Oak, Self::Birch, Self::Spruce, Self::Willow, Self::Cherry, Self::Snag, Self::Bush,
+        Self::Pine, Self::Maple, Self::Cypress, Self::Beech, Self::Ancient,
     ];
 
     pub fn name(self) -> &'static str {
@@ -41,11 +52,24 @@ impl Species {
             Self::Cherry => "cherry",
             Self::Snag => "snag",
             Self::Bush => "bush",
+            Self::Pine => "pine",
+            Self::Maple => "maple",
+            Self::Cypress => "cypress",
+            Self::Beech => "beech",
+            Self::Ancient => "ancient",
         }
     }
 
     pub fn parse(name: &str) -> Option<Self> {
         Self::ALL.into_iter().find(|species| species.name() == name)
+    }
+
+    /// Drops its leaves and joins in the autumn colours.
+    pub fn is_deciduous(self) -> bool {
+        matches!(
+            self,
+            Self::Oak | Self::Birch | Self::Willow | Self::Cherry | Self::Bush | Self::Maple | Self::Beech | Self::Ancient
+        )
     }
 
     fn style(self) -> Style {
@@ -65,10 +89,23 @@ impl Species {
             twig_length: 0.62,
             twig_gravity: 0.1,
             twigs_per_node: 3,
-            leaves_per_meter: 58.0,
+            leaves_per_meter: 50.0,
             leaf: Foliage::Leaf { size: 0.078, aspect: 0.55, color: [0.075, 0.15, 0.028] },
             bark: [0.13, 0.095, 0.065],
             bark_depth: 0.10,
+            stems: 1,
+            tiers: 0,
+            crook: 0.32,
+            lean: 0.14,
+            girth: 1.25,
+            roots: 6,
+            burls: 2,
+            stubs: 2,
+            dead: 0.07,
+            hollow: 0.3,
+            ivy: 0.35,
+            fungi: 0,
+            moss: 0.8,
         };
         match self {
             Self::Oak => oak,
@@ -88,6 +125,16 @@ impl Species {
                 leaf: Foliage::Leaf { size: 0.052, aspect: 0.72, color: [0.11, 0.19, 0.035] },
                 bark: [0.62, 0.6, 0.55],
                 bark_depth: 0.025,
+                stems: 2,
+                crook: 0.2,
+                lean: 0.2,
+                girth: 1.0,
+                roots: 3,
+                burls: 0,
+                stubs: 1,
+                hollow: 0.0,
+                ivy: 0.0,
+                moss: 0.15,
                 pipe_exponent: 2.35,
                 ..oak
             },
@@ -105,6 +152,12 @@ impl Species {
                 leaf: Foliage::Leaf { size: 0.06, aspect: 0.2, color: [0.13, 0.2, 0.05] },
                 bark: [0.15, 0.125, 0.09],
                 bark_depth: 0.12,
+                stems: 2,
+                lean: 0.3,
+                crook: 0.45,
+                girth: 1.5,
+                roots: 8,
+                ivy: 0.1,
                 ..oak
             },
             Self::Cherry => Style {
@@ -121,6 +174,13 @@ impl Species {
                 leaf: Foliage::Blossom { size: 0.03, color: [0.86, 0.5, 0.6] },
                 bark: [0.085, 0.05, 0.045],
                 bark_depth: 0.05,
+                stems: 2,
+                crook: 0.6,
+                lean: 0.25,
+                girth: 1.35,
+                roots: 5,
+                hollow: 0.2,
+                ivy: 0.0,
                 ..oak
             },
             Self::Snag => Style {
@@ -135,6 +195,13 @@ impl Species {
                 leaf: Foliage::None,
                 bark: [0.24, 0.22, 0.2],
                 bark_depth: 0.16,
+                crook: 0.4,
+                lean: 0.25,
+                girth: 1.4,
+                stubs: 5,
+                hollow: 1.0,
+                ivy: 0.4,
+                fungi: 9,
                 ..oak
             },
             Self::Bush => Style {
@@ -150,6 +217,14 @@ impl Species {
                 twig_length: 0.18,
                 leaves_per_meter: 105.0,
                 leaf: Foliage::Leaf { size: 0.032, aspect: 0.6, color: [0.06, 0.125, 0.03] },
+                stems: 4,
+                girth: 1.0,
+                roots: 0,
+                burls: 0,
+                stubs: 0,
+                hollow: 0.0,
+                ivy: 0.0,
+                moss: 0.0,
                 ..oak
             },
             Self::Spruce => Style {
@@ -163,6 +238,156 @@ impl Species {
                 leaf: Foliage::Needle { size: 0.085, color: [0.028, 0.068, 0.03] },
                 bark: [0.15, 0.1, 0.075],
                 bark_depth: 0.08,
+                burls: 0,
+                hollow: 0.0,
+                ivy: 0.0,
+                fungi: 2,
+                moss: 0.4,
+                ..oak
+            },
+            Self::Pine => Style {
+                height: 16.0,
+                crown_base: 0.56,
+                crown_radius: 3.9,
+                crown_power: [0.25, 0.45],
+                attractors: 900,
+                influence: 4.0,
+                kill: 0.62,
+                tropism: 0.02,
+                wander: 0.32,
+                tip_radius: 0.0075,
+                twig_length: 0.36,
+                twig_gravity: -0.12,
+                twigs_per_node: 4,
+                leaves_per_meter: 58.0,
+                leaf: Foliage::Needle { size: 0.074, color: [0.04, 0.11, 0.052] },
+                bark: [0.17, 0.12, 0.09],
+                bark_depth: 0.1,
+                tiers: 4,
+                crook: 0.55,
+                lean: 0.3,
+                girth: 1.1,
+                roots: 7,
+                burls: 0,
+                stubs: 6,
+                dead: 0.16,
+                hollow: 0.0,
+                ivy: 0.0,
+                moss: 0.2,
+                ..oak
+            },
+            Self::Maple => Style {
+                height: 5.4,
+                crown_base: 0.2,
+                crown_radius: 3.5,
+                crown_power: [0.35, 0.45],
+                attractors: 1500,
+                influence: 2.6,
+                kill: 0.4,
+                step: 0.17,
+                tropism: -0.02,
+                wander: 0.3,
+                tip_radius: 0.0045,
+                twig_length: 0.34,
+                twig_gravity: 0.16,
+                leaves_per_meter: 74.0,
+                leaf: Foliage::Leaf { size: 0.041, aspect: 0.9, color: [0.4, 0.032, 0.02] },
+                bark: [0.2, 0.17, 0.14],
+                bark_depth: 0.02,
+                stems: 3,
+                tiers: 5,
+                crook: 0.7,
+                lean: 0.3,
+                girth: 1.2,
+                roots: 5,
+                burls: 0,
+                stubs: 0,
+                hollow: 0.0,
+                ivy: 0.0,
+                ..oak
+            },
+            Self::Cypress => Style {
+                height: 12.5,
+                crown_base: 0.035,
+                crown_radius: 1.05,
+                crown_power: [0.3, 0.6],
+                attractors: 2300,
+                influence: 1.6,
+                kill: 0.33,
+                step: 0.2,
+                tropism: 0.7,
+                wander: 0.1,
+                tip_radius: 0.004,
+                twig_length: 0.3,
+                twig_gravity: -0.3,
+                twigs_per_node: 6,
+                leaves_per_meter: 80.0,
+                leaf: Foliage::Needle { size: 0.066, color: [0.02, 0.055, 0.028] },
+                bark: [0.19, 0.13, 0.1],
+                bark_depth: 0.06,
+                crook: 0.05,
+                lean: 0.03,
+                girth: 1.0,
+                roots: 4,
+                burls: 0,
+                stubs: 0,
+                dead: 0.0,
+                hollow: 0.0,
+                ivy: 0.0,
+                moss: 0.0,
+                ..oak
+            },
+            Self::Beech => Style {
+                height: 17.5,
+                crown_base: 0.26,
+                crown_radius: 5.2,
+                crown_power: [0.4, 0.75],
+                attractors: 1900,
+                kill: 0.95,
+                tropism: 0.26,
+                wander: 0.12,
+                twig_length: 0.7,
+                twig_gravity: 0.2,
+                leaves_per_meter: 46.0,
+                leaf: Foliage::Leaf { size: 0.068, aspect: 0.66, color: [0.1, 0.19, 0.03] },
+                bark: [0.3, 0.3, 0.28],
+                bark_depth: 0.012,
+                stems: 1,
+                crook: 0.12,
+                lean: 0.08,
+                girth: 1.3,
+                roots: 9,
+                burls: 1,
+                stubs: 1,
+                hollow: 0.0,
+                ivy: 0.55,
+                moss: 0.5,
+                ..oak
+            },
+            Self::Ancient => Style {
+                height: 10.5,
+                crown_base: 0.24,
+                crown_radius: 8.2,
+                crown_power: [0.45, 0.5],
+                attractors: 2100,
+                kill: 0.9,
+                tropism: 0.0,
+                wander: 0.42,
+                twigs_per_node: 3,
+                leaves_per_meter: 46.0,
+                bark: [0.15, 0.115, 0.085],
+                bark_depth: 0.13,
+                crook: 0.5,
+                lean: 0.2,
+                girth: 2.5,
+                roots: 11,
+                burls: 9,
+                stubs: 5,
+                dead: 0.3,
+                hollow: 1.0,
+                ivy: 0.7,
+                fungi: 7,
+                moss: 1.0,
                 ..oak
             },
         }
@@ -200,6 +425,68 @@ struct Style {
     leaf: Foliage,
     bark: [f32; 3],
     bark_depth: f32,
+    /// Most trunks a single root may send up.
+    stems: usize,
+    /// Flat storeys the foliage gathers in; 0 fills the whole crown.
+    tiers: usize,
+    /// How far the trunk wanders and leans on its way up.
+    crook: f32,
+    lean: f32,
+    /// Extra thickness of old wood at the foot.
+    girth: f32,
+    roots: usize,
+    burls: usize,
+    /// Broken-off limbs along the trunk, and the share of dead branches.
+    stubs: usize,
+    dead: f32,
+    /// Chance of a hollow in the trunk.
+    hollow: f32,
+    /// Fraction of the height ivy may climb to.
+    ivy: f32,
+    fungi: usize,
+    moss: f32,
+}
+
+/// What happened to one particular tree: no two of a species share it.
+#[derive(Clone, Debug, Default)]
+struct History {
+    lean: Vec3,
+    /// Phases of the trunk's wander and of the crown's uneven outline.
+    phase: [f32; 4],
+    stems: usize,
+    /// Storm damage: sectors of the crown that are missing (azimuth, half
+    /// width, from, to as crown fractions).
+    wounds: Vec<[f32; 4]>,
+    /// Height, azimuth, half width and half height.
+    hollow: Option<[f32; 4]>,
+    /// Height, azimuth, size.
+    burls: Vec<[f32; 3]>,
+    ivy: f32,
+}
+
+impl History {
+    fn new(style: &Style, rng: &mut Rng) -> Self {
+        use std::f32::consts::TAU;
+        let base = style.height * style.crown_base;
+        let heading = rng.unit() * TAU;
+        let lean = style.lean * rng.unit().powf(0.7);
+        Self {
+            lean: Vec3::new(heading.cos(), 0.0, heading.sin()) * lean,
+            phase: std::array::from_fn(|_| rng.unit() * TAU),
+            stems: 1 + rng.index(style.stems),
+            wounds: (0..rng.index(3))
+                .map(|_| {
+                    let from = rng.range(0.0, 0.6);
+                    [rng.unit() * TAU, rng.range(0.35, 0.8), from, from + rng.range(0.25, 0.5)]
+                })
+                .collect(),
+            hollow: (rng.unit() < style.hollow).then(|| {
+                [base * rng.range(0.25, 0.6), rng.unit() * TAU, rng.range(0.3, 0.55), rng.range(0.16, 0.42)]
+            }),
+            burls: (0..style.burls).map(|_| [base * rng.range(0.1, 1.1), rng.unit() * TAU, rng.range(0.1, 0.3)]).collect(),
+            ivy: style.ivy * style.height * rng.unit(),
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -210,6 +497,10 @@ pub struct Joint {
     pub radius: f32,
     /// Carries foliage.
     pub twig: bool,
+    /// Creeps along the ground.
+    pub root: bool,
+    /// Thickness it had before whatever broke it, or at least must have.
+    burden: f32,
     /// Stable identity: the same shoot keeps its leaves at every age.
     pub key: u32,
 }
@@ -221,14 +512,25 @@ pub struct Skeleton {
     style: Style,
     species: Species,
     seed: u64,
+    history: History,
 }
 
 impl Skeleton {
     pub fn grow(species: Species, seed: u64) -> Self {
-        let style = species.style();
+        let mut style = species.style();
         let mut rng = Rng::new(seed ^ ((species as u64) << 32));
         let scale = rng.range(0.85, 1.15);
-        let mut skeleton = Self { joints: Vec::new(), style, species, seed };
+        let history = History::new(&style, &mut rng);
+        // Proportions and leaf colour run in families, but loosely.
+        style.crown_radius *= rng.range(0.82, 1.18);
+        if let Foliage::Leaf { color, .. } = &mut style.leaf {
+            if species == Species::Beech && seed % 2 == 1 {
+                *color = [0.11, 0.026, 0.03];
+            }
+            let warm = rng.range(0.8, 1.25);
+            *color = [color[0] * warm, color[1], color[2] / warm];
+        }
+        let mut skeleton = Self { joints: Vec::new(), style, species, seed, history };
         skeleton.push(Vec3::ZERO, 0, false);
         if species == Species::Spruce {
             skeleton.grow_whorls(&mut rng);
@@ -251,7 +553,7 @@ impl Skeleton {
         } else {
             self.joints.len() as u32
         };
-        self.joints.push(Joint { position, parent: parent as u32, radius: 0.0, twig, key });
+        self.joints.push(Joint { position, parent: parent as u32, radius: 0.0, twig, key, root: false, burden: 0.0 });
         self.joints.len() - 1
     }
 
@@ -263,29 +565,59 @@ impl Skeleton {
             let t = a / (a + b);
             t.powf(a) * (1.0 - t).powf(b)
         };
+        let history = self.history.clone();
+        let shift: Vec<Vec3> = (0..style.tiers.max(1))
+            .map(|_| Vec3::new(rng.signed(), 0.0, rng.signed()) * (style.crown_radius * 0.3))
+            .collect();
         let mut attractors: Vec<Vec3> = Vec::with_capacity(style.attractors);
         while attractors.len() < style.attractors {
-            let t = rng.unit();
+            let mut t = rng.unit();
+            let mut aside = Vec3::ZERO;
+            if style.tiers > 0 {
+                let tier = (t * style.tiers as f32) as usize;
+                t = ((tier as f32 + 0.5 + 0.2 * rng.signed()) / style.tiers as f32).clamp(0.01, 0.99);
+                aside = shift[tier.min(style.tiers - 1)];
+            }
             let [a, b] = style.crown_power;
             let radius = style.crown_radius * t.powf(a) * (1.0 - t).powf(b) / peak;
             // Bias towards the crown surface, where the light is.
             let ring = radius * rng.unit().powf(0.42);
             let angle = rng.unit() * std::f32::consts::TAU;
-            let p = Vec3::new(ring * angle.cos(), base + t * (style.height - base), ring * angle.sin());
+            let torn = history.wounds.iter().any(|&[at, half, low, high]| {
+                (low..high).contains(&t) && wrapped(angle - at).abs() < half && ring > 0.3 * radius
+            });
+            if torn {
+                continue;
+            }
+            let uneven = 1.0 + 0.22 * (angle * 2.0 + history.phase[2]).sin() + 0.14 * (angle * 3.0 + history.phase[3]).sin();
+            let ring = ring * if style.tropism < 0.6 { uneven } else { 1.0 };
+            let y = base + t * (style.height - base);
+            let p = Vec3::new(ring * angle.cos(), y, ring * angle.sin()) + aside + history.lean * y;
             // Noise carves the envelope into separate leaf masses.
             if value3(p * (2.4 / style.crown_radius) + Vec3::new(self.seed as f32 % 97.0, 0.0, 0.0), 0, 11) > -0.28 {
                 attractors.push(p);
             }
         }
 
-        // Trunk: climb to the crown base with a gentle lean.
-        let lean = rng.unit() * std::f32::consts::TAU;
-        let mut heading = Vec3::new(lean.cos() * 0.12, 1.0, lean.sin() * 0.12);
-        let mut tip = 0;
-        while self.joints[tip].position.y < base {
-            heading = (heading + rng.direction() * (style.wander * 0.35) + UP * 0.08).normalized_or(UP);
-            tip = self.push(self.joints[tip].position + heading * style.step, tip, false);
+        // Trunks climb to the crown base, each in its own crooked way.
+        let mut trunk = Vec::new();
+        for stem in 0..history.stems {
+            let around = history.phase[1] + stem as f32 / history.stems as f32 * std::f32::consts::TAU;
+            let apart = if history.stems > 1 { 0.42 } else { 0.0 };
+            let outward = Vec3::new(around.cos(), 0.0, around.sin()) * apart;
+            let mut heading = (UP + outward * 1.6).normalized_or(UP);
+            let mut tip = 0;
+            while self.joints[tip].position.y < base {
+                let y = self.joints[tip].position.y * 9.0 / style.height + stem as f32 * 2.0;
+                let sway = Vec3::new((y * 1.1 + history.phase[0]).sin(), 0.0, (y * 0.83 + history.phase[1]).cos()) * style.crook;
+                let wanted = UP + history.lean + outward + sway;
+                heading = (heading.lerp(wanted, 0.35) + rng.direction() * (style.wander * 0.2)).normalized_or(UP);
+                tip = self.push(self.joints[tip].position + heading * style.step, tip, false);
+                trunk.push(tip);
+            }
         }
+        self.spread_roots(rng);
+        self.break_limbs(&trunk, rng);
 
         // (nearest joint, squared distance) per attractor, updated incrementally:
         // only joints born in the last round can improve it.
@@ -294,7 +626,7 @@ impl Skeleton {
         for _ in 0..400 {
             let born = self.joints.len();
             for (attractor, best) in attractors.iter().zip(&mut nearest) {
-                for index in fresh..born {
+                for index in (fresh..born).filter(|&index| self.joints[index].burden == 0.0) {
                     let delta = *attractor - self.joints[index].position;
                     let distance = delta.dot(delta);
                     if distance < best.1 {
@@ -357,6 +689,44 @@ impl Skeleton {
         }
     }
 
+    /// Roots that surface around the foot before they dive.
+    fn spread_roots(&mut self, rng: &mut Rng) {
+        let size = self.style.height / 13.0 * self.style.girth;
+        for index in 0..self.style.roots {
+            let mut heading = (index as f32 + 0.6 * rng.unit()) / self.style.roots as f32 * std::f32::consts::TAU;
+            let thick = rng.range(0.045, 0.085) * size;
+            let steps = 5 + rng.index(7);
+            let mut tip = 0;
+            for step in 0..steps {
+                let s = (step + 1) as f32 / steps as f32;
+                heading += rng.signed() * 0.45;
+                let from = self.joints[tip].position;
+                let y = thick * (1.3 * (1.0 - s) - 2.2 * s * s);
+                let next = Vec3::new(from.x + heading.cos() * 0.24, y, from.z + heading.sin() * 0.24);
+                tip = self.push(next, tip, false);
+                let joint = &mut self.joints[tip];
+                (joint.root, joint.burden) = (true, thick * (1.0 - 0.8 * s));
+            }
+        }
+    }
+
+    /// Limbs that snapped off long ago leave jagged stubs on the trunk.
+    fn break_limbs(&mut self, trunk: &[usize], rng: &mut Rng) {
+        let size = self.style.height / 13.0;
+        for _ in 0..if trunk.len() < 6 { 0 } else { rng.index(self.style.stubs + 1) } {
+            let from = trunk[trunk.len() / 3 + rng.index(trunk.len() - trunk.len() / 3)];
+            let angle = rng.unit() * std::f32::consts::TAU;
+            let mut heading = Vec3::new(angle.cos(), rng.range(-0.1, 0.6), angle.sin());
+            let thick = rng.range(0.03, 0.075) * size;
+            let mut tip = from;
+            for step in 0..2 + rng.index(4) {
+                heading = (heading + rng.direction() * 0.3).normalized_or(UP);
+                tip = self.push(self.joints[tip].position + heading * (0.2 * size), tip, false);
+                self.joints[tip].burden = thick * (1.0 - 0.08 * step as f32);
+            }
+        }
+    }
+
     /// Adds the fine leafy shoots space colonization is too coarse to resolve.
     fn sprout_twigs(&mut self) {
         let style = self.style;
@@ -367,12 +737,26 @@ impl Skeleton {
             let parent = self.joints[index].parent as usize;
             tip_distance[parent] = tip_distance[parent].max(tip_distance[index] + 1);
         }
+        // The longest child carries a branch on; the others fork off it.
+        let mut heir = vec![0usize; woody];
+        for index in 1..woody {
+            let parent = self.joints[index].parent as usize;
+            if heir[parent] == 0 || tip_distance[heir[parent]] < tip_distance[index] {
+                heir[parent] = index;
+            }
+        }
+        let mut dead = vec![false; woody];
         let segments = (style.twig_length / 0.16).ceil().max(2.0) as usize;
         for index in 1..woody {
-            if tip_distance[index] > 9 {
+            let base = self.joints[index];
+            // A side branch may have died; everything beyond it did too.
+            let parent = base.parent as usize;
+            let branches = heir[parent] != index;
+            let fate = hash3(base.key as i32, 5, 2, self.seed as u32) as f32 / u32::MAX as f32;
+            dead[index] = dead[parent] || branches && tip_distance[index] > 3 && fate < style.dead;
+            if tip_distance[index] > 9 || base.burden > 0.0 || dead[index] {
                 continue;
             }
-            let base = self.joints[index];
             let along = (base.position - self.joints[base.parent as usize].position).normalized_or(UP);
             let side = along.any_perpendicular();
             let other = along.cross(side);
@@ -400,11 +784,14 @@ impl Skeleton {
         let mut tip = 0;
         let mut trunk = vec![0usize];
         while self.joints[tip].position.y < style.height {
-            let drift = Vec3::new(rng.signed(), 0.0, rng.signed()) * (style.wander * 0.35);
+            let drift = Vec3::new(rng.signed(), 0.0, rng.signed()) * (style.wander * 0.35) + self.history.lean * 0.3;
             tip = self.push(self.joints[tip].position + UP * style.step + drift * style.step, tip, false);
             trunk.push(tip);
         }
+        self.spread_roots(rng);
+        self.break_limbs(&trunk[..trunk.len() / 5], rng);
         let mut spin = 0.0f32;
+        let wounds = self.history.wounds.clone();
         for &joint in &trunk {
             let t = self.joints[joint].position.y / style.height;
             if t < style.crown_base || t > 0.995 {
@@ -416,7 +803,10 @@ impl Skeleton {
                 * smoothstep(-0.12, 0.12, crown);
             for _ in 0..3 {
                 spin += 2.399_963;
-                let length = reach * rng.range(0.65, 1.1) + 0.18;
+                let torn = wounds.iter().any(|&[at, half, low, high]| {
+                    (low..high).contains(&crown) && wrapped(spin - at).abs() < half
+                });
+                let length = (reach * rng.range(0.6, 1.12) + 0.18) * if torn { 0.35 } else { 1.0 };
                 let outward = Vec3::new(spin.cos(), 0.0, spin.sin());
                 // Lower boughs sag under their own weight, upper ones reach up.
                 let mut slope = 0.55 * crown - 0.18 + rng.signed() * 0.1;
@@ -451,14 +841,17 @@ impl Skeleton {
         let exponent = self.style.pipe_exponent;
         let mut load = vec![0.0f32; self.joints.len()];
         for index in (0..self.joints.len()).rev() {
-            if load[index] == 0.0 {
-                load[index] = self.style.tip_radius.powf(exponent);
-            }
+            load[index] = load[index].max(self.style.tip_radius.max(self.joints[index].burden).powf(exponent));
             self.joints[index].radius = load[index].powf(1.0 / exponent);
             if index > 0 {
                 let parent = self.joints[index].parent as usize;
                 load[parent] += load[index];
             }
+        }
+        // Old wood keeps thickening long after the crown stops growing.
+        let foot = self.joints[0].radius;
+        for joint in self.joints.iter_mut().filter(|joint| !joint.root) {
+            joint.radius *= 1.0 + (self.style.girth - 1.0) * (joint.radius / foot).min(1.0);
         }
     }
 
@@ -497,7 +890,9 @@ impl Skeleton {
         let mut rng = Rng::new(self.seed ^ 0x5EED_BA5E);
         let mut surfels = Vec::new();
         self.skin_limbs(&mut rng, &mut surfels);
+        self.grow_fungi(&mut rng, &mut surfels);
         let first_leaf = surfels.len();
+        self.climb_ivy(&mut rng, &mut surfels);
         self.skin_foliage(&mut surfels);
         bake_canopy_occlusion(&mut surfels, first_leaf);
         surfels
@@ -584,7 +979,11 @@ impl Skeleton {
                     let (offset, slope, crevice) = self.bark_relief(center, radial, distance, angle, limb_radius);
                     let mut spread = limb_radius + offset;
                     let mut normal = radial;
+                    let mut shade = 1.0;
                     if is_trunk {
+                        let (relief, dark) = self.scars(center.y, radial, limb_radius);
+                        spread += relief;
+                        shade = dark;
                         let lobes = 0.55 + 0.45 * (angle * 5.0 + self.seed as f32).sin();
                         spread += limb_radius * 1.25 * reach * lobes;
                         normal = (radial + axis * (0.9 * reach)).normalized_or(radial);
@@ -597,12 +996,12 @@ impl Skeleton {
                         tangent: axis,
                         radius: along,
                         aspect: (across / along).clamp(0.05, 1.0),
-                        color: self.bark_color(center, distance, angle, crevice, limb_radius),
+                        color: self.bark_color(center, distance, angle, crevice, limb_radius, if is_trunk { 0.0 } else { radial.y }).map(|c| c * shade),
                         material: Material::Bark,
                         shape: Shape::Disc,
                         closed: true,
                         flex: self.flex(center, limb_radius, height),
-                        ao: 1.0 - 0.65 * crevice,
+                        ao: (1.0 - 0.65 * crevice) * shade.min(1.0).sqrt(),
                     });
                 }
             }
@@ -619,13 +1018,16 @@ impl Skeleton {
                     let radial = across * angle.cos() + side * angle.sin();
                     for along in [0.25, 0.75] {
                         let center = p1.lerp(p2, along);
+                        if is_trunk && self.scars(center.y, radial, radius * 1.1).0 < -0.02 * radius {
+                            continue;
+                        }
                         surfels.push(SourceSurfel {
                             position: center + radial * core,
                             normal: radial,
                             tangent: axis,
                             radius: size,
                             aspect: (radius * 0.4 / size).clamp(0.05, 1.0),
-                            color: self.bark_color(center, travelled, angle, 0.3, radius),
+                            color: self.bark_color(center, travelled, angle, 0.3, radius, 0.0),
                             material: Material::Bark,
                             shape: Shape::Disc,
                             closed: true,
@@ -636,6 +1038,127 @@ impl Skeleton {
                 }
             }
             travelled += length;
+        }
+        // A broken end shows splintered, weathered wood.
+        let (end, radius) = limb[limb.len() - 1];
+        if radius > 0.02 {
+            let axis = (end - limb[limb.len() - 2].0).normalized_or(UP);
+            let across = axis.any_perpendicular();
+            let side = axis.cross(across);
+            for _ in 0..((radius / 0.007).powi(2) * 3.0) as usize {
+                let (r, angle) = (radius * rng.unit().sqrt(), rng.unit() * std::f32::consts::TAU);
+                let at = across * (r * angle.cos()) + side * (r * angle.sin());
+                let splinter = radius * (0.9 * value3(at * 60.0 + end, 0, 51).max(-0.4) - 0.3 * r / radius);
+                let shade = rng.range(0.6, 1.1);
+                surfels.push(SourceSurfel {
+                    flex: self.flex(end, radius, height),
+                    ..SourceSurfel::disc(
+                        end + at + axis * splinter, (axis + rng.direction() * 0.5).normalized_or(axis), 0.011,
+                        [0.34 * shade, 0.27 * shade, 0.19 * shade], Material::Bark,
+                    )
+                });
+            }
+        }
+    }
+
+    /// Hollows and burls: how far they move the trunk's surface, and how much
+    /// light is left there.
+    fn scars(&self, y: f32, radial: Vec3, radius: f32) -> (f32, f32) {
+        let azimuth = radial.z.atan2(radial.x);
+        let mut relief = 0.0;
+        for &[height, at, size] in &self.history.burls {
+            let d = ((y - height) / size).powi(2) + (wrapped(azimuth - at) * radius / size).powi(2);
+            relief += size * 0.55 * (-2.2 * d).exp();
+        }
+        let mut light = 1.0;
+        if let Some([height, at, wide, tall]) = self.history.hollow {
+            let d = ((y - height) / tall).powi(2) + (wrapped(azimuth - at) / wide).powi(2);
+            if d < 1.0 {
+                relief -= radius * 0.62 * (1.0 - d).powf(0.35);
+                light = 0.1 + 0.5 * d.powi(4);
+            } else {
+                // Bark rolls over the edge of the wound.
+                relief += radius * 0.14 * smoothstep(1.9, 1.1, d);
+            }
+        }
+        (relief, light)
+    }
+
+    /// Ivy: evergreen leaves that hug the wood on the side they started from.
+    fn climb_ivy(&self, rng: &mut Rng, surfels: &mut Vec<SourceSurfel>) {
+        let top = self.history.ivy;
+        if top < 0.8 {
+            return;
+        }
+        let height = self.height();
+        for joint in self.joints.iter().skip(1).filter(|joint| !joint.twig && !joint.root && joint.radius > 0.05) {
+            let start = self.joints[joint.parent as usize];
+            let span = joint.position - start.position;
+            let axis = span.normalized_or(UP);
+            let across = axis.any_perpendicular();
+            let side = axis.cross(across);
+            let area = span.length() * joint.radius * std::f32::consts::TAU;
+            for _ in 0..(area * 1500.0) as usize {
+                let t = rng.unit();
+                let center = start.position + span * t;
+                let angle = rng.unit() * std::f32::consts::TAU;
+                let radial = across * angle.cos() + side * angle.sin();
+                let toward = (radial.z.atan2(radial.x) - self.history.phase[0]).cos();
+                let cover = 0.5 * toward + 0.9 * value3(center * 1.7 + radial * 0.8, 0, 61) + 0.9 * (1.0 - center.y / top);
+                if center.y > top || cover < 0.25 + 0.4 * rng.unit() {
+                    continue;
+                }
+                let radius = start.radius + (joint.radius - start.radius) * t;
+                let flare = 1.0 * (-center.y / (radius * 2.6)).exp();
+                let shade = rng.range(0.55, 1.5);
+                let normal = (radial + rng.direction() * 0.45 + UP * 0.25).normalized_or(radial);
+                let down = -UP + rng.direction() * 0.6;
+                surfels.push(SourceSurfel {
+                    tangent: (down - normal * down.dot(normal)).normalized_or(axis),
+                    aspect: 0.85,
+                    shape: Shape::Leaf,
+                    closed: false,
+                    flex: self.flex(center, radius, height) + 0.02,
+                    ..SourceSurfel::disc(
+                        center + radial * (radius * (1.04 + flare) + 0.02 + 0.03 * rng.unit()), normal, rng.range(0.024, 0.044),
+                        [0.03 * shade, 0.075 * shade, 0.022 * shade], Material::Needle,
+                    )
+                });
+            }
+        }
+    }
+
+    /// Shelf fungi on wood that is past caring.
+    fn grow_fungi(&self, rng: &mut Rng, surfels: &mut Vec<SourceSurfel>) {
+        let trunk: Vec<usize> = (1..self.joints.len().min(60))
+            .filter(|&index| self.joints[index].parent as usize + 1 == index && !self.joints[index].root && self.joints[index].burden == 0.0)
+            .filter(|&index| (0.25..3.2).contains(&self.joints[index].position.y))
+            .collect();
+        if trunk.is_empty() {
+            return;
+        }
+        let home = rng.unit() * std::f32::consts::TAU;
+        for _ in 0..self.style.fungi {
+            let joint = self.joints[trunk[rng.index(trunk.len())]];
+            let at = home + rng.signed() * 0.9;
+            let out = Vec3::new(at.cos(), 0.0, at.sin());
+            let side = Vec3::new(-at.sin(), 0.0, at.cos());
+            let size = rng.range(0.06, 0.17);
+            let root = joint.position + UP * (0.15 * rng.signed()) + out * (joint.radius * 0.96);
+            for index in 0..420 {
+                let r = ((index as f32 + 0.5) / 420.0).sqrt();
+                let angle = index as f32 * 2.399_963;
+                let (a, b) = (r * angle.cos(), r * angle.sin());
+                let top = index % 2 == 0;
+                let dome = 0.32 * size * (1.0 - r * r) * if top { 1.0 } else { -0.35 };
+                let band = 0.75 + 0.25 * (r * 21.0).sin();
+                let color = if !top || r > 0.93 { [0.62, 0.55, 0.42] } else { mix3([0.36, 0.17, 0.07], [0.55, 0.4, 0.22], r).map(|c| c * band) };
+                surfels.push(SourceSurfel::disc(
+                    root + side * (a * size) + out * (b * size * 0.9) + UP * dome,
+                    (UP * if top { 1.0 } else { -1.0 } + (side * a + out * b) * (0.6 * r)).normalized_or(UP),
+                    size * 0.075, color, Material::Bark,
+                ));
+            }
         }
     }
 
@@ -658,9 +1181,15 @@ impl Skeleton {
         (depth * (here - 0.6), slope.clamp(-1.2, 1.2), (0.75 - here).clamp(0.0, 1.0))
     }
 
-    fn bark_color(&self, center: Vec3, distance: f32, angle: f32, crevice: f32, radius: f32) -> [f32; 3] {
+    fn bark_color(&self, center: Vec3, distance: f32, angle: f32, crevice: f32, radius: f32, up: f32) -> [f32; 3] {
         let mottle = 1.0 + 0.3 * fbm3(center * 5.0 + Vec3::new(angle.cos(), distance * 2.0, angle.sin()), 3, 41);
-        let mut color = self.style.bark.map(|c| c * mottle * (1.0 - 0.6 * crevice));
+        let mut bark = self.style.bark;
+        if self.species == Species::Pine {
+            // Plates flake off higher up and bare the red bark.
+            let bare = smoothstep(0.22, 0.42, center.y / self.style.height + 0.12 * mottle - 0.12);
+            bark = mix3(bark, [0.43, 0.18, 0.065], bare);
+        }
+        let mut color = bark.map(|c| c * mottle * (1.0 - 0.6 * crevice));
         if self.species == Species::Birch {
             // Dark lenticels: thin horizontal dashes, plus a dark craggy foot.
             let dash = value3(Vec3::new(angle.cos() * 2.2, distance * 17.0, angle.sin() * 2.2), 0, 77);
@@ -675,6 +1204,9 @@ impl Skeleton {
             // Moss and lichen settle on one side of the lower trunk.
             let moss = smoothstep(0.1, 0.5, fbm3(center * 2.0 + Vec3::new(0.0, 0.0, angle.sin()), 3, 91) + 0.35 * angle.cos())
                 * smoothstep(4.5, 0.3, center.y);
+            // It also carpets the tops of old limbs.
+            let carpet = smoothstep(0.25, 0.8, up + 0.5 * fbm3(center * 3.0, 2, 93));
+            let moss = moss.max(carpet) * self.style.moss.min(1.0);
             color = [
                 color[0] * (1.0 - moss) + 0.06 * moss,
                 color[1] * (1.0 - moss) + 0.1 * moss,
@@ -740,6 +1272,16 @@ impl Skeleton {
             }
         }
     }
+}
+
+fn mix3(a: [f32; 3], b: [f32; 3], t: f32) -> [f32; 3] {
+    std::array::from_fn(|c| a[c] + (b[c] - a[c]) * t)
+}
+
+/// An angle brought into (-pi, pi].
+fn wrapped(angle: f32) -> f32 {
+    let turns = angle / std::f32::consts::TAU;
+    (turns - turns.round()) * std::f32::consts::TAU
 }
 
 fn catmull_rom(p0: Vec3, p1: Vec3, p2: Vec3, p3: Vec3, t: f32) -> (Vec3, Vec3) {

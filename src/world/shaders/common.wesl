@@ -14,6 +14,11 @@ const MAT_PETAL = 5u;
 const MAT_GLOW = 6u;
 const MAT_TERRAIN = 7u;
 const MAT_GRASS = 8u;
+const MAT_METAL = 9u;
+const MAT_SILK = 10u;
+const MAT_PLASMA = 11u;
+// Set beside the material when the G-buffer carries a motion vector.
+const MATERIAL_MOVING = 128u;
 
 const VIEW_ORTHO = 1u;
 // Shadow views that drop casters whose shadow cannot reach the camera frustum,
@@ -62,6 +67,14 @@ struct Globals {
     season: vec4<f32>,
     // Instances, terrain root tiles, frame index, debug mode.
     counts: vec4<u32>,
+    // Character position; w: its speed, 0 when absent.
+    hero: vec4<f32>,
+    // Point trailing the character; w: strength of the air it stirs up.
+    wake: vec4<f32>,
+    // Seconds since the last frame, snow cells to draw.
+    drift: vec4<f32>,
+    // Centre of a blast wave on the ground; w: how far it has travelled.
+    shock: vec4<f32>,
     // Offsets of the terrain bound pyramid levels.
     bound_levels: array<vec4<u32>, 3>,
     // offset, width, height of each hierarchical-depth level.
@@ -88,8 +101,20 @@ struct Instance {
     root: u32,
     seed: u32,
     flags: u32,
-    padding: u32,
+    // CUT instances: first cut record among the nodes, count from bit 26.
+    cuts: u32,
 };
+
+const INSTANCE_LEAFY = 1u;
+const INSTANCE_BLOSSOM = 2u;
+const INSTANCE_KEEPS_LEAVES = 4u;
+const INSTANCE_MOVING = 8u;
+const INSTANCE_CLOTH = 16u;
+const INSTANCE_CUT = 32u;
+const INSTANCE_HIDDEN = 64u;
+const INSTANCE_GHOST = 128u;
+// Movers have last frame's copy of themselves this many records further on.
+const LIVE_CAPACITY = 320u;
 
 fn hash_u32(value: u32) -> u32 {
     var h = value * 747796405u + 2891336453u;

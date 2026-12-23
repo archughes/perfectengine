@@ -5,7 +5,7 @@ use async_std::task::block_on;
 use perfectengine::world::{
     camera::Camera,
     gpu::Gpu,
-    renderer::{Environment, FrameStats, Quality, WorldRenderer},
+    renderer::{Environment, FrameStats, Live, Quality, WorldRenderer},
     scenes::{Scene, World},
 };
 
@@ -29,7 +29,7 @@ fn render(world: &World, camera: &Camera, quality: Quality, atomic64: bool) -> O
     let environment = Environment { hour: 14.0, ..Environment::default() };
     let mut image = Vec::new();
     for _ in 0..4 {
-        let encoder = renderer.render(camera, &environment, &[], false);
+        let encoder = renderer.render(camera, &environment, &Live::default(), false);
         renderer.submit(encoder);
         image = renderer.read_image().unwrap();
     }

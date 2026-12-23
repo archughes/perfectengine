@@ -6,6 +6,8 @@ import super::common::{
     View, Globals, ClusterNode, Instance, TAU, VIEW_ORTHO,
     MAT_LEAF, MAT_PETAL, MAT_TERRAIN, MAT_GRASS, MAT_BARK, MAT_NEEDLE, MAT_ROCK,
     hash_u32, hash_cell, unit, unit2, unit4, noise2, fbm2, oct_decode, rotate,
+    INSTANCE_LEAFY, INSTANCE_BLOSSOM, INSTANCE_KEEPS_LEAVES, INSTANCE_MOVING, INSTANCE_CLOTH, INSTANCE_CUT, INSTANCE_GHOST,
+    LIVE_CAPACITY, MAT_PLASMA,
 };
 
 @group(0) @binding(0) var<uniform> globals: Globals;
@@ -17,12 +19,18 @@ import super::common::{
 @group(0) @binding(6) var terrain_hermite: texture_2d<f32>;
 @group(0) @binding(7) var terrain_maps: texture_2d<f32>;
 @group(0) @binding(8) var linear_clamp: sampler;
+// Where `surfels` stops, in case one binding cannot hold them all.
+@group(0) @binding(9) var<storage, read> more_surfels: array<vec4<u32>>;
 
 // Cluster entries whose first word has the top bit set are procedural:
 // bits 0..8 quadtree level, bits 8..16 kind; the second word is the cell.
 const PROCEDURAL = 0x80000000u;
 const KIND_TERRAIN = 0u;
 const KIND_GRASS = 1u;
+// Second word is the tree they fall from; bits 0..8 a batch number.
+const KIND_LEAVES = 2u;
+// Second word is a cell of the box of snow that travels with the camera.
+const KIND_SNOW = 3u;
 
 struct Surfel {
     position: vec3<f32>,
@@ -30,7 +38,8 @@ struct Surfel {
     // Semi-axes of the ellipse; zero length means "do not draw".
     axis_u: vec3<f32>,
     axis_v: vec3<f32>,
-    // material | shape << 4 | closed << 7
+    // material | shape << 4 | closed << 7, and for see-through surfels a
+    // layer number << 8 | opacity << 16
     kind_bits: u32,
 };
 
@@ -121,12 +130,66 @@ fn empty_surfel() -> Surfel {
 }
 
 const ROOT_MINIMUM = 16.0;
+const SHAPE_SHEER = 4u;
+
+// ------------------------------------------------------- cuts and cloth
+
+// Relief of a broken stone face; `crack` in sunder.rs is the same function.
+fn crack(p: vec3<f32>) -> f32 {
+    return 0.05 * noise2(vec2<f32>(p.x + 0.7 * p.y, p.z - 0.6 * p.y) * 3.1, 77u).x;
+}
+
+// Distance of an asset-space point from the part of the asset that is left;
+// positive means cut away. Cut records are nodes in disguise: `center` and
+// `bound_radius` hold the plane, `origin` and `extent` the sphere it stops at.
+fn cut_away(instance: Instance, p: vec3<f32>) -> f32 {
+    if ((instance.flags & INSTANCE_CUT) == 0u) {
+        return -1.0;
+    }
+    let first = instance.cuts & 0x3ffffffu;
+    var away = -1.0e6;
+    for (var i = 0u; i < (instance.cuts >> 26u); i++) {
+        let cut = nodes[first + i];
+        var side = cut.bound_radius - dot(cut.center, p);
+        if (cut.child_offset != 0u) {
+            side += crack(p);
+        }
+        let region = max(side, length(p - cut.origin) - cut.extent);
+        away = max(away, select(-region, region, cut.surfel_offset != 0u));
+    }
+    return away;
+}
+
+fn cloth_bend(instance: Instance) -> vec2<f32> {
+    return unpack2x16snorm(instance.seed) * 4.0;
+}
+
+// Panels hang along -y from their anchor and curve away quadratically, with
+// folds that travel down towards the hem.
+fn drape(p: vec3<f32>, bend: vec2<f32>, time: f32) -> vec3<f32> {
+    let t = max(-p.y, 0.0);
+    let swing = dot(bend, bend) * t * t;
+    // Two waves chase each other to the hem, out of step across the width.
+    let loose = t * smoothstep(0.0, 0.35, t) * (0.045 + 0.05 * min(length(bend), 1.5));
+    let first = sin(t * 7.0 - time * 3.7 + p.x * 11.0);
+    let second = sin(t * 12.0 - time * 5.9 - p.x * 17.0 + p.z * 9.0);
+    let ripple = vec2<f32>(0.45 * first - 0.3 * second, 0.75 * first + 0.4 * second) * loose;
+    return vec3<f32>(p.x + bend.x * t * t + ripple.x, p.y * (1.0 - 0.6 * min(swing, 0.8)), p.z + bend.y * t * t + ripple.y);
+}
 
 // How many footprint-sized surfels it takes to cover a whole asset's area.
 fn root_need(entry: vec2<u32>, footprint: f32) -> f32 {
     let node = nodes[entry.y];
     let ratio = node.lod_radius * instances[entry.x].scale / max(footprint, 1.0e-6);
     return f32(node.counts & 0xffu) * min(ratio * ratio, 1.0);
+}
+
+fn stored_surfel(slot: u32) -> vec4<u32> {
+    let bank = arrayLength(&surfels);
+    if (slot < bank) {
+        return surfels[slot];
+    }
+    return more_surfels[slot - bank];
 }
 
 fn asset_surfel(entry: vec2<u32>, index: u32, footprint: f32) -> Surfel {
@@ -149,11 +212,11 @@ fn asset_surfel(entry: vec2<u32>, index: u32, footprint: f32) -> Surfel {
         grow = sqrt(f32(count) / max(need, 1.0e-3));
     }
     let slot = node.surfel_offset + index;
-    let word = surfels[slot];
+    let word = stored_surfel(slot);
     let kind_bits = (word.w >> 8u) & 0xffu;
     let material = kind_bits & 15u;
     if (material == MAT_LEAF || material == MAT_PETAL) {
-        let keep = select(globals.ground.w, 1.0, material == MAT_PETAL);
+        let keep = select(globals.ground.w, 1.0, material == MAT_PETAL || (instance.flags & INSTANCE_KEEPS_LEAVES) != 0u);
         if (unit(hash_u32(slot ^ instance.seed)) > keep) {
             return empty_surfel();
         }
@@ -169,7 +232,21 @@ fn asset_surfel(entry: vec2<u32>, index: u32, footprint: f32) -> Surfel {
     let angle = f32(word.w & 0xffu) * (TAU / 256.0);
     var tangent = frame_u * cos(angle) + frame_v * sin(angle);
 
-    var position = instance.position + rotate(instance.rotation, node.origin + q * node.extent) * instance.scale;
+    var local = node.origin + q * node.extent;
+    if (cut_away(instance, local) > 0.0) {
+        return empty_surfel();
+    }
+    if ((instance.flags & INSTANCE_CLOTH) != 0u) {
+        let bend = cloth_bend(instance);
+        let t = max(-local.y, 0.0);
+        // Slope of the curve per metre of height turns normals and grain.
+        let slope = -2.0 * t * bend;
+        normal = normalize(normal - vec3<f32>(0.0, slope.x * normal.x + slope.y * normal.z, 0.0));
+        tangent += vec3<f32>(slope.x, 0.0, slope.y) * tangent.y;
+        tangent = normalize(tangent - normal * dot(tangent, normal));
+        local = drape(local, bend, globals.wind.w);
+    }
+    var position = instance.position + rotate(instance.rotation, local) * instance.scale;
     normal = rotate(instance.rotation, normal);
     tangent = rotate(instance.rotation, tangent);
     if (flex > 0.0 && globals.wind.z > 0.0) {
@@ -186,6 +263,17 @@ fn asset_surfel(entry: vec2<u32>, index: u32, footprint: f32) -> Surfel {
     }
     let radius = decode_radius(word.z) * instance.scale * grow;
     let aspect = f32(word.z >> 24u) / 255.0;
+    if ((instance.flags & INSTANCE_GHOST) != 0u) {
+        return Surfel(position, normal, tangent * radius, cross(normal, tangent) * (radius * aspect),
+            MAT_PLASMA | (SHAPE_SHEER << 4u) | ((entry.x & 0xffu) << 8u) | ((instance.flags >> 24u) << 16u));
+    }
+    if (((kind_bits >> 4u) & 7u) == SHAPE_SHEER) {
+        return Surfel(position, normal, tangent * radius, cross(normal, tangent) * (radius * aspect),
+            // Gauze stores its opacity where other surfels keep occlusion, and
+            // lets a little more sunlight through than it lets on.
+            kind_bits | ((entry.x & 0xffu) << 8u)
+                | (u32(f32(word.w >> 24u) * select(1.0, 0.72, (view.flags.x & VIEW_ORTHO) != 0u)) << 16u));
+    }
     return Surfel(position, normal, tangent * radius, cross(normal, tangent) * (radius * aspect), kind_bits);
 }
 
@@ -200,7 +288,8 @@ fn season_leaf_color(color: vec3<f32>, tree: u32, slot: u32) -> vec3<f32> {
     var autumn = mix(gold, ember, smoothstep(0.35, 0.8, vary.y + (own - 0.5) * 0.5));
     autumn = mix(autumn, rust, smoothstep(0.6, 1.0, globals.season.x) * 0.55);
     let fresh = color * vec3<f32>(1.45, 1.4, 0.9);
-    let green = mix(color, fresh, globals.season.y) * mix(0.8, 1.2, vary.z);
+    let green = mix(color, fresh, globals.season.y) * mix(0.75, 1.25, vary.z)
+        * mix(vec3<f32>(0.72, 0.94, 1.2), vec3<f32>(1.22, 1.08, 0.7), vary.w);
     return mix(green, autumn * (0.6 + 0.7 * own), turn);
 }
 
@@ -208,16 +297,19 @@ fn asset_look(entry: vec2<u32>, index: u32) -> SurfelLook {
     let node = nodes[entry.y];
     let instance = instances[entry.x];
     let slot = node.surfel_offset + index;
-    let word = surfels[slot];
+    let word = stored_surfel(slot);
     let packed = vec3<f32>(f32((word.z >> 11u) & 31u) / 31.0, f32((word.z >> 5u) & 63u) / 63.0, f32(word.z & 31u) / 31.0);
     var color = packed * packed;
     let material = (word.w >> 8u) & 15u;
+    if ((instance.flags & INSTANCE_GHOST) != 0u) {
+        return SurfelLook(mix(vec3<f32>(0.5, 0.015, 0.03), vec3<f32>(1.0, 0.45, 0.36), f32(instance.flags >> 24u) / 150.0), 1.0);
+    }
     if (material == MAT_LEAF) {
         color = season_leaf_color(color, instance.seed, slot);
     } else if (material == MAT_NEEDLE) {
         color *= mix(0.7, 1.3, unit(hash_u32(instance.seed)));
     }
-    return SurfelLook(color, f32(word.w >> 24u) / 255.0);
+    return SurfelLook(color, select(f32(word.w >> 24u) / 255.0, 1.0, ((word.w >> 12u) & 7u) == SHAPE_SHEER));
 }
 
 fn terrain_surfel(entry: vec2<u32>, index: u32) -> Surfel {
@@ -232,8 +324,11 @@ fn terrain_surfel(entry: vec2<u32>, index: u32) -> Surfel {
     let normal = normalize(vec3<f32>(-surface.y, 1.0, -surface.z));
     let radius = spacing * 1.05;
     let tangent = normalize(vec3<f32>(1.0, surface.y, 0.0));
+    // Coarse discs stick out of the fine relief they stand for. As shadow
+    // casters they are sunk, or the ground would freckle itself.
+    let sunk = select(0.0, radius * 0.55, (view.flags.x & VIEW_ORTHO) != 0u);
     return Surfel(
-        vec3<f32>(xz.x, surface.x, xz.y), normal,
+        vec3<f32>(xz.x, surface.x, xz.y) - normal * sunk, normal,
         // Stretching along the slope keeps steep cliffs watertight.
         tangent * (radius * sqrt(1.0 + surface.y * surface.y)),
         cross(normal, tangent) * (radius * sqrt(1.0 + surface.z * surface.z)),
@@ -265,11 +360,13 @@ fn grass_blade(entry: vec2<u32>, blade: u32) -> Blade {
     let fade = 1.0 - smoothstep(0.55, 1.0, distance / globals.ground.y);
     let tuft = 0.5 + 0.5 * noise2(xz * 0.55, 90u).x;
     let height = (0.14 + 0.34 * tuft * tuft + 0.12 * more.y) * fade * (1.0 - 0.75 * globals.ground.z)
-        * (0.4 + 0.6 * density);
+        // Thin turf is short turf: a lawn is a meadow with less grass on it.
+        * (0.2 + 0.8 * smoothstep(0.3, 0.8, density));
     let angle = more.z * TAU;
     let gust = wind_gust(xz);
     let lean = vec2<f32>(cos(angle), sin(angle)) * (0.25 + 0.35 * more.w)
-        + globals.wind.xy * gust * (0.75 + 0.2 * sin(globals.wind.w * 3.1 + more.x * TAU));
+        + globals.wind.xy * gust * (0.75 + 0.2 * sin(globals.wind.w * 3.1 + more.x * TAU))
+        + trample(xz, ground.x);
     // Coarser cells hold the same blade count, so each blade covers more.
     let width = 0.0042 * pow(size / 0.25, 1.15);
     return Blade(vec3<f32>(xz.x, ground.x, xz.y), height, lean, width, hash);
@@ -278,6 +375,31 @@ fn grass_blade(entry: vec2<u32>, blade: u32) -> Blade {
 // Shadow cascades must fade grass by the camera's distance, not their own.
 fn globals_eye() -> vec3<f32> {
     return select(view.position.xyz, view.prev_position.xyz, (view.flags.x & VIEW_ORTHO) != 0u);
+}
+
+// Blades bow away from the character's legs, and from the draught behind it.
+fn trample(xz: vec2<f32>, ground: f32) -> vec2<f32> {
+    let aside = xz - globals.hero.xz;
+    let d = length(aside) + 1.0e-3;
+    let near = (1.0 - smoothstep(0.12, 0.62, d)) * (1.0 - smoothstep(0.3, 1.2, globals.hero.y - ground));
+    let behind = xz - globals.wake.xz;
+    let stirred = globals.wake.w * exp(-dot(behind, behind) * 0.5) * (1.0 - smoothstep(1.0, 5.0, globals.wake.y - ground));
+    let blast = xz - globals.shock.xz;
+    return aside / d * near * 1.7 + blast / (length(blast) + 0.3) * shock_wave(vec3<f32>(xz.x, ground, xz.y)) * 2.4 + behind / (length(behind) + 0.4) * stirred * 0.8;
+}
+
+// Strength of the blast wave at a point: a ring running outwards, and flattened
+// ground behind it that recovers slowly.
+fn shock_wave(p: vec3<f32>) -> f32 {
+    let travelled = globals.shock.w;
+    let level = 1.0 - smoothstep(2.0, 7.0, abs(p.y - globals.shock.y));
+    if (level <= 0.0) {
+        return 0.0;
+    }
+    let d = length(p.xz - globals.shock.xz);
+    let ring = exp(-(d - travelled) * (d - travelled) * 0.55);
+    let behind = 0.35 * smoothstep(travelled, travelled - 1.5, d);
+    return level * (ring + behind) * exp(-0.13 * travelled) * smoothstep(0.0, 0.8, travelled);
 }
 
 fn grass_surfel(entry: vec2<u32>, index: u32) -> Surfel {
@@ -343,10 +465,175 @@ fn fetch_surfel(entry: vec2<u32>, index: u32, footprint: f32) -> Surfel {
     if ((entry.x & PROCEDURAL) == 0u) {
         return asset_surfel(entry, index, footprint);
     }
-    if (((entry.x >> 8u) & 0xffu) == KIND_TERRAIN) {
+    let kind = (entry.x >> 8u) & 0xffu;
+    if (kind == KIND_TERRAIN) {
         return terrain_surfel(entry, index);
     }
+    if (kind == KIND_LEAVES) {
+        return leaf_surfel(entry, index, globals.wind.w);
+    }
+    if (kind == KIND_SNOW) {
+        return snow_surfel(entry, index, globals.wind.w);
+    }
     return grass_surfel(entry, index);
+}
+
+// Where a point of a moving surfel was one frame ago.
+fn previous_position(entry: vec2<u32>, index: u32, position: vec3<f32>) -> vec3<f32> {
+    if ((entry.x & PROCEDURAL) != 0u) {
+        let kind = (entry.x >> 8u) & 0xffu;
+        let before = globals.wind.w - globals.drift.x;
+        if (kind == KIND_LEAVES) {
+            return position + leaf_surfel(entry, index, before).position - leaf_surfel(entry, index, globals.wind.w).position;
+        }
+        if (kind == KIND_SNOW) {
+            return position - snow_drift(globals.wind.w) + snow_drift(before);
+        }
+        return position;
+    }
+    let instance = instances[entry.x];
+    if ((instance.flags & INSTANCE_MOVING) == 0u) {
+        return position;
+    }
+    let old = instances[entry.x + LIVE_CAPACITY];
+    let inverse = vec4<f32>(-instance.rotation.xyz, instance.rotation.w);
+    var local = rotate(inverse, position - instance.position) / instance.scale;
+    if ((instance.flags & INSTANCE_CLOTH) != 0u) {
+        // Find the point of the flat panel that hangs here now.
+        var flat = local;
+        for (var i = 0; i < 3; i++) {
+            flat += local - drape(flat, cloth_bend(instance), globals.wind.w);
+        }
+        local = drape(flat, cloth_bend(old), globals.wind.w - globals.drift.x);
+    }
+    return old.position + rotate(old.rotation, local) * old.scale;
+}
+
+// ------------------------------------------------- falling leaves and snow
+
+// Share of a tree's leaves in the air or freshly fallen: a few all summer, a
+// shower in autumn, petals in spring, nothing from bare branches.
+fn shedding(instance: Instance) -> f32 {
+    // Whatever strikes a tree shakes a shower out of it in any season.
+    let shaken = f32(instance.flags >> 24u) / 255.0;
+    let rooted = f32((instance.flags & INSTANCE_LEAFY) != 0u);
+    let petals = f32((instance.flags & INSTANCE_BLOSSOM) != 0u) * globals.season.y * max(rooted, shaken);
+    let leaves = max((0.035 + 0.95 * globals.season.x) * rooted, shaken) * smoothstep(0.02, 0.3, globals.ground.w) * (1.0 - globals.ground.z);
+    return max(petals * 0.9, leaves) * smoothstep(0.02, 0.2, globals.wind.z + 0.15);
+}
+
+const LEAF_BATCHES = 4u;
+const LEAF_CYCLE = 24.0;
+const LEAF_RANGE = 75.0;
+
+// One leaf's life: it lets go somewhere in the crown, flutters down on the
+// wind, lies on the ground for a while, and starts over from another twig.
+fn leaf_surfel(entry: vec2<u32>, index: u32, time: f32) -> Surfel {
+    let instance = instances[entry.y];
+    let root = nodes[instance.root];
+    let own = hash_u32(instance.seed ^ hash_u32((entry.x & 0xffu) * 64u + index + 17u));
+    let vary = unit4(own);
+    if (unit(hash_u32(own + 1u)) > shedding(instance)) {
+        return empty_surfel();
+    }
+    let cycle = time / LEAF_CYCLE + vary.x + vary.y * 0.0039;
+    let life = hash_u32(own + u32(i32(floor(cycle))) * 7919u);
+    let where_from = unit4(life);
+    let reach = root.bound_radius * instance.scale;
+    let crown = instance.position + rotate(instance.rotation, root.center) * instance.scale;
+    let angle = where_from.x * TAU;
+    let out = vec2<f32>(cos(angle), sin(angle)) * sqrt(where_from.y) * reach * 0.62;
+    let top = crown.y + (where_from.z - 0.35) * reach * 0.6;
+    let begin = crown.xz + out;
+    let drop = max(top - terrain_base(begin).x, 0.5);
+    let speed = mix(0.9, 1.5, vary.z);
+    let fall = min(drop / speed, LEAF_CYCLE - 6.0);
+    let age = fract(cycle) * LEAF_CYCLE;
+    let t = min(age, fall);
+    let done = t / fall;
+
+    // Side-slips grow as it gathers speed and die out as it settles.
+    let swing = 0.42 * min(t, 1.0) * (1.0 - smoothstep(0.93, 1.0, done));
+    let p1 = t * mix(1.7, 2.9, vary.w) + vary.x * TAU;
+    let xz = begin + globals.wind.xy * globals.wind.z * t * (0.9 + 0.8 * vary.y)
+        + vec2<f32>(sin(p1), cos(p1 * 0.83 + 1.0)) * swing;
+    let ground = terrain_surface(xz, 0.04);
+    let resting = smoothstep(0.96, 1.0, done);
+    var position = vec3<f32>(xz.x, mix(top, ground.x + 0.018, done) + 0.12 * swing * cos(2.0 * p1), xz.y);
+    position.y = max(position.y, ground.x + 0.018);
+    let spin = p1 * 1.3 + vary.z * 40.0;
+    var normal = normalize(vec3<f32>(0.75 * sin(spin), 0.55 + 0.45 * cos(p1 * 0.7), 0.75 * cos(spin * 0.8)));
+    let flat = normalize(vec3<f32>(-ground.y + 0.5 * (vary.x - 0.5), 1.0, -ground.z + 0.5 * (vary.w - 0.5)));
+    normal = normalize(mix(normal, flat, resting));
+
+    // Whoever runs past kicks the litter up.
+    let away = position - globals.wake.xyz;
+    var stirred = globals.wake.w * exp(-dot(away, away) * 0.55);
+    stirred = max(stirred, 1.6 * shock_wave(position));
+    if (stirred > 0.01) {
+        position += vec3<f32>(away.x * 0.5, 0.35 + 0.75 * vary.z, away.z * 0.5) * stirred;
+        let tumble = stirred * 5.0 * (vary.y + 0.4);
+        normal = normalize(normal + vec3<f32>(sin(tumble + spin), 0.0, cos(tumble + spin)) * min(tumble, 1.0));
+    }
+
+    let heading = spin * 0.6;
+    let tangent = normalize(cross(normal, vec3<f32>(cos(heading), 0.1, sin(heading))));
+    let distance = length(position - globals_eye());
+    let petal = (instance.flags & INSTANCE_BLOSSOM) != 0u && globals.season.y > 0.05;
+    let size = select(mix(0.042, 0.075, vary.w), 0.02, petal)
+        * smoothstep(0.0, 0.4, age) * (1.0 - smoothstep(LEAF_CYCLE - 2.0, LEAF_CYCLE, age))
+        * (1.0 - smoothstep(LEAF_RANGE * 0.6, LEAF_RANGE, distance));
+    if (size < 0.002) {
+        return empty_surfel();
+    }
+    return Surfel(position, normal, tangent * size, cross(normal, tangent) * size * 0.62,
+        select(MAT_LEAF | 0x10u, MAT_PETAL | 0x10u, petal));
+}
+
+fn leaf_look(entry: vec2<u32>, index: u32, material: u32) -> SurfelLook {
+    let instance = instances[entry.y];
+    let own = hash_u32(instance.seed ^ hash_u32((entry.x & 0xffu) * 64u + index + 17u));
+    if (material == MAT_PETAL) {
+        return SurfelLook(mix(vec3<f32>(0.8, 0.42, 0.5), vec3<f32>(0.86, 0.72, 0.74), unit(own)), 1.0);
+    }
+    return SurfelLook(season_leaf_color(vec3<f32>(0.075, 0.12, 0.026), instance.seed, own & 0xffffu), 1.0);
+}
+
+const SNOW_CELL = 5.0;
+const SNOW_GRID = vec3<i32>(12, 6, 12);
+
+fn snow_drift(time: f32) -> vec3<f32> {
+    return vec3<f32>(globals.wind.x * globals.wind.z * 2.2, -1.25, globals.wind.y * globals.wind.z * 2.2) * time;
+}
+
+// Corner of a snow cell. The lattice falls with the snow, and wraps around the
+// camera so that a fixed number of cells always fills the view.
+fn snow_corner(cell: u32) -> vec3<i32> {
+    let eye = (view.position.xyz - snow_drift(globals.wind.w)) / SNOW_CELL;
+    let index = i32(cell);
+    let local = vec3<i32>(index % SNOW_GRID.x, (index / SNOW_GRID.x) % SNOW_GRID.y, index / (SNOW_GRID.x * SNOW_GRID.y));
+    return vec3<i32>(floor(eye)) + local - SNOW_GRID / 2;
+}
+
+fn snow_surfel(entry: vec2<u32>, index: u32, time: f32) -> Surfel {
+    let corner = snow_corner(entry.y);
+    let own = hash_u32(hash_cell(corner.xz, bitcast<u32>(corner.y)) + index);
+    if (unit(hash_u32(own + 3u)) > smoothstep(0.55, 1.0, globals.ground.z)) {
+        return empty_surfel();
+    }
+    let vary = unit4(hash_u32(own + 5u));
+    let within = vec3<f32>(unit2(own), unit(hash_u32(own + 9u)));
+    let wobble = vec3<f32>(sin(time * 1.3 + vary.x * TAU), 0.0, cos(time * 1.1 + vary.y * TAU)) * 0.25;
+    let position = (vec3<f32>(corner) + within) * SNOW_CELL + snow_drift(time) + wobble;
+    let to = view.position.xyz - position;
+    let distance = length(to);
+    let size = mix(0.006, 0.013, vary.z) * smoothstep(0.4, 1.2, distance) * (1.0 - smoothstep(20.0, 30.0, distance));
+    if (size < 0.001) {
+        return empty_surfel();
+    }
+    let normal = to / distance;
+    let side = normalize(cross(normal, vec3<f32>(0.0, 1.0, 0.01)));
+    return Surfel(position, normal, side * size, cross(normal, side) * size, MAT_PETAL);
 }
 
 // World-space radius that projects to the LOD target at this entry. Only asset

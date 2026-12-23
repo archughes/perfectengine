@@ -25,6 +25,29 @@ pub struct Terrain {
     pub bound_levels: Vec<u32>,
 }
 
+/// `noise2` from common.wesl, bit for bit: value in [-1, 1] and its gradient.
+pub fn lattice_noise(x: f32, z: f32, salt: u32) -> (f32, f32, f32) {
+    fn hash(value: u32) -> u32 {
+        let h = value.wrapping_mul(747_796_405).wrapping_add(2_891_336_453);
+        let h = ((h >> ((h >> 28) + 4)) ^ h).wrapping_mul(277_803_737);
+        (h >> 22) ^ h
+    }
+    let (x0, z0) = (x.floor(), z.floor());
+    let corner = |dx: i32, dz: i32| {
+        let (cx, cz) = ((x0 as i32 + dx) as u32, (z0 as i32 + dz) as u32);
+        (hash(cx ^ hash(cz ^ hash(salt))) >> 8) as f32 / 16_777_216.0
+    };
+    let smooth = |f: f32| (f * f * f * (f * (f * 6.0 - 15.0) + 10.0), 30.0 * f * f * (f * (f - 2.0) + 1.0));
+    let ((u, du), (v, dv)) = (smooth(x - x0), smooth(z - z0));
+    let (a, b, c, d) = (corner(0, 0), corner(1, 0), corner(0, 1), corner(1, 1));
+    let k = a - b - c + d;
+    (
+        (a + (b - a) * u + (c - a) * v + k * u * v) * 2.0 - 1.0,
+        du * (b - a + k * v) * 2.0,
+        dv * (c - a + k * u) * 2.0,
+    )
+}
+
 impl Terrain {
     pub fn generate(seed: u64, resolution: usize, size: f32) -> Self {
         assert!(resolution.is_power_of_two(), "terrain resolution must be a power of two");
@@ -204,6 +227,45 @@ impl Terrain {
             result[2] += blend(&wu, &dv);
         }
         (result[0], result[1] / texel, result[2] / texel)
+    }
+
+    /// Like [`Self::sample`], plus the detail octaves the shader draws up close
+    /// (`terrain_surface` in scene.wesl), so feet meet the visible ground.
+    pub fn surface(&self, x: f32, z: f32) -> (f32, f32, f32) {
+        let (mut height, mut gx, mut gz) = self.sample(x, z);
+        let roughness = 0.022 + 0.085 * smoothstep(0.45, 1.0, (gx * gx + gz * gz).sqrt());
+        let (mut wavelength, mut qx, mut qz) = (5.3, x, z);
+        for octave in 0..5 {
+            let (value, dx, dz) = lattice_noise(qx / wavelength, qz / wavelength, 40 + octave);
+            height += value * roughness * wavelength;
+            gx += dx * roughness;
+            gz += dz * roughness;
+            wavelength *= 0.41;
+            qx += 17.3;
+            qz -= 9.1;
+        }
+        (height, gx, gz)
+    }
+
+    /// Removes the grass around a point.
+    pub fn mow(&mut self, x: f32, z: f32, radius: f32) {
+        self.turf(x, z, radius, 0);
+    }
+
+    /// Sets how thick the grass grows around a point; about 100 is a lawn.
+    pub fn turf(&mut self, x: f32, z: f32, radius: f32, amount: u8) {
+        let (texel, half) = (self.texel(), self.size * 0.5);
+        for (index, map) in self.maps.iter_mut().enumerate() {
+            let at = |cell: usize| cell as f32 * texel - half;
+            let (dx, dz) = (at(index % self.resolution) - x, at(index / self.resolution) - z);
+            if dx * dx + dz * dz < (radius + texel * 0.5).powi(2) {
+                map[3] = amount;
+                if amount > 0 {
+                    // Tended ground is not forest floor.
+                    map[2] = 0;
+                }
+            }
+        }
     }
 
     pub fn height(&self, x: f32, z: f32) -> f32 {

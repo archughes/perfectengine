@@ -12,8 +12,11 @@ use crate::geometry::implicit::Vec3;
 use crate::graphics::hud::glyph;
 use super::asset::SurfelAsset;
 use super::camera::Camera;
+use super::collide::Shape;
 use super::gpu::Gpu;
-use super::renderer::{DebugView, Environment, FrameStats, Quality, WorldRenderer, OVERLAY_SIZE, STAGES};
+use super::play::{Play, Tour};
+use super::player::{Controls, Gait};
+use super::renderer::{DebugView, Environment, FrameStats, Live, Quality, WorldRenderer, OVERLAY_SIZE, STAGES};
 use super::scenes::{Scene, World};
 
 pub const USAGE: &str = "\
@@ -22,13 +25,19 @@ Surfel world: a GPU-driven, triangle-free landscape.
   cargo run --release --bin world -- [key=value ...]
 
 Scene
-  scene=island|grow|stress:N|oak|birch|spruce|willow|cherry|snag|bush
+  scene=island|grow|stress:N|oak|birch|spruce|willow|cherry|snag|bush|
+        pine|maple|cypress|beech|ancient
   seed=7            procedural seed
 Environment (each accepts a..b, animated across frames=N)
   hour=16.4  season=0..4 (0 summer, 1 autumn, 2 winter, 3 spring)
   wind=0.45  clouds=0.55  fog=0.0022  age=1 (scene=grow)
 Camera
   at=x,y,z  look=x,y,z  fov=62  orbit=a..b (degrees around the look point)
+Character
+  hero=on|off       show the character in headless images (always there in the window)
+  tour=a..b         film the scripted tour between two moments (seconds):
+                    tea, sword practice, a giant leap, a surge
+                    and a flight
 Output
   size=1280x720
   shot=out.png      render headlessly and save one image
@@ -86,6 +95,8 @@ pub struct Options {
     movie: Option<PathBuf>,
     frames: u32,
     bench: Option<u32>,
+    hero: bool,
+    tour: Option<Sweep>,
     quality: Quality,
     debug: DebugView,
     atomic64: bool,
@@ -114,6 +125,8 @@ impl Default for Options {
             movie: None,
             frames: 1,
             bench: None,
+            hero: false,
+            tour: None,
             quality: Quality::default(),
             debug: DebugView::None,
             atomic64: true,
@@ -189,6 +202,14 @@ impl Options {
             "movie" => self.movie = Some(value.into()),
             "frames" => self.frames = integer(value, 1, 100_000)?,
             "bench" => self.bench = Some(integer(value, 1, 100_000)?),
+            "hero" => self.hero = switch(value)?,
+            "tour" => {
+                let sweep = Sweep::parse(value)?;
+                if sweep.0 < 0.0 || sweep.1 < sweep.0 || sweep.1 > 600.0 {
+                    return Err("expected seconds within 0..600".to_owned());
+                }
+                self.tour = Some(sweep);
+            }
             "preset" => {
                 self.quality = match value {
                     "low" => Quality {
@@ -251,7 +272,7 @@ impl Options {
             camera.position = position;
         }
         // Backfaces are culled, so a camera inside a hill would see through it.
-        camera.collide(&world.terrain, false);
+        camera.collide(&world.terrain);
         if let Some(target) = self.look {
             camera = Camera::looking_at(camera.position, target, 60.0);
             camera.fov = world.camera.fov;
@@ -267,7 +288,7 @@ impl Options {
     fn pivot(&self, world: &World, camera: &Camera) -> Vec3 {
         self.look.unwrap_or_else(|| {
             let (_, _, forward) = camera.basis();
-            let distance = match world.instances.as_slice() {
+            let distance = match &world.instances[..] {
                 [only] => (Vec3::new(only.position[0], only.position[1], only.position[2]) - camera.position).length(),
                 _ => 24.0,
             };
@@ -287,7 +308,7 @@ impl Options {
         let swung = Vec3::new(arm.x * cos - arm.z * sin, arm.y, arm.x * sin + arm.z * cos);
         let mut turned = Camera::looking_at(pivot + swung, pivot, 60.0);
         turned.fov = camera.fov;
-        turned.collide(&world.terrain, false);
+        turned.collide(&world.terrain);
         turned
     }
 }
@@ -319,10 +340,22 @@ async fn headless(options: &Options, world: &World) -> Result<(), String> {
     if let Some(frames) = options.bench {
         return benchmark(options, world, &mut renderer, frames);
     }
+    if let Some(span) = options.tour {
+        return film_tour(options, world, &mut renderer, span);
+    }
+    let mut bystander = options.hero.then(|| Play::new(world));
+    if let Some(play) = &mut bystander {
+        for _ in 0..60 {
+            play.update(1.0 / 60.0, &Controls::default(), world);
+        }
+    }
     let frame = |renderer: &mut WorldRenderer, t: f32, time: f32| {
         let camera = options.orbit(world, t);
-        let lights = world.lights(&camera, time);
-        let encoder = renderer.render(&camera, &options.environment(t, time), &lights, false);
+        let live = match &bystander {
+            Some(play) => play.live(world, &camera, time, true),
+            None => scenery(world, &camera, time),
+        };
+        let encoder = renderer.render(&camera, &options.environment(t, time), &live, false);
         renderer.submit(encoder);
         renderer.wait();
     };
@@ -347,6 +380,57 @@ async fn headless(options: &Options, world: &World) -> Result<(), String> {
             frame(&mut renderer, t, 10.0 + (index as f32 - 0.5) / 30.0);
             frame(&mut renderer, t, 10.0 + index as f32 / 30.0);
             save(&directory.join(format!("{index:05}.png")), &renderer)?;
+        }
+        println!("SAVED {} frames to {}", options.frames, directory.display());
+    }
+    Ok(())
+}
+
+/// What a frame without the character needs.
+fn scenery(world: &World, camera: &Camera, time: f32) -> Live {
+    Live { lights: world.lights(camera, time, None, None), ..Live::default() }
+}
+
+/// Plays the scripted tour, rendering every simulation step from shortly
+/// before `span` so that temporal filtering and motion look as they do live.
+fn film_tour(options: &Options, world: &World, renderer: &mut WorldRenderer, span: Sweep) -> Result<(), String> {
+    let mut tour = Tour::new(world);
+    let mut advance = |renderer: Option<&mut WorldRenderer>| {
+        let camera = tour.advance(world);
+        let t = ((tour.clock() - span.0) / (span.1 - span.0).max(1.0e-6)).clamp(0.0, 1.0);
+        if let Some(renderer) = renderer {
+            let time = 10.0 + tour.clock();
+            renderer.apply(&tour.play.edits());
+            let live = tour.play.live(world, &camera, time, true);
+            let encoder = renderer.render(&camera, &options.environment(t, time), &live, false);
+            renderer.submit(encoder);
+            renderer.wait();
+        }
+        tour.clock()
+    };
+    let half = Tour::STEP * 0.5;
+    let mut clock = 0.0;
+    while clock + half < span.0 {
+        let near = clock > span.0 - 24.0 * Tour::STEP;
+        clock = advance(near.then_some(&mut *renderer));
+    }
+    if clock == 0.0 {
+        advance(Some(&mut *renderer));
+    }
+    if let Some(path) = &options.shot {
+        save(path, renderer)?;
+        println!("SAVED {}", path.display());
+    }
+    if let Some(directory) = &options.movie {
+        std::fs::create_dir_all(directory).map_err(|error| format!("{}: {error}", directory.display()))?;
+        for index in 0..options.frames {
+            let due = span.at(index as f32 / (options.frames - 1) as f32);
+            while clock + half < due {
+                // Widely spaced frames only need their own temporal history.
+                let near = clock > due - 24.0 * Tour::STEP;
+                clock = advance(near.then_some(&mut *renderer));
+            }
+            save(&directory.join(format!("{index:05}.png")), renderer)?;
         }
         println!("SAVED {} frames to {}", options.frames, directory.display());
     }
@@ -382,8 +466,8 @@ fn benchmark(options: &Options, world: &World, renderer: &mut WorldRenderer, fra
         let t = index.saturating_sub(warm_up) as f32 / (frames.max(2) - 1) as f32;
         let started = Instant::now();
         let (camera, time) = (options.orbit(world, t), index as f32 / 30.0);
-        let lights = world.lights(&camera, time);
-        let encoder = renderer.render(&camera, &options.environment(t, time), &lights, false);
+        let live = scenery(world, &camera, time);
+        let encoder = renderer.render(&camera, &options.environment(t, time), &live, false);
         renderer.submit(encoder);
         renderer.wait();
         if index >= warm_up {
@@ -419,7 +503,7 @@ fn benchmark(options: &Options, world: &World, renderer: &mut WorldRenderer, fra
 /// Regrows a tree on a worker thread so the window never stalls.
 struct Gardener {
     requests: flume::Sender<f32>,
-    results: flume::Receiver<SurfelAsset>,
+    results: flume::Receiver<(SurfelAsset, Shape)>,
     busy: bool,
 }
 
@@ -430,8 +514,9 @@ impl Gardener {
         let (outbox, results) = flume::bounded(1);
         std::thread::spawn(move || {
             for age in inbox {
-                let asset = SurfelAsset::build("oak", skeleton.at_age(age.clamp(0.01, 1.0)).skin());
-                if outbox.send(asset).is_err() {
+                let tree = skeleton.at_age(age.clamp(0.01, 1.0));
+                let asset = SurfelAsset::build("oak", tree.skin());
+                if outbox.send((asset, Shape::tree(&tree))).is_err() {
                     break;
                 }
             }
@@ -443,10 +528,10 @@ impl Gardener {
         self.busy = self.busy || self.requests.try_send(age).is_ok();
     }
 
-    fn collect(&mut self) -> Option<SurfelAsset> {
-        let asset = self.results.try_recv().ok()?;
+    fn collect(&mut self) -> Option<(SurfelAsset, Shape)> {
+        let made = self.results.try_recv().ok()?;
         self.busy = false;
-        Some(asset)
+        Some(made)
     }
 }
 
@@ -497,11 +582,15 @@ impl Overlay {
     }
 }
 
-const HELP: [&str; 12] = [
+const HELP: [&str; 16] = [
     "",
     "CLICK: MOUSE LOOK   ESC: RELEASE, THEN QUIT",
-    "WASD: MOVE   SPACE/C: UP/DOWN   SHIFT: FAST",
-    "F: WALK/FLY   R: RESET VIEW",
+    "WASD: RUN   SHIFT: SPRINT, KEEP GOING TO SURGE",
+    "SPACE: JUMP, HOLD TO GLIDE   F: FLY (SPACE/C: UP/DOWN)",
+    "STAND, HOLD CTRL, THEN SPACE: GIANT LEAP",
+    "LEFT CLICK: CUT ANYTHING   RIGHT CLICK: THROW THE CUT",
+    "Q: DASH   E: TAKE TEA (AT THE RED UMBRELLA)   WHEEL: ZOOM",
+    "B: FREE CAMERA   R: START OVER, EVERYTHING MENDED",
     "[ ]: TIME OF DAY   , .: SEASON   - =: WIND",
     "; ': CLOUDS   T: TIME-LAPSE   P: PAUSE",
     "V: DEBUG VIEW   1 2: DETAIL",
@@ -558,10 +647,14 @@ async fn interactive(options: &Options, world: &World) -> Result<(), String> {
 
     let mut events = sdl.event_pump()?;
     let mouse = sdl.mouse();
-    let mut camera = options.orbit(world, 0.0);
+    let mut free = options.orbit(world, 0.0);
     let mut environment = options.environment(0.0, 0.0);
     let mut velocity = Vec3::ZERO;
-    let (mut walking, mut paused, mut lapse, mut captured, mut help) = (false, false, false, false, true);
+    // Asking for a particular view starts with the free camera there.
+    let mut following = options.position.is_none() && options.look.is_none();
+    let (mut paused, mut lapse, mut captured, mut help) = (false, false, false, true);
+    let mut play = Play::new(world);
+    let mut camera = free;
     let mut gardener = Gardener::hire(world);
     let mut age = if gardener.is_some() { 0.02 } else { 1.0 };
     let mut full_grown = false;
@@ -580,17 +673,28 @@ async fn interactive(options: &Options, world: &World) -> Result<(), String> {
 
         let mut resized = false;
         let mut capture = false;
+        let mut dash = false;
         for event in events.poll_iter() {
             match event {
                 Event::Quit { .. } => break 'running,
                 Event::Window { win_event: WindowEvent::SizeChanged(..), .. } => resized = true,
-                Event::MouseButtonDown { mouse_btn: MouseButton::Left, .. } => {
+                Event::MouseButtonDown { mouse_btn: MouseButton::Left, .. } if !captured => {
                     captured = true;
                     mouse.set_relative_mouse_mode(true);
                 }
+                Event::MouseButtonDown { mouse_btn: MouseButton::Left, .. } if following => play.slash(false),
+                Event::MouseButtonDown { mouse_btn: MouseButton::Right, .. } if following => play.slash(true),
                 Event::MouseMotion { xrel, yrel, .. } if captured => {
-                    let sensitivity = camera.fov * 0.0022;
-                    camera.turn(xrel as f32 * sensitivity, -yrel as f32 * sensitivity);
+                    let sensitivity = free.fov * 0.0022;
+                    let (yaw, pitch) = (xrel as f32 * sensitivity, -yrel as f32 * sensitivity);
+                    if following {
+                        play.follow.turn(yaw, pitch);
+                    } else {
+                        free.turn(yaw, pitch);
+                    }
+                }
+                Event::MouseWheel { y, .. } if following => {
+                    play.follow.zoom = (play.follow.zoom * 0.86f32.powi(y)).clamp(0.7, 14.0);
                 }
                 Event::KeyDown { keycode: Some(key), repeat: false, .. } => {
                     let mut quality = renderer.quality;
@@ -601,11 +705,19 @@ async fn interactive(options: &Options, world: &World) -> Result<(), String> {
                         }
                         Keycode::Escape => break 'running,
                         Keycode::Tab => help = !help,
-                        Keycode::F => walking = !walking,
+                        Keycode::F if following => play.player.toggle_flight(),
+                        Keycode::E if following => play.take_tea(world),
+                        Keycode::Q if following => dash = true,
+                        Keycode::B => {
+                            following = !following;
+                            free = Camera { fov: free.fov, ..camera };
+                            velocity = Vec3::ZERO;
+                        }
                         Keycode::P => paused = !paused,
                         Keycode::T => lapse = !lapse,
                         Keycode::R => {
-                            camera = options.orbit(world, 0.0);
+                            free = options.orbit(world, 0.0);
+                            play.restart(world);
                             renderer.cut();
                         }
                         Keycode::V => renderer.debug = renderer.debug.next(),
@@ -629,20 +741,31 @@ async fn interactive(options: &Options, world: &World) -> Result<(), String> {
             keys.is_scancode_pressed(positive) as i32 as f32 - keys.is_scancode_pressed(negative) as i32 as f32
         };
         let fast = sdl.keyboard().mod_state().intersects(Mod::LSHIFTMOD | Mod::RSHIFTMOD);
-        let speed = match (walking, fast) {
-            (true, false) => 2.4,
-            (true, true) => 6.0,
-            (false, false) => 9.0,
-            (false, true) => 60.0,
+        let (right, up, forward) = (
+            axis(Scancode::D, Scancode::A), axis(Scancode::Space, Scancode::C), axis(Scancode::W, Scancode::S),
+        );
+        let controls = if following {
+            Controls {
+                right,
+                forward,
+                climb: up,
+                jump: keys.is_scancode_pressed(Scancode::Space),
+                sprint: fast,
+                stroll: keys.is_scancode_pressed(Scancode::LCtrl),
+            }
+        } else {
+            let wish = Vec3::new(right, up, forward) * if fast { 60.0 } else { 9.0 };
+            velocity = velocity + (wish - velocity) * (1.0 - (-step * 9.0).exp());
+            free.travel(velocity * step);
+            free.collide(&world.terrain);
+            Controls::default()
         };
-        let wish = Vec3::new(
-            axis(Scancode::D, Scancode::A),
-            if walking { 0.0 } else { axis(Scancode::Space, Scancode::C) },
-            axis(Scancode::W, Scancode::S),
-        ) * speed;
-        velocity = velocity + (wish - velocity) * (1.0 - (-step * 9.0).exp());
-        camera.travel(velocity * step);
-        camera.collide(&world.terrain, walking);
+        if dash {
+            play.dash(&controls);
+        }
+        let view = play.update(step, &controls, world);
+        camera = if following { view } else { free };
+        renderer.apply(&play.edits());
 
         environment.hour = (environment.hour
             + axis(Scancode::RightBracket, Scancode::LeftBracket) * step * 1.5
@@ -658,8 +781,9 @@ async fn interactive(options: &Options, world: &World) -> Result<(), String> {
         }
 
         if let (Some(gardener), Some((_, slot))) = (&mut gardener, &world.growth) {
-            if let Some(asset) = gardener.collect() {
+            if let Some((asset, shape)) = gardener.collect() {
                 renderer.update_asset(&world.assets[*slot], &asset);
+                play.sunder.colliders.set_shape(world.assets[*slot].root, shape);
             }
             if !full_grown && !gardener.busy {
                 gardener.request(age);
@@ -680,7 +804,7 @@ async fn interactive(options: &Options, world: &World) -> Result<(), String> {
         if overlay_due.is_zero() {
             overlay_due = Duration::from_millis(250);
             let lines = if help {
-                status(&renderer, world, &environment, smoothed, walking)
+                status(&renderer, world, &environment, smoothed, following.then_some(&play))
             } else {
                 Vec::new()
             };
@@ -696,15 +820,16 @@ async fn interactive(options: &Options, world: &World) -> Result<(), String> {
             Err(wgpu::SurfaceError::Timeout) => continue,
             Err(error) => return Err(format!("The window surface failed: {error}")),
         };
-        let lights = world.lights(&camera, environment.time);
-        let mut encoder = renderer.render(&camera, &environment, &lights, bgra);
+        let visible = !(following && play.follow.first_person());
+        let live = play.live(world, &camera, environment.time, visible);
+        let mut encoder = renderer.render(&camera, &environment, &live, bgra);
         renderer.copy_to_texture(&mut encoder, &frame.texture);
         renderer.submit(encoder);
         frame.present();
         if capture {
             screenshots += 1;
             let path = PathBuf::from(format!("surfel-world-{screenshots:03}.png"));
-            let encoder = renderer.render(&camera, &environment, &lights, false);
+            let encoder = renderer.render(&camera, &environment, &live, false);
             renderer.submit(encoder);
             save(&path, &renderer)?;
             println!("SAVED {}", path.display());
@@ -716,7 +841,7 @@ async fn interactive(options: &Options, world: &World) -> Result<(), String> {
     Ok(())
 }
 
-fn status(renderer: &WorldRenderer, world: &World, environment: &Environment, seconds: f32, walking: bool) -> Vec<String> {
+fn status(renderer: &WorldRenderer, world: &World, environment: &Environment, seconds: f32, play: Option<&Play>) -> Vec<String> {
     let stats = renderer.stats();
     let (width, height) = renderer.size();
     let season = ["SUMMER", "AUTUMN", "WINTER", "SPRING"][(environment.season + 0.5).rem_euclid(4.0) as usize % 4];
@@ -738,8 +863,23 @@ fn status(renderer: &WorldRenderer, world: &World, environment: &Environment, se
     lines.push(format!(
         "{:02}:{:02}  {season}  WIND {:.1}  CLOUDS {:.1}  {}",
         environment.hour as u32, (environment.hour.fract() * 60.0) as u32,
-        environment.wind, environment.cloudiness, if walking { "WALK" } else { "FLY" },
+        environment.wind, environment.cloudiness, match play.map(|play| play.player.gait) {
+            _ if play.is_some_and(Play::drinking) => "TAKING TEA",
+            None => "FREE CAMERA",
+            Some(Gait::Ground) => "ON FOOT",
+            Some(Gait::Air) => "FALLING",
+            Some(Gait::Glide) => "GLIDING",
+            Some(Gait::Swim) => "SWIMMING",
+            Some(Gait::Fly) => "FLYING",
+        },
     ));
+    if let Some(play) = play {
+        if play.near_tea(world) && !play.drinking() {
+            lines.push("PRESS E FOR TEA".to_owned());
+        } else if play.warmth > 0.0 {
+            lines.push(format!("WARMED BY TEA: {:.0} S", play.warmth));
+        }
+    }
     lines.extend(HELP.iter().map(|line| line.to_string()));
     lines
 }

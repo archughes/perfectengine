@@ -6,8 +6,11 @@ use crate::geometry::implicit::Vec3;
 use crate::graphics::surfel_renderer::RenderSurfel;
 use super::asset::{ClusterNode, Material, PackedSurfel, SourceSurfel, SurfelAsset};
 use super::camera::Camera;
+use super::collide::{Colliders, Limb, Shape};
+use super::hero::{self, Hero, Tea};
 use super::noise::Rng;
 use super::scatter::{plant, Instance, Palette};
+use super::sunder::{Sunder, CAP_SURFELS, MAX_CAPS, MAX_CUTS};
 use super::terrain::Terrain;
 use super::tree::{Skeleton, Species};
 use super::{parallel_map, props};
@@ -22,6 +25,8 @@ pub struct AssetSlot {
     pub surfel_capacity: usize,
     pub source_count: usize,
     pub depth: usize,
+    /// `Instance` flags every copy of this asset carries.
+    pub flags: u32,
 }
 
 /// CPU-side scene, ready for upload. Node offsets are absolute.
@@ -31,11 +36,25 @@ pub struct World {
     pub nodes: Vec<ClusterNode>,
     pub surfels: Vec<PackedSurfel>,
     pub assets: Vec<AssetSlot>,
+    /// The scenery. Whatever moves is handed to the renderer every frame.
     pub instances: Vec<Instance>,
+    pub hero: Hero,
+    /// Where tea is served.
+    pub tea: Option<Tea>,
+    /// Room for cut records among the nodes, and for cross-sections.
+    pub cut_base: u32,
+    pub cap_slots: Vec<AssetSlot>,
+    pub colliders: Colliders,
+    /// Where the character starts, and the yaw it faces.
+    pub start: (Vec3, f32),
     pub camera: Camera,
     pub grass_distance: f32,
-    /// Centres of the lantern flames.
-    pub lanterns: Vec<Vec3>,
+    /// Centres of the lantern flames, and the instance each belongs to.
+    pub lanterns: Vec<(Vec3, u32)>,
+    /// The tea pavilion's instance.
+    pub pavilion: Option<u32>,
+    /// Things near the start worth testing a sword on: a tree, then a rock.
+    pub dummies: Vec<Vec3>,
     /// A tree that can be regrown at any age, and the asset slot it occupies.
     pub growth: Option<(Skeleton, usize)>,
 }
@@ -84,9 +103,17 @@ impl World {
             surfels: Vec::new(),
             assets: Vec::new(),
             instances: Vec::new(),
+            hero: Hero::new([0; hero::PARTS]),
+            tea: None,
+            cut_base: 0,
+            cap_slots: Vec::new(),
+            colliders: Colliders::default(),
+            start: (camera.position, camera.yaw),
             camera,
             grass_distance: 85.0,
             lanterns: Vec::new(),
+            pavilion: None,
+            dummies: Vec::new(),
             growth: None,
         }
     }
@@ -105,8 +132,48 @@ impl World {
             surfel_capacity: asset.surfels.len(),
             source_count: asset.source_count,
             depth: asset.depth,
+            flags: if asset.name == "cherry" {
+                Instance::LEAFY | Instance::BLOSSOM
+            } else if Species::parse(&asset.name).is_some_and(Species::is_deciduous) {
+                Instance::LEAFY
+            } else {
+                0
+            },
         });
         root
+    }
+
+    /// Completes a scene once its scenery stands: sorts out colliders and adds
+    /// the character.
+    fn populate(&mut self) {
+        let flags: std::collections::HashMap<u32, u32> = self.assets.iter().map(|asset| (asset.root, asset.flags)).collect();
+        for instance in &mut self.instances {
+            instance.flags |= flags.get(&instance.root).copied().unwrap_or(0);
+        }
+        self.colliders.place(&self.instances, self.terrain.size);
+        let parts: Vec<usize> = (0..hero::PARTS).collect();
+        let parts = parallel_map(&parts, |&part| {
+            let (name, surfels) = hero::build_part(part);
+            SurfelAsset::build(name, surfels)
+        });
+        let pot = self.tea.map_or(0, |tea| tea.pot);
+        let roots: Vec<u32> = parts.iter().map(|part| if part.is_empty() { pot } else { self.add_asset(part) }).collect();
+        self.hero = Hero::new(std::array::from_fn(|part| roots[part]));
+        let (mut position, yaw) = self.start;
+        position.y = self.terrain.surface(position.x, position.z).0;
+        self.start = (position, yaw);
+        for index in 0..MAX_CAPS {
+            let (root, surfel_offset) = (self.nodes.len() as u32, self.surfels.len() as u32);
+            let (node_capacity, surfel_capacity) = (CAP_SURFELS / 24, CAP_SURFELS * 2);
+            self.nodes.resize(self.nodes.len() + node_capacity, ClusterNode::default());
+            self.surfels.resize(self.surfels.len() + surfel_capacity, PackedSurfel([0; 4]));
+            self.cap_slots.push(AssetSlot {
+                name: format!("cap {index}"), root, node_capacity, surfel_offset, surfel_capacity,
+                source_count: 0, depth: 4, flags: 0,
+            });
+        }
+        self.cut_base = self.nodes.len() as u32;
+        self.nodes.resize(self.nodes.len() + MAX_CUTS, ClusterNode::default());
     }
 
     /// Source surfels a brute-force renderer would have to draw every frame.
@@ -126,9 +193,16 @@ impl World {
     /// The point lights around a camera: nearest lanterns first, then
     /// fireflies wandering over whatever meadow surrounds the viewer.
     /// Positive intensities are flames, negative ones fireflies.
-    pub fn lights(&self, camera: &Camera, time: f32) -> Vec<[f32; 4]> {
+    /// `heart` is the glow the character carries, if there is one, and
+    /// `sunder` knows which lanterns are still in one piece.
+    pub fn lights(&self, camera: &Camera, time: f32, heart: Option<(Vec3, f32)>, sunder: Option<&Sunder>) -> Vec<[f32; 4]> {
         let distance = |p: &Vec3| (*p - camera.position).length();
-        let mut lanterns = self.lanterns.clone();
+        let mut lanterns: Vec<Vec3> = self
+            .lanterns
+            .iter()
+            .filter(|(_, id)| !sunder.is_some_and(|sunder| sunder.is_cut(*id)))
+            .map(|(position, _)| *position)
+            .collect();
         lanterns.sort_by(|a, b| distance(a).total_cmp(&distance(b)));
         let mut lights: Vec<[f32; 4]> = lanterns
             .iter()
@@ -140,6 +214,7 @@ impl World {
                 [p.x, p.y, p.z, flicker]
             })
             .collect();
+        lights.extend(heart.map(|(p, power)| [p.x, p.y, p.z, power * (1.0 + 0.06 * (time * 5.0).sin())]));
         const CELL: f32 = 7.0;
         let (cx, cz) = ((camera.position.x / CELL).floor() as i32, (camera.position.z / CELL).floor() as i32);
         for (dx, dz) in (-3..=3).flat_map(|dz| (-3..=3).map(move |dx| (dx, dz))) {
@@ -159,12 +234,13 @@ impl World {
 
     pub fn build(scene: &Scene, seed: u64) -> Result<Self, String> {
         let started = Instant::now();
-        let world = match scene {
+        let mut world = match scene {
             Scene::Island => Self::island(seed)?,
             Scene::Specimen(species) => Self::specimen(*species, seed),
             Scene::Growth => Self::growth(seed),
             Scene::Stress(count) => Self::stress(*count, seed),
         };
+        world.populate();
         println!(
             "WORLD '{}': {} assets, {} clusters, {} stored surfels ({:.1} MiB), {} instances, {:.3} billion virtual surfels, built in {:.2}s",
             world.name,
@@ -176,6 +252,14 @@ impl World {
             world.virtual_surfels() as f64 / 1.0e9,
             started.elapsed().as_secs_f64(),
         );
+        let (start, yaw) = world.start;
+        println!("  start at={:.2},{:.2},{:.2} facing {:.0} degrees", start.x, start.y, start.z, yaw.to_degrees());
+        if let Some(tea) = world.tea {
+            println!("  tea is served at={:.2},{:.2},{:.2}", tea.seat.x, tea.seat.y, tea.seat.z);
+        }
+        for instance in world.instances.iter().filter(|instance| world.tea.is_some_and(|tea| tea.pot == instance.root)) {
+            println!("  teapot at={:.2},{:.2},{:.2}", instance.position[0], instance.position[1], instance.position[2]);
+        }
         for asset in &world.assets {
             println!("  {:<12} {:>9} surfels, {:>6} clusters", asset.name, asset.source_count, asset.node_capacity);
         }
@@ -190,27 +274,59 @@ impl World {
             Ruin,
             Lantern,
             Teapot,
+            Pavilion,
+            Border(u64),
+            Round,
         }
         enum Made {
             Terrain(Box<Terrain>),
-            Asset(SurfelAsset),
+            Asset(SurfelAsset, Option<Shape>),
         }
-        let mut jobs = vec![Job::Terrain, Job::Teapot, Job::Ruin, Job::Lantern];
+        let mut jobs = vec![Job::Terrain, Job::Teapot, Job::Ruin, Job::Lantern, Job::Pavilion, Job::Round];
+        jobs.extend((0..3).map(Job::Border));
         for (species, variants) in [
             (Species::Oak, 3), (Species::Spruce, 2), (Species::Birch, 2), (Species::Willow, 1),
-            (Species::Cherry, 2), (Species::Snag, 1), (Species::Bush, 2),
+            (Species::Cherry, 2), (Species::Snag, 2), (Species::Bush, 2), (Species::Ancient, 1), (Species::Beech, 2),
+            (Species::Pine, 2), (Species::Maple, 2), (Species::Cypress, 1),
         ] {
             jobs.extend((0..variants).map(|variant| Job::Tree(species, seed * 31 + variant)));
         }
         jobs.extend((0..4).map(|variant| Job::Rock(seed * 17 + variant)));
+        let pot = std::sync::OnceLock::new();
         let made = parallel_map(&jobs, |job| -> Result<Made, String> {
             Ok(match job {
                 Job::Terrain => Made::Terrain(Box::new(Terrain::generate(seed, 1024, 2048.0))),
-                Job::Tree(species, seed) => Made::Asset(SurfelAsset::build(species.name(), Skeleton::grow(*species, *seed).skin())),
-                Job::Rock(seed) => Made::Asset(SurfelAsset::build("rock", props::rock(*seed, 45_000))),
-                Job::Ruin => Made::Asset(SurfelAsset::build("ruin", props::ruin(seed)?)),
-                Job::Lantern => Made::Asset(SurfelAsset::build("lantern", props::lantern())),
-                Job::Teapot => Made::Asset(SurfelAsset::build("teapot", teapot())),
+                Job::Tree(species, seed) => {
+                    let skeleton = Skeleton::grow(*species, *seed);
+                    Made::Asset(SurfelAsset::build(species.name(), skeleton.skin()), Some(Shape::tree(&skeleton)))
+                }
+                Job::Rock(seed) => {
+                    let surfels = props::rock(*seed, 45_000);
+                    let shape = Shape::star(&surfels, Vec3::ZERO);
+                    Made::Asset(SurfelAsset::build("rock", surfels), Some(shape))
+                }
+                Job::Ruin => {
+                    let field = props::ruin_field(seed).map_err(|error| format!("ruin field is invalid: {error:?}"))?;
+                    Made::Asset(SurfelAsset::build("ruin", props::ruin(seed)?), Some(Shape::Field(field)))
+                }
+                Job::Lantern => {
+                    let post = Limb::post(Vec3::ZERO, Vec3::new(0.0, 1.05, 0.0), 0.19);
+                    Made::Asset(SurfelAsset::build("lantern", props::lantern()), Some(Shape::Limbs(vec![post])))
+                }
+                Job::Border(seed) => Made::Asset(SurfelAsset::build("border", props::flower_border(*seed)), None),
+                Job::Round => Made::Asset(SurfelAsset::build("round bed", props::flower_round(5)), None),
+                Job::Pavilion => Made::Asset(
+                    SurfelAsset::build("pavilion", props::pavilion()),
+                    Some(Shape::Boxes(props::pavilion_boxes())),
+                ),
+                Job::Teapot => {
+                    let surfels = teapot();
+                    let shape = (!surfels.is_empty()).then(|| Shape::star(&surfels, Vec3::new(0.0, 1.0, 0.0)));
+                    if !surfels.is_empty() {
+                        let _ = pot.set(measure_pot(&surfels));
+                    }
+                    Made::Asset(SurfelAsset::build("teapot", surfels), shape)
+                }
             })
         });
 
@@ -219,7 +335,7 @@ impl World {
         for item in made {
             match item? {
                 Made::Terrain(built) => terrain = Some(*built),
-                Made::Asset(asset) => assets.push(asset),
+                Made::Asset(asset, shape) => assets.push((asset, shape)),
             }
         }
         let terrain = terrain.expect("the job list always contains the terrain");
@@ -227,8 +343,12 @@ impl World {
         let mut world = Self::new("island", terrain, Camera::looking_at(Vec3::ZERO, glade, 62.0));
         let mut palette = Palette::default();
         let mut landmark = std::collections::HashMap::new();
-        for asset in assets.iter().filter(|asset| !asset.is_empty()) {
-            let root = world.add_asset(asset);
+        let mut borders = Vec::new();
+        for (asset, shape) in assets.into_iter().filter(|(asset, _)| !asset.is_empty()) {
+            let root = world.add_asset(&asset);
+            if let Some(shape) = shape {
+                world.colliders.set_shape(root, shape);
+            }
             match asset.name.as_str() {
                 "oak" => palette.oak.push(root),
                 "birch" => palette.birch.push(root),
@@ -238,6 +358,12 @@ impl World {
                 "snag" => palette.snag.push(root),
                 "bush" => palette.bush.push(root),
                 "rock" => palette.rock.push(root),
+                "pine" => palette.pine.push(root),
+                "maple" => palette.maple.push(root),
+                "cypress" => palette.cypress.push(root),
+                "beech" => palette.beech.push(root),
+                "ancient" => palette.ancient.push(root),
+                "border" => borders.push(root),
                 name => {
                     landmark.insert(name.to_owned(), root);
                 }
@@ -254,7 +380,7 @@ impl World {
         };
         let mut rng = Rng::new(seed ^ 0x1A4D);
         let hero = stand(&world, downhill + 0.35, 9.0);
-        world.instances.push(Instance::new(hero - Vec3::new(0.0, 0.2, 0.0), 1.0, 1.1, palette.oak[0], 5));
+        world.instances.push(Instance::new(hero - Vec3::new(0.0, 0.2, 0.0), 1.0, 1.1, palette.ancient[0], 5));
         if let Some(&root) = landmark.get("ruin") {
             let at = stand(&world, downhill - 0.75, 17.0);
             world.instances.push(Instance::new(at - Vec3::new(0.0, 0.5, 0.0), 0.9 - downhill, 1.0, root, 1));
@@ -262,17 +388,79 @@ impl World {
         if let Some(&root) = landmark.get("teapot") {
             let at = stand(&world, downhill - 0.1, 15.0);
             world.instances.push(Instance::new(at - Vec3::new(0.0, 0.12, 0.0), 0.6, 1.0, root, 2));
+            // The pot stands in a formal garden: a lawn inside a ring of
+            // borders, with gaps to walk through.
+            world.terrain.turf(at.x, at.z, 7.5, 100);
+            for index in 0..6 {
+                let angle = downhill + 0.52 + index as f32 * std::f32::consts::FRAC_PI_3;
+                let (x, z) = (at.x + angle.cos() * props::BORDER_RADIUS, at.z + angle.sin() * props::BORDER_RADIUS);
+                let place = Vec3::new(x, world.terrain.surface(x, z).0, z);
+                let yaw = std::f32::consts::FRAC_PI_2 - angle;
+                let bed = Instance::new(place, yaw, 1.0, borders[index % borders.len()], 900 + index as u32);
+                world.instances.push(bed.tilted(world.terrain.normal(x, z)));
+            }
+        }
+        if let Some(&root) = landmark.get("pavilion") {
+            let direction = downhill + 1.75;
+            let mut at = stand(&world, direction, 8.5);
+            // The floor clears the highest ground beneath it, and the grass.
+            for index in 0..49 {
+                let (x, z) = ((index % 7) as f32 * 0.6 - 1.8, (index / 7) as f32 * 0.6 - 1.8);
+                at.y = at.y.max(world.terrain.surface(at.x + x, at.z + z).0);
+            }
+            at.y += 0.08;
+            world.terrain.mow(at.x, at.z, 2.9);
+            let yaw = downhill + std::f32::consts::FRAC_PI_2;
+            world.pavilion = Some(world.instances.len() as u32);
+            let instance = Instance::new(at, -yaw, 1.0, root, 6);
+            world.instances.push(instance);
+            if let (Some(&pot_root), Some(&(spout, handle, width))) = (landmark.get("teapot"), pot.get()) {
+                world.tea = Some(Tea {
+                    seat: at + super::scatter::rotate(instance.rotation, -hero::TABLE),
+                    yaw,
+                    pot: pot_root,
+                    spout,
+                    handle,
+                    scale: 0.24 / width,
+                });
+            }
+        }
+        // Round beds and clipped columns lead up to the pavilion, and maples
+        // stand behind it.
+        if let Some(&root) = landmark.get("round bed") {
+            for (index, (direction, distance)) in [(1.2, 6.8), (2.25, 6.2), (1.45, 13.2), (2.05, 13.0)].into_iter().enumerate() {
+                let at = stand(&world, downhill + direction, distance);
+                world.terrain.turf(at.x, at.z, 3.0, 100);
+                let bed = Instance::new(at, index as f32, 1.0, root, 910 + index as u32);
+                world.instances.push(bed.tilted(world.terrain.normal(at.x, at.z)));
+            }
+        }
+        for (root, direction, distance, scale) in [
+            (palette.maple[0], 1.75, 14.0, 1.0), (palette.maple[1], 1.35, 17.5, 0.85), (palette.cypress[0], 0.75, 20.0, 0.8),
+            (palette.cypress[0], 1.0, 21.0, 0.95), (palette.cypress[0], -0.42, 23.5, 0.85), (palette.cypress[0], 0.2, 23.5, 0.8),
+        ] {
+            let at = stand(&world, downhill + direction, distance);
+            world.instances.push(Instance::new(at - Vec3::new(0.0, 0.1, 0.0), direction * 5.0, scale, root, 920));
+        }
+        // Something to practise on, a few steps from where the story starts.
+        for (root, direction, distance, scale) in [
+            (palette.birch[0], 2.45, 12.5, 0.8), (palette.rock[1], -2.5, 9.0, 1.15), (palette.rock[2], -2.2, 12.5, 0.9),
+        ] {
+            let at = stand(&world, downhill + direction, distance);
+            world.instances.push(Instance::new(at - Vec3::new(0.0, 0.15, 0.0), direction, scale, root, 77));
+            world.dummies.push(at);
         }
         if let Some(&root) = landmark.get("lantern") {
             for index in 0..9 {
                 let at = stand(&world, downhill + index as f32 * 0.7 + rng.signed() * 0.2, 7.0 + 9.0 * rng.unit());
-                world.instances.push(Instance::new(at, rng.unit() * 6.0, 1.0, root, index));
-                world.lanterns.push(at + Vec3::new(0.0, 0.9, 0.0));
+                world.instances.push(Instance::new(at, rng.index(6) as f32 * std::f32::consts::FRAC_PI_3, 1.0, root, index));
+                world.lanterns.push((at + Vec3::new(0.0, 0.9, 0.0), world.instances.len() as u32 - 1));
             }
         }
         let eye = stand(&world, downhill + 3.0, 14.0) + Vec3::new(0.0, 2.2, 0.0);
         let target = stand(&world, downhill, 26.0) + Vec3::new(0.0, 4.2, 0.0);
         world.camera = Camera::looking_at(eye, target, 62.0);
+        world.start = (stand(&world, downhill + 2.9, 7.0), world.camera.yaw);
         Ok(world)
     }
 
@@ -284,6 +472,8 @@ impl World {
         let mut world = Self::new(species.name(), Terrain::flat(256, 512.0, 6.0), camera);
         world.camera.position.y += 6.0;
         let root = world.add_asset(&SurfelAsset::build(species.name(), skeleton.skin()));
+        world.colliders.set_shape(root, Shape::tree(&skeleton));
+        world.start = (Vec3::new(1.5, 6.0, height * 0.6), 0.0);
         world.instances.push(Instance::new(Vec3::new(0.0, 5.95, 0.0), 0.0, 1.0, root, 4));
         world
     }
@@ -306,7 +496,8 @@ impl World {
     fn stress(count: usize, seed: u64) -> Self {
         let species = [Species::Oak, Species::Spruce, Species::Birch, Species::Cherry];
         let assets = parallel_map(&species, |&species| {
-            SurfelAsset::build(species.name(), Skeleton::grow(species, seed).skin())
+            let skeleton = Skeleton::grow(species, seed);
+            (SurfelAsset::build(species.name(), skeleton.skin()), Shape::tree(&skeleton))
         });
         let spacing = 9.0;
         let side = (count as f32).sqrt().ceil() as usize;
@@ -314,7 +505,14 @@ impl World {
         let size = ((side as f32 * spacing * 1.1) as u32).next_power_of_two().clamp(1024, 32_768) as f32;
         let camera = Camera::looking_at(Vec3::new(0.0, 32.0, 0.0), Vec3::new(60.0, 14.0, -90.0), 62.0);
         let mut world = Self::new("stress", Terrain::flat(1024, size, 6.0), camera);
-        let roots: Vec<u32> = assets.iter().map(|asset| world.add_asset(asset)).collect();
+        let roots: Vec<u32> = assets
+            .into_iter()
+            .map(|(asset, shape)| {
+                let root = world.add_asset(&asset);
+                world.colliders.set_shape(root, shape);
+                root
+            })
+            .collect();
         let mut rng = Rng::new(seed);
         world.instances = (0..count)
             .map(|index| {
@@ -375,6 +573,25 @@ fn teapot() -> Vec<SourceSurfel> {
         }
     }
     source
+}
+
+/// Tip of the spout, middle of the handle, and the width between them. The
+/// spout is whatever reaches farthest from the knob on the lid.
+fn measure_pot(surfels: &[SourceSurfel]) -> (Vec3, Vec3, f32) {
+    let highest = surfels.iter().map(|surfel| surfel.position.y).fold(0.0, f32::max);
+    let knob: Vec<Vec3> = surfels.iter().map(|surfel| surfel.position).filter(|p| p.y > highest * 0.97).collect();
+    let axis = knob.iter().fold(Vec3::ZERO, |sum, p| sum + *p) / knob.len() as f32;
+    let flat = |p: Vec3| Vec3::new(p.x - axis.x, 0.0, p.z - axis.z);
+    let farthest = |score: &dyn Fn(Vec3) -> f32| {
+        surfels.iter().map(|surfel| surfel.position).max_by(|a, b| score(*a).total_cmp(&score(*b))).unwrap_or(axis)
+    };
+    let tip = farthest(&|p| flat(p).length());
+    let toward = flat(tip).normalized_or(Vec3::new(1.0, 0.0, 0.0));
+    let far = farthest(&|p| -flat(p).dot(toward));
+    // The middle of the grip, where the handle runs clear of the body.
+    let grip: Vec<Vec3> = surfels.iter().map(|surfel| surfel.position).filter(|p| flat(*p).dot(toward) < flat(far).dot(toward) * 0.9).collect();
+    let handle = grip.iter().fold(Vec3::ZERO, |sum, p| sum + *p) / grip.len().max(1) as f32;
+    (tip, handle, flat(tip).dot(toward) - flat(far).dot(toward))
 }
 
 #[cfg(test)]

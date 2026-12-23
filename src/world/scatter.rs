@@ -15,14 +15,46 @@ pub struct Instance {
     /// Absolute index of the asset's root cluster.
     pub root: u32,
     pub seed: u32,
+    /// Combination of the `Instance::*` flag constants.
     pub flags: u32,
-    pub padding: u32,
+    /// With `CUT`: index of the first cut record, and their number from bit 26.
+    pub cuts: u32,
 }
 
 unsafe impl bytemuck::Zeroable for Instance {}
 unsafe impl bytemuck::Pod for Instance {}
 
+/// Rotates `v` by the unit quaternion `q`.
+pub fn rotate(q: [f32; 4], v: Vec3) -> Vec3 {
+    let axis = Vec3::new(q[0], q[1], q[2]);
+    let t = axis.cross(v) * 2.0;
+    v + t * q[3] + axis.cross(t)
+}
+
+/// Undoes [`rotate`].
+pub fn unrotate(q: [f32; 4], v: Vec3) -> Vec3 {
+    rotate([-q[0], -q[1], -q[2], q[3]], v)
+}
+
 impl Instance {
+    /// Sheds leaves in autumn.
+    pub const LEAFY: u32 = 1;
+    /// Sheds petals in spring.
+    pub const BLOSSOM: u32 = 2;
+    /// Turns with the seasons but never goes bare.
+    pub const KEEPS_LEAVES: u32 = 4;
+    /// Rewritten every frame, with last frame's copy kept for motion vectors.
+    pub const MOVING: u32 = 8;
+    /// Hanging fabric: `seed` holds how far it curves away from straight.
+    pub const CLOTH: u32 = 16;
+    /// Only part of the asset is left; `cuts` says which.
+    pub const CUT: u32 = 32;
+    pub const HIDDEN: u32 = 64;
+    /// An afterimage: see-through, and made of light.
+    pub const GHOST: u32 = 128;
+    /// The top byte says how hard a tree was just shaken: it sheds leaves.
+    pub const SHAKE_SHIFT: u32 = 24;
+
     pub fn new(position: Vec3, yaw: f32, scale: f32, root: u32, seed: u32) -> Self {
         Self {
             position: [position.x, position.y, position.z],
@@ -58,6 +90,11 @@ pub struct Palette {
     pub snag: Vec<u32>,
     pub bush: Vec<u32>,
     pub rock: Vec<u32>,
+    pub pine: Vec<u32>,
+    pub maple: Vec<u32>,
+    pub cypress: Vec<u32>,
+    pub beech: Vec<u32>,
+    pub ancient: Vec<u32>,
 }
 
 /// Plants a forest on a jittered grid. `clearing` is (centre, radius) kept open.
@@ -85,7 +122,13 @@ pub fn plant(terrain: &Terrain, palette: &Palette, seed: u64, spacing: f32, clea
                 if family.is_empty() {
                     return;
                 }
-                let up = Vec3::new(0.0, 1.0, 0.0).lerp(normal, follow).normalized_or(normal);
+                let mut up = Vec3::new(0.0, 1.0, 0.0).lerp(normal, follow);
+                if follow < 0.2 {
+                    // Nothing grows quite straight, least of all in sea wind.
+                    let exposed = 0.02 + 0.13 * ((26.0 - height) / 20.0).clamp(0.0, 1.0);
+                    up = up + Vec3::new(0.06 * rng.signed() + exposed, 0.0, 0.06 * rng.signed() + 0.4 * exposed);
+                }
+                let up = up.normalized_or(normal);
                 planted.push(
                     Instance::new(
                         Vec3::new(x, height - sink * scale, z), yaw, scale,
@@ -114,19 +157,31 @@ pub fn plant(terrain: &Terrain, palette: &Palette, seed: u64, spacing: f32, clea
             // Species follow altitude and drainage, with noisy borders.
             let border = 26.0 * fbm2(x / 90.0, z / 90.0, 3, seed as u32 ^ 0xB0);
             let grove = fbm2(x / 70.0, z / 70.0, 2, seed as u32 ^ 0xB1);
-            let scale = rng.range(0.72, 1.25);
-            if rng.unit() < 0.014 {
+            let stand = fbm2(x / 55.0, z / 55.0, 2, seed as u32 ^ 0xB2);
+            // Every wood has its saplings and its elders.
+            let scale = if rng.unit() < 0.2 { rng.range(0.34, 0.62) } else { rng.range(0.74, 1.36) };
+            if rng.unit() < 0.02 {
                 place(&palette.snag, 0.15, scale, 0.1, &mut rng);
+            } else if height < 15.0 + 0.3 * border && wet < 0.4 || slope > 0.62 && rng.unit() < 0.6 {
+                place(&palette.pine, 0.15, scale, 0.05, &mut rng);
             } else if height + border > 58.0 {
                 place(&palette.spruce, 0.2, scale * (1.0 - (height / 420.0).min(0.4)), 0.0, &mut rng);
             } else if wet > 0.42 && height < 24.0 && rng.unit() < 0.5 {
                 place(&palette.willow, 0.15, scale, 0.05, &mut rng);
+            } else if stand > 0.5 {
+                place(&palette.cypress, 0.1, scale, 0.0, &mut rng);
+            } else if stand > 0.2 {
+                place(&palette.beech, 0.15, scale, 0.03, &mut rng);
+            } else if stand < -0.4 {
+                place(&palette.maple, 0.1, scale, 0.1, &mut rng);
             } else if grove > 0.26 {
                 place(&palette.birch, 0.12, scale, 0.05, &mut rng);
             } else if grove < -0.42 {
                 place(&palette.cherry, 0.12, scale, 0.05, &mut rng);
             } else if rng.unit() < 0.16 {
                 place(&palette.spruce, 0.2, scale * 0.9, 0.0, &mut rng);
+            } else if rng.unit() < 0.06 {
+                place(&palette.ancient, 0.15, scale.max(0.85), 0.05, &mut rng);
             } else {
                 place(&palette.oak, 0.2, scale, 0.05, &mut rng);
             }
@@ -140,12 +195,6 @@ pub fn plant(terrain: &Terrain, palette: &Palette, seed: u64, spacing: f32, clea
 mod tests {
     use super::*;
 
-    fn rotate(q: [f32; 4], v: Vec3) -> Vec3 {
-        let axis = Vec3::new(q[0], q[1], q[2]);
-        let t = axis.cross(v) * 2.0;
-        v + t * q[3] + axis.cross(t)
-    }
-
     #[test]
     fn tilting_maps_the_up_axis_onto_the_surface_normal() {
         for yaw in [0.0, 1.0, 4.0] {
@@ -154,6 +203,7 @@ mod tests {
             let length: f32 = instance.rotation.iter().map(|c| c * c).sum();
             assert!((length - 1.0).abs() < 1.0e-5);
             assert!((rotate(instance.rotation, Vec3::new(0.0, 1.0, 0.0)) - up).length() < 1.0e-5);
+            assert!((unrotate(instance.rotation, up) - Vec3::new(0.0, 1.0, 0.0)).length() < 1.0e-5);
         }
     }
 
@@ -163,6 +213,7 @@ mod tests {
         let palette = Palette {
             oak: vec![1], birch: vec![2], spruce: vec![3], willow: vec![4],
             cherry: vec![5], snag: vec![6], bush: vec![7], rock: vec![8],
+            ..Palette::default()
         };
         let glade = terrain.find_glade(11);
         let forest = plant(&terrain, &palette, 11, 8.0, (glade, 25.0));

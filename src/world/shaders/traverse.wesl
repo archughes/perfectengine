@@ -4,11 +4,13 @@
 
 import super::common::{
     View, ClusterNode, NEAR, VIEW_ORTHO, VIEW_GRASS, VIEW_SWEEP, to_view, to_previous_view, rotate, hash_u32, unit,
+    INSTANCE_LEAFY, INSTANCE_CLOTH, INSTANCE_HIDDEN, INSTANCE_GHOST,
 };
 import super::scene::{
     globals, view, nodes, instances, terrain_bounds,
-    PROCEDURAL, KIND_TERRAIN, KIND_GRASS, cell_size, cell_origin, terrain_map,
-    root_need, entry_footprint, ROOT_MINIMUM,
+    PROCEDURAL, KIND_TERRAIN, KIND_GRASS, KIND_LEAVES, KIND_SNOW, SNOW_CELL, LEAF_BATCHES, LEAF_RANGE,
+    snow_corner, snow_drift, shedding, cell_size, cell_origin, terrain_map,
+    root_need, entry_footprint, ROOT_MINIMUM, cut_away, cloth_bend,
 };
 
 struct ReadQueue {
@@ -155,10 +157,20 @@ fn projected_radius(center: vec3<f32>, bound: f32, radius: f32) -> f32 {
 fn process_asset(entry: vec2<u32>) {
     let instance = instances[entry.x];
     let node = nodes[entry.y];
-    let center = instance.position + rotate(instance.rotation, node.center) * instance.scale;
+    var middle = node.center;
+    var slack = 0.0;
+    if ((instance.flags & INSTANCE_CLOTH) != 0u) {
+        let bend = cloth_bend(instance);
+        let reach = abs(middle.y) + node.bound_radius;
+        middle += vec3<f32>(bend.x, 0.0, bend.y) * middle.y * middle.y;
+        slack = length(bend) * (reach * reach - middle.y * middle.y) + reach * (0.13 + 0.5 * min(dot(bend, bend) * reach * reach, 1.0));
+    } else if (cut_away(instance, middle) > node.bound_radius * 1.1 + 0.02) {
+        return;
+    }
+    let center = instance.position + rotate(instance.rotation, middle) * instance.scale;
     let flex = f32((node.counts >> 16u) & 0xffu) / 255.0;
     let sway = 0.7 * globals.wind.z * flex * instance.scale;
-    let bound = node.bound_radius * instance.scale + sway;
+    let bound = (node.bound_radius + slack) * instance.scale + sway;
     if (cull(entry, center, bound)) {
         return;
     }
@@ -252,9 +264,51 @@ fn process_terrain(entry: vec2<u32>) {
     }
 }
 
+// Leaves in the air around a tree, and the litter beneath it.
+fn process_leaves(entry: vec2<u32>) {
+    let instance = instances[entry.y];
+    let root = nodes[instance.root];
+    let reach = root.bound_radius * instance.scale;
+    let crown = instance.position + rotate(instance.rotation, root.center) * instance.scale;
+    let blown = globals.wind.z * reach;
+    let center = crown + vec3<f32>(globals.wind.x, -0.25, globals.wind.y) * vec3<f32>(blown, reach, blown);
+    if (cull(entry, center, reach * 1.1 + blown + 1.5)) {
+        return;
+    }
+    push_visible(entry);
+}
+
+fn shed(index: u32) {
+    let instance = instances[index];
+    // Only the camera and the sharpest shadow cascade can resolve a leaf.
+    if (((instance.flags & INSTANCE_LEAFY) == 0u && (instance.flags >> 24u) == 0u)
+        || (instance.flags & INSTANCE_GHOST) != 0u || (view.flags.x & VIEW_GRASS) == 0u
+        || length(instance.position - grass_eye()) > LEAF_RANGE) {
+        return;
+    }
+    let batches = u32(ceil(shedding(instance) * f32(LEAF_BATCHES)));
+    for (var batch = 0u; batch < min(batches, LEAF_BATCHES); batch++) {
+        process_leaves(vec2<u32>(PROCEDURAL | (KIND_LEAVES << 8u) | batch, index));
+    }
+}
+
+fn process_snow(entry: vec2<u32>) {
+    let center = (vec3<f32>(snow_corner(entry.y)) + 0.5) * SNOW_CELL + snow_drift(globals.wind.w);
+    if (!cull(entry, center, SNOW_CELL * 0.9 + 0.25)) {
+        push_visible(entry);
+    }
+}
+
 fn process(entry: vec2<u32>) {
     if ((entry.x & PROCEDURAL) != 0u) {
-        process_terrain(entry);
+        let kind = (entry.x >> 8u) & 0xffu;
+        if (kind == KIND_LEAVES) {
+            process_leaves(entry);
+        } else if (kind == KIND_SNOW) {
+            process_snow(entry);
+        } else {
+            process_terrain(entry);
+        }
     } else {
         process_asset(entry);
     }
@@ -271,7 +325,17 @@ fn seed(@builtin(global_invocation_id) id: vec3<u32>) {
     }
     let instance = index - globals.counts.y;
     if (instance < globals.counts.x) {
+        let flags = instances[instance].flags;
+        if ((flags & INSTANCE_HIDDEN) != 0u || ((flags & INSTANCE_GHOST) != 0u && (view.flags.x & VIEW_ORTHO) != 0u)) {
+            return;
+        }
         process(vec2<u32>(instance, instances[instance].root));
+        shed(instance);
+        return;
+    }
+    let cell = instance - globals.counts.x;
+    if (cell < u32(globals.drift.y) && (view.flags.x & VIEW_ORTHO) == 0u) {
+        process_snow(vec2<u32>(PROCEDURAL | (KIND_SNOW << 8u), cell));
     }
 }
 

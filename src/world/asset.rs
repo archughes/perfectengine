@@ -29,6 +29,12 @@ pub enum Material {
     Petal = 5,
     /// Self-lit, e.g. lanterns and fireflies.
     Glow = 6,
+    /// Satin metal that mirrors the sky. 7 and 8 are terrain and grass.
+    Metal = 9,
+    /// Woven cloth, or hair: soft sheen, some light through it.
+    Silk = 10,
+    /// Bright emission, visible in daylight.
+    Plasma = 11,
 }
 
 /// Coverage mask evaluated inside a surfel's ellipse when it is large on screen.
@@ -39,13 +45,15 @@ pub enum Shape {
     Leaf = 1,
     NeedleSpray = 2,
     Blade = 3,
+    /// Lets part of the light through; resolved over several frames.
+    Sheer = 4,
 }
 
 impl Shape {
     /// Fraction of the bounding ellipse the mask covers.
     fn coverage(self) -> f32 {
         match self {
-            Self::Disc => 1.0,
+            Self::Disc | Self::Sheer => 1.0,
             Self::Leaf => 0.72,
             Self::NeedleSpray => 0.55,
             Self::Blade => 0.7,
@@ -275,7 +283,7 @@ fn merge(group: &[SourceSurfel]) -> SourceSurfel {
     let (mut position, mut normal, mut color) = (Vec3::ZERO, Vec3::ZERO, [0.0; 3]);
     let (mut flex, mut ao) = (0.0, 0.0);
     let mut dominant = &group[0];
-    let mut material_area = [0.0f32; 8];
+    let mut material_area = [0.0f32; 16];
     for surfel in group {
         let area = surfel.area();
         total += area;
@@ -314,7 +322,8 @@ fn merge(group: &[SourceSurfel]) -> SourceSurfel {
         aspect: 1.0,
         color: color.map(|c| c * inverse),
         material,
-        shape: Shape::Disc,
+        // Leaves blur into discs, but gauze must stay see-through.
+        shape: if dominant.shape == Shape::Sheer { Shape::Sheer } else { Shape::Disc },
         closed: coherence > 0.75 && group.iter().all(|surfel| surfel.closed),
         flex: flex * inverse,
         ao: ao * inverse,

@@ -1,6 +1,6 @@
 // Temporal resolve, bloom, tone mapping, and the packed presentation image.
 
-import super::common::{View, Globals, NEAR, pixel_ray, to_previous_view, luminance, screen_noise};
+import super::common::{MATERIAL_MOVING, View, Globals, NEAR, pixel_ray, to_previous_view, luminance, screen_noise};
 
 @group(0) @binding(0) var<uniform> globals: Globals;
 @group(0) @binding(1) var<uniform> view: View;
@@ -72,6 +72,7 @@ fn temporal(@builtin(global_invocation_id) id: vec3<u32>) {
     var mean = vec3<f32>(0.0);
     var square = vec3<f32>(0.0);
     var nearest = 0.0;
+    var closest = vec4<u32>(0u);
     var current = vec3<f32>(0.0);
     for (var y = -1; y <= 1; y++) {
         for (var x = -1; x <= 1; x++) {
@@ -80,7 +81,11 @@ fn temporal(@builtin(global_invocation_id) id: vec3<u32>) {
             mean += c;
             square += c * c;
             // Reproject with the closest neighbour so silhouettes stay crisp.
-            nearest = max(nearest, bitcast<f32>(gbuffer[p.y * size.x + p.x].w));
+            let g = gbuffer[p.y * size.x + p.x];
+            if (bitcast<f32>(g.w) > nearest) {
+                nearest = bitcast<f32>(g.w);
+                closest = g;
+            }
             if (x == 0 && y == 0) {
                 current = c;
             }
@@ -94,7 +99,11 @@ fn temporal(@builtin(global_invocation_id) id: vec3<u32>) {
     var result = current;
     if (stage.a != 0u && old.z > NEAR) {
         // Unjittered: history is stored at pixel centres.
-        let uv = (view.size.xy * 0.5 + vec2<f32>(old.x, -old.y) / old.z * view.size.w) / view.size.xy;
+        var origin = view.size.xy * 0.5 + vec2<f32>(old.x, -old.y) / old.z * view.size.w;
+        if (((closest.x >> 24u) & MATERIAL_MOVING) != 0u) {
+            origin += (vec2<f32>(f32((closest.z >> 8u) & 0xfffu), f32(closest.z >> 20u)) - 2048.0) / 16.0;
+        }
+        let uv = origin / view.size.xy;
         if (all(uv > vec2<f32>(0.0)) && all(uv < vec2<f32>(1.0))) {
             let past = to_ycocg(sample_history(uv));
             let clipped = clamp(past, mean - deviation * 1.35, mean + deviation * 1.35);
@@ -170,6 +179,36 @@ fn agx(color: vec3<f32>) -> vec3<f32> {
     return clamp(out_of * max(y, vec3<f32>(0.0)), vec3<f32>(0.0), vec3<f32>(1.0));
 }
 
+// Shafts: light smeared outwards from the sun wherever it is in view, so that
+// trunks, clouds and hills cut dark rays into it.
+fn sun_shafts(uv: vec2<f32>, noise: f32) -> vec3<f32> {
+    let l = globals.light_direction.xyz;
+    let c = vec3<f32>(dot(l, view.right.xyz), dot(l, view.up.xyz), dot(l, view.forward.xyz));
+    if (c.z < 0.1) {
+        return vec3<f32>(0.0);
+    }
+    let sun = 0.5 + vec2<f32>(c.x, -c.y) / c.z * view.size.z / view.size.xy;
+    let outside = max(max(-sun.x, sun.x - 1.0), max(-sun.y, sun.y - 1.0));
+    let presence = smoothstep(0.35, 0.0, outside) * smoothstep(0.1, 0.4, c.z);
+    if (presence <= 0.0) {
+        return vec3<f32>(0.0);
+    }
+    let step = (sun - uv) * (0.92 / 20.0);
+    var sum = vec3<f32>(0.0);
+    var weight = 1.0;
+    for (var i = 0; i < 20; i++) {
+        let at = uv + step * (f32(i) + noise);
+        if (all(at > vec2<f32>(0.0)) && all(at < vec2<f32>(1.0))) {
+            let c = textureSampleLevel(secondary, linear_clamp, at, 0.0).rgb;
+            sum += max(min(c, vec3<f32>(9.0) / ambient[6].x) - 2.6 / ambient[6].x, vec3<f32>(0.0)) * weight;
+        }
+        weight *= 0.955;
+    }
+    let bright = sum / 20.0;
+    // Gentle on its own, never blinding.
+    return bright / (1.0 + luminance(bright) * ambient[6].x * 0.5) * presence * 0.3;
+}
+
 @compute @workgroup_size(8, 8)
 fn present(@builtin(global_invocation_id) id: vec3<u32>) {
     let size = vec2<i32>(view.size.xy);
@@ -189,6 +228,12 @@ fn present(@builtin(global_invocation_id) id: vec3<u32>) {
         let c = compress(color);
         color = expand(clamp(c + (c - around * 0.25) * 0.45, vec3<f32>(0.0), vec3<f32>(0.995)));
         color = mix(color, textureSampleLevel(secondary, linear_clamp, uv, 0.0).rgb, 0.055);
+        // Dodge and burn: the eye opens up a little in deep shade and squints
+        // at glare, so a glade under trees keeps its colours.
+        let nearby = luminance(textureSampleLevel(secondary, linear_clamp, uv, 0.0).rgb) * ambient[6].x;
+        let night = globals.sun_direction.w;
+        color *= clamp(pow(0.2 / (nearby + 0.012), 0.42), 0.55, mix(2.3, 1.35, night));
+        color += sun_shafts(uv, screen_noise(id.xy, globals.counts.z));
         let edge = (uv - 0.5) * vec2<f32>(1.0, 0.8);
         color *= 1.0 - 0.55 * dot(edge, edge);
         color = agx(color * ambient[6].x);

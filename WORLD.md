@@ -13,19 +13,39 @@ cargo run --release --bin world -- shot=winter.png season=2.1 hour=10
 cargo run --release --bin world -- help
 ```
 
-## Things to try
+## Playing
 
-| Key | Action | Key | Action |
+You are Argent, a silver android swordswoman. You start in a glade beside a formal garden, with her tea pavilion under the red umbrella.
+
+| Key | Action |
+|---|---|
+| Click, then mouse | look around (Esc releases, Esc again quits); wheel zooms |
+| `WASD` | run; `Ctrl` strolls |
+| `Shift` | sprint. Keep going and it builds into a surge of 38 m/s, trailing afterimages |
+| `Space` | jump; hold it to glide on the cape |
+| Stand, hold `Ctrl`, then `Space` | giant leap, about 40 m up. A surging run also jumps farther |
+| `F` | fly; `Space` and `C` go up and down |
+| Left click | cut whatever is in reach; keep clicking for a three-cut combination |
+| Right click | throw the cut up to 26 m |
+| `Q` | dash |
+| `E` | take tea, at the red umbrella. For 90 seconds afterwards she runs 25% faster |
+| `R` | start over with everything mended |
+| `B` | free camera |
+
+| Key | World | Key | Engine |
 |---|---|---|---|
-| Click, then mouse | look around (Esc releases, Esc again quits) | `T` | time-lapse: days and seasons fly by |
-| `WASD`, `Space`, `C` | move, up, down | `[` `]` | time of day |
-| `Shift` | go fast | `,` `.` | season |
-| `F` | walk or fly | `-` `=` | wind |
-| `R` | reset the view | `;` `'` | clouds |
-| `V` | cycle debug views | `P` | pause animation |
-| `1` `2` | less or more detail | `N` | regrow the tree (`scene=grow`) |
-| `O` `L` `G` | toggle occlusion culling, shadows, grass | `F2` | screenshot |
-| `Tab` | hide the panel | | |
+| `[` `]` | time of day | `V` | cycle debug views |
+| `,` `.` | season | `1` `2` | less or more detail |
+| `-` `=` | wind | `O` `L` `G` | toggle occlusion culling, shadows, grass |
+| `;` `'` | clouds | `N` | regrow the tree (`scene=grow`) |
+| `T` | time-lapse: days and seasons fly by | `F2` | screenshot |
+| `P` | pause animation | `Tab` | hide the panel |
+
+To film the scripted tour (tea, sword practice, leap, surge, flight):
+
+```
+cargo run --release --bin world -- tour=0..60 frames=1440 movie=frames
+```
 
 `hour`, `season`, `wind`, `clouds`, `fog`, `age` and `orbit` accept ranges, so a film is one command:
 
@@ -35,11 +55,19 @@ cargo run --release --bin world -- scene=grow age=0.02..1 orbit=0..70 frames=120
 
 ## What is procedural
 
-- **Trees** (`tree.rs`). Space colonization: branches grow towards points of free light and use them up. Limb thickness follows the pipe model, so cross-sections add up at every fork. Joints are stored in birth order, which means any prefix of the list is a younger version of the same tree; that is how `scene=grow` works. Seven species share the code: oak, birch, spruce, willow, cherry, dead snag and bush.
+- **Trees** (`tree.rs`). Space colonization: branches grow towards points of free light and use them up. Limb thickness follows the pipe model, so cross-sections add up at every fork. Joints are stored in birth order, which means any prefix of the list is a younger version of the same tree; that is how `scene=grow` works. Twelve species share the code: oak, ancient oak, beech (green or copper), birch, pine, spruce, cypress, willow, cherry, maple, dead snag and bush. Each tree also gets a history of its own: a lean, a crooked or forked trunk, sectors of crown lost to storms, dead branches, snapped limbs, burls, a hollow, surface roots, ivy, moss and shelf fungi.
 - **Terrain** (`terrain.rs`). Ridged noise shaped into an island, then eroded by simulated raindrops that carve gullies and deposit sediment. The CPU keeps a Hermite height field; the GPU invents surfels from it on demand, adding finer noise octaves as you approach. No terrain surfel is ever stored.
 - **Grass** is generated the same way, one blade per compute lane.
+- **Garden** (`props.rs`). Flower borders and round beds, planted flower by flower in drill rows inside clipped box hedges.
 - **Rocks, ruin and lanterns** (`props.rs`). The ruin is CSG built with the engine's own `FieldProgram`. The teapot is `mesh_output.msh`.
 - **Forest** (`scatter.rs`). Placement follows height, slope, moisture and light, so willows line wet ground and spruces climb.
+
+## Character, collisions and cutting
+
+- **Argent** (`hero.rs`) is 26 ordinary surfel assets whose transforms change every frame. Walking is inverse kinematics driven by distance covered, so planted feet do not slide. Kimono, cape and hair are panels bent in the shader towards a damped pendulum. See-through cloth is dithered per pixel and resolved by the temporal filter.
+- **Colliders** (`collide.rs`) are simple shapes on a uniform grid: capsules for limbs, star-shaped radius maps for rocks and the teapot, boxes for the pavilion, the ruin's own distance field. Leaves, bushes and flowers do not collide.
+- **Cutting** (`sunder.rs`) never edits surfels. A cut is a plane inside a sphere attached to an instance; the GPU drops what lies on the wrong side, and a second instance of the same asset draws the other half. The fallen half becomes a rigid body, and the exposed face is filled with wood rings or stone. 512 cuts can exist at once, after which the oldest are recycled.
+- **Falling leaves** are procedural surfels like the grass. They fall in autumn, blossom falls in spring, and struck trees shed at any time.
 
 ## How it stays fast
 
@@ -54,7 +82,7 @@ A stored surfel takes 16 bytes.
 
 ## Lighting
 
-Single-scattering atmosphere, ray-marched clouds that also shade the ground, height fog with sun shafts, light through leaves, an analytic ray-traced sea with screen-space reflections, moonlight, stars, lanterns and fireflies. Temporal antialiasing, bloom and AgX tone mapping finish the image.
+Single-scattering atmosphere, ray-marched clouds that also shade the ground, height fog with sun shafts, light through leaves, an analytic ray-traced sea with screen-space reflections, moonlight, stars, lanterns and fireflies. Ground-truth ambient occlusion, short contact shadows and caustics on the sea bed fill in what the shadow maps miss. Lanterns throw light through their windows in spokes. Temporal antialiasing, bloom, sun shafts, local exposure and AgX tone mapping finish the image.
 
 ## Measurements
 
@@ -96,7 +124,8 @@ Without a Vulkan device those three report `SKIPPED`.
 ## Limits
 
 - The renderer needs Vulkan. There is no CPU fallback.
-- Point lights cast no shadows.
+- Only the strongest lamp at a point casts a shadow, and only from what is on screen.
+- Flower beds, bushes and grass cannot be cut.
 - Reflections only show what is on screen, plus sky.
 - Each traversal queue holds 2^20 clusters. The panel says so if a view overflows it; press `1`.
-- `stress:N` above about 2.7 million needs an adapter that allows storage bindings larger than 128 MiB.
+- `stress:N` above about 2.7 million needs an adapter that allows storage bindings larger than 128 MiB. The island's surfels take 176 MB and are split over two bindings where one is too small.

@@ -2,6 +2,7 @@
 // occlusion, foliage transmission, volumetric haze, clouds, and the ray-traced sea.
 
 import super::common::{
+    MATERIAL_MOVING, MAT_METAL, MAT_SILK, MAT_PLASMA,
     View, Globals, NEAR, PI, TAU, MAT_LEAF, MAT_NEEDLE, MAT_PETAL, MAT_GRASS, MAT_GLOW, MAT_TERRAIN, MAT_ROCK,
     pixel_ray, oct_decode, screen_noise, luminance, hash_u32, unit, unit2, noise2, fbm2, to_view, to_previous_view,
 };
@@ -148,6 +149,23 @@ fn clouds(origin: vec3<f32>, direction: vec3<f32>, steps: i32, noise: f32) -> ve
     return vec4<f32>(light * fade, mix(1.0, through, fade));
 }
 
+// Ice clouds far above the others: combed streaks that catch the last light.
+fn cirrus(direction: vec3<f32>) -> vec4<f32> {
+    if (direction.y < 0.02) {
+        return vec4<f32>(0.0, 0.0, 0.0, 1.0);
+    }
+    let p = direction.xz / (direction.y + 0.08) * 2.1 + globals.wind.xy * globals.wind.w * 0.0035;
+    let along = globals.wind.xy;
+    let q = vec2<f32>(dot(p, along) * 0.8, dot(p, vec2<f32>(-along.y, along.x)) * 1.25);
+    let warp = fbm2(q * 0.7, 3, 160u);
+    let streaks = fbm2(vec2<f32>(q.x * 1.3 + warp * 2.0, q.y * 2.0 + warp * 2.6), 5, 163u);
+    let cover = smoothstep(0.12, 0.85, streaks + 0.8 * warp + 0.25 * (globals.season.z - 0.5));
+    let amount = cover * 0.5 * smoothstep(0.02, 0.2, direction.y);
+    let cosine = dot(direction, globals.light_direction.xyz);
+    let phase = 0.12 + 0.16 / pow(1.5 - 1.35 * cosine, 1.4);
+    return vec4<f32>((globals.light_color.rgb * phase * 0.55 + ambient[2].rgb * 0.75) * amount, 1.0 - amount * 0.75);
+}
+
 fn sky_radiance(direction: vec3<f32>) -> vec3<f32> {
     let d = normalize(vec3<f32>(direction.x, max(direction.y, 0.002), direction.z));
     return textureSampleLevel(sky_lut, linear_clamp, lut_uv(d, globals.sun_direction.xyz), 0.0).rgb;
@@ -158,10 +176,24 @@ fn celestial(direction: vec3<f32>) -> vec3<f32> {
     let l = globals.light_direction.xyz;
     let cosine = dot(direction, l);
     let night = globals.sun_direction.w;
-    // Disc plus aureole; the moon reuses the sun's geometry with its own light.
-    let disc = smoothstep(0.99990, 0.99996, cosine) * mix(60.0, 90.0, night);
-    let glow = pow(max(cosine, 0.0), 900.0) * 0.5;
-    color += globals.light_color.rgb * (disc + glow);
+    // The sun is drawn twice its true size, with a darkened limb, inside an
+    // aureole that swells and reddens as it sinks into thicker air.
+    let low = 1.0 - smoothstep(0.02, 0.35, l.y);
+    let separation = sqrt(max(2.0 - 2.0 * cosine, 0.0));
+    if (cosine > 0.0) {
+        let size = mix(0.0105, 0.019, night);
+        let rim = clamp(separation / size, 0.0, 1.0);
+        var disc = smoothstep(1.0, 0.94, separation / size) * mix(1.0, 0.45, 1.0 - sqrt(1.0 - rim * rim * 0.98)) * mix(60.0, 26.0, night);
+        if (night > 0.5 && separation < size) {
+            // Seas on the moon.
+            let side = normalize(cross(l, vec3<f32>(0.0, 1.0, 0.0)));
+            let face = vec2<f32>(dot(direction, side), dot(direction, cross(side, l))) / size;
+            disc *= 0.62 + 0.38 * smoothstep(-0.25, 0.2, fbm2(face * 1.7 + 3.0, 4, 91u));
+        }
+        let wide = exp(-separation * mix(11.0, 6.0, low)) * mix(0.012, 0.03, low);
+        let tight = exp(-separation * separation * 1400.0) * 0.5 + exp(-separation * 46.0) * 0.12;
+        color += globals.light_color.rgb * (disc + tight * mix(1.0, 0.35, night) + wide * mix(1.0, 0.6, night));
+    }
     if (night > 0.0 && direction.y > 0.0) {
         let q = direction / (abs(direction.x) + abs(direction.y) + abs(direction.z));
         let grid = q.xz * 210.0 + select(0.0, 500.0, q.y < 0.0);
@@ -195,11 +227,14 @@ fn read_surface(at: vec2<u32>) -> Surface {
     let g = gbuffer[p.y * size.x + p.x];
     let distance = NEAR / max(bitcast<f32>(g.w), 1.0e-9);
     let color = unpack4x8unorm(g.x);
-    let extra = unpack4x8unorm(g.z);
+    var extra = unpack4x8unorm(g.z);
+    if (((g.x >> 24u) & MATERIAL_MOVING) != 0u) {
+        extra.y = 0.0;
+    }
     return Surface(
         view.position.xyz + pixel_ray(view, vec2<f32>(p) + 0.5) * distance,
         oct_decode(unpack2x16snorm(g.y)),
-        color.rgb * color.rgb, extra.x, extra.y, g.x >> 24u, distance
+        color.rgb * color.rgb, extra.x, extra.y, (g.x >> 24u) & 15u, distance
     );
 }
 
@@ -209,35 +244,157 @@ fn view_depth(at: vec2<i32>) -> f32 {
     return NEAR / max(bitcast<f32>(gbuffer[p.y * size.x + p.x].w), 1.0e-9);
 }
 
-// Horizon-free screen-space occlusion: spiral taps on the depth buffer,
-// weighted by how far each sample rises above the tangent plane.
+fn view_point(at: vec2<f32>) -> vec3<f32> {
+    let pixel = clamp(at, vec2<f32>(0.0), view.size.xy - 1.0);
+    return view.position.xyz + pixel_ray(view, floor(pixel) + 0.5) * view_depth(vec2<i32>(pixel));
+}
+
+// Integral of the visible, cosine-weighted arc between the normal and one
+// horizon (Jimenez et al., "Practical Realtime Strategies for Accurate
+// Indirect Occlusion").
+fn open_arc(horizon: f32, tilt: f32) -> f32 {
+    return 0.25 * (cos(tilt) + 2.0 * horizon * sin(tilt) - cos(2.0 * horizon - tilt));
+}
+
+// Ground-truth ambient occlusion: finds the horizon on both sides of a few
+// screen-space slices, from creases of a few centimetres up to whole bushes.
 fn screen_occlusion(s: Surface, pixel: vec2<f32>, noise: f32) -> f32 {
-    let reach = 0.75;
-    let radius = min(reach * view.size.z / s.depth, 90.0);
+    let reach = 1.5;
+    let radius = min(reach * view.size.z / s.depth, view.size.y * 0.22);
     if (radius < 1.5) {
         return 1.0;
     }
-    var sum = 0.0;
-    for (var i = 0; i < 9; i++) {
-        let angle = (f32(i) + noise) * 2.39996323;
-        let q = pixel + vec2<f32>(cos(angle), sin(angle)) * radius * sqrt((f32(i) + 0.5) / 9.0);
-        let depth = view_depth(vec2<i32>(q));
-        let delta = view.position.xyz + pixel_ray(view, q) * depth - s.position;
-        let d2 = dot(delta, delta);
-        sum += max(dot(delta, s.normal) - 0.03 - 0.0015 * s.depth, 0.0) / (d2 + 0.02) * max(1.0 - d2 / (reach * reach), 0.0) * reach;
+    let v = normalize(view.position.xyz - s.position);
+    let origin = s.position + s.normal * 0.0012 * s.depth;
+    let shift = fract(noise * 7.13 + 0.37);
+    var open = 0.0;
+    for (var slice = 0; slice < 2; slice++) {
+        let angle = (f32(slice) + noise) * PI * 0.5;
+        let across = vec2<f32>(cos(angle), sin(angle));
+        let along = view.right.xyz * across.x - view.up.xyz * across.y;
+        let level = along - v * dot(along, v);
+        let axis = normalize(cross(level, v));
+        let flat = s.normal - axis * dot(s.normal, axis);
+        let share = max(length(flat), 1.0e-4);
+        let tilt = sign(dot(level, flat)) * acos(clamp(dot(flat, v) / share, -1.0, 1.0));
+        var horizons = vec2<f32>(cos(tilt + PI * 0.5), cos(tilt - PI * 0.5));
+        let lowest = horizons;
+        for (var side = 0; side < 2; side++) {
+            let way = across * select(-1.0, 1.0, side == 0);
+            for (var tap = 0; tap < 4; tap++) {
+                let t = (f32(tap) + shift) * 0.25;
+                let delta = view_point(pixel + way * (1.0 + radius * t * t)) - origin;
+                let d = length(delta) + 1.0e-5;
+                let fade = clamp(d / reach * 1.15 - 0.15, 0.0, 1.0);
+                horizons[side] = max(horizons[side], mix(dot(delta / d, v), lowest[side], fade));
+            }
+        }
+        let low = -acos(clamp(horizons.y, -1.0, 1.0));
+        let high = acos(clamp(horizons.x, -1.0, 1.0));
+        open += share * (open_arc(max(low, tilt - PI * 0.5), tilt) + open_arc(min(high, tilt + PI * 0.5), tilt));
     }
-    return clamp(1.0 - sum * 0.34, 0.12, 1.0);
+    return clamp(pow(open * 0.5, 1.25), 0.03, 1.0);
+}
+
+// Marches the depth buffer a few hand-breadths towards the light, for the small
+// shadows that fall between shadow-map texels.
+fn contact_shadow(s: Surface, noise: f32) -> f32 {
+    if (s.depth > 40.0) {
+        return 1.0;
+    }
+    let l = globals.light_direction.xyz;
+    let reach = 0.12 + 0.012 * s.depth;
+    // Ground discs are coarse: only things clearly standing on it count.
+    let slack = select(0.003 + 0.0016 * s.depth, 0.012 + 0.006 * s.depth, s.material == MAT_TERRAIN);
+    let start = s.position + s.normal * (0.004 + 0.0022 * s.depth);
+    for (var i = 0; i < 9; i++) {
+        let along = (f32(i) + 0.3 + 0.7 * noise) / 9.0;
+        let c = to_view(view, start + l * (reach * along));
+        if (c.z < NEAR) {
+            break;
+        }
+        let at = view.size.xy * 0.5 + view.jitter.xy + vec2<f32>(c.x, -c.y) / c.z * view.size.z;
+        if (any(at < vec2<f32>(0.0)) || any(at >= view.size.xy)) {
+            break;
+        }
+        let behind = c.z - view_depth(vec2<i32>(at));
+        if (behind > slack && behind < reach * 0.9) {
+            return smoothstep(0.55, 1.0, along) * 0.8;
+        }
+    }
+    return 1.0;
+}
+
+// Sunlight gathered into a net of bright lines by the waves above.
+fn caustics(p: vec3<f32>) -> f32 {
+    let depth = globals.ground.x - p.y;
+    if (depth <= 0.0) {
+        return 1.0;
+    }
+    let time = globals.wind.w;
+    let l = globals.light_direction.xyz;
+    let xz = p.xz + l.xz / max(l.y, 0.25) * depth;
+    let a = abs(noise2(xz * 1.15 + vec2<f32>(time * 0.33, time * 0.21), 150u).x + 0.5 * noise2(xz * 2.6 - time * 0.3, 151u).x);
+    let b = abs(noise2(xz * 1.4 - vec2<f32>(time * 0.27, -time * 0.24), 152u).x + 0.5 * noise2(xz * 3.1 + time * 0.26, 153u).x);
+    let net = pow(1.0 - min(a, 1.0), 7.0) + pow(1.0 - min(b, 1.0), 7.0);
+    return mix(1.0, 0.45 + 1.5 * net, smoothstep(0.0, 0.5, depth) * exp(-depth * 0.16));
+}
+
+// Satin plate and lacquer: the sky above, the world around, and a hot spot.
+fn mirror(s: Surface, v: vec3<f32>, sun: vec3<f32>, occlusion: f32, noise: f32) -> vec3<f32> {
+    let l = globals.light_direction.xyz;
+    let facing = max(dot(s.normal, v), 0.0);
+    let bounced = reflect(-v, s.normal);
+    let below = ambient_light(vec3<f32>(0.0, -1.0, 0.0)) / PI * 1.4;
+    let horizon = ambient_light(vec3<f32>(bounced.x, 0.0, bounced.z) / max(length(bounced.xz), 1.0e-3)) / PI;
+    var seen = mix(below, horizon, smoothstep(-0.6, 0.05, bounced.y));
+    seen = mix(seen, sky_radiance(bounced), smoothstep(0.0, 0.4, bounced.y));
+    let traced = reflect_scene(s.position + s.normal * 0.03, bounced, noise);
+    seen = mix(seen, traced.rgb, traced.a * 0.6);
+    // Bright plate is finely brushed: it blurs its surroundings and washes
+    // their colours out to silver. Dark lacquer stays glossy.
+    let brushed = smoothstep(0.2, 0.6, luminance(s.albedo));
+    let blurred = mix(ambient_light(s.normal), ambient_light(bounced), 0.5) / PI;
+    seen = mix(seen, blurred, 0.35 * brushed);
+    seen = mix(seen, vec3<f32>(luminance(seen)) * vec3<f32>(0.97, 1.0, 1.05), 0.72 * brushed);
+    let tint = s.albedo + (1.0 - s.albedo) * pow(1.0 - facing, 5.0);
+    let h = normalize(l + v);
+    let spread = 0.055;
+    let nh = max(dot(s.normal, h), 0.0);
+    let k = nh * nh * (spread - 1.0) + 1.0;
+    let lobe = spread / (PI * k * k);
+    let spark = sun * lobe * max(dot(s.normal, l), 0.0) * 0.25 / max(dot(l, h) * dot(l, h), 0.1);
+    return tint * (seen * mix(0.35, 1.0, occlusion) + spark) + s.albedo * sun * max(dot(s.normal, l), 0.0) * mix(0.12, 0.55, brushed) / PI;
+}
+
+// A ring of light runs along the ground with every blast wave.
+fn shock_light(p: vec3<f32>) -> vec3<f32> {
+    let travelled = globals.shock.w;
+    let level = 1.0 - smoothstep(1.0, 5.0, abs(p.y - globals.shock.y));
+    let d = length(p.xz - globals.shock.xz) - travelled;
+    let ring = exp(-d * d * 9.0) + 0.35 * exp(-abs(d + 0.6) * 1.8);
+    return vec3<f32>(1.0, 0.2, 0.1) * ring * level * exp(-0.2 * travelled) * smoothstep(0.0, 0.6, travelled) * 0.9;
 }
 
 fn light_surface(s: Surface, pixel: vec2<f32>, noise: f32) -> vec3<f32> {
     if (s.material == MAT_GLOW) {
-        return s.albedo * mix(1.2, 1.6, globals.sun_direction.w);
+        let flicker = 1.0 + 0.12 * sin(globals.wind.w * 9.0 + s.position.x * 3.0) * sin(globals.wind.w * 5.3 + s.position.z);
+        return s.albedo * mix(1.8, 2.6, globals.sun_direction.w) * flicker;
+    }
+    if (s.material == MAT_PLASMA) {
+        // Looks equally bright by day and by night, whatever the exposure.
+        return s.albedo * mix(0.42, 0.8, globals.sun_direction.w) / ambient[6].x;
     }
     let l = globals.light_direction.xyz;
     let v = normalize(view.position.xyz - s.position);
     let foliage = s.material == MAT_LEAF || s.material == MAT_NEEDLE || s.material == MAT_PETAL || s.material == MAT_GRASS;
-    let shadow_normal = select(s.normal, l, foliage);
-    let visible = sun_visibility(s.position, shadow_normal, 1.8, noise) * cloud_shadow(s.position);
+    let silk = s.material == MAT_SILK;
+    let shadow_normal = select(s.normal, l, foliage || silk);
+    var visible = sun_visibility(s.position, shadow_normal, 1.8, noise) * cloud_shadow(s.position);
+    if (visible > 0.0 && !foliage && dot(s.normal, l) > 0.0) {
+        visible *= contact_shadow(s, noise);
+    }
+    visible *= caustics(s.position);
     let cosine = dot(s.normal, l);
     let sun = globals.light_color.rgb * visible;
     var direct = vec3<f32>(max(cosine, 0.0));
@@ -251,14 +408,32 @@ fn light_surface(s: Surface, pixel: vec2<f32>, noise: f32) -> vec3<f32> {
         let filtered = pow(s.albedo, vec3<f32>(0.8)) * vec3<f32>(1.25, 1.2, 0.55);
         color += filtered * sun * thin * s.ao * (1.0 / PI);
     }
+    if (silk) {
+        // Threads scatter light around the terminator and through the weave.
+        direct = vec3<f32>(max(cosine * 0.8 + 0.2, 0.0)) + mix(vec3<f32>(0.35), sqrt(s.albedo), 0.7) * max(-cosine, 0.0) * 1.1;
+    }
+    color += s.albedo * (shock_light(s.position));
+    if (s.material == MAT_METAL) {
+        if (globals.sun_direction.y < 0.45) {
+            color += lamp_light(s, noise);
+        }
+        return color + mirror(s, v, sun, screen_occlusion(s, pixel, noise) * s.ao, noise);
+    }
     color += s.albedo * sun * direct * (1.0 / PI);
-    if (globals.sun_direction.y < 0.12) {
-        color += lamp_light(s);
+    if (globals.sun_direction.y < 0.45) {
+        color += lamp_light(s, noise);
     }
     let occlusion = screen_occlusion(s, pixel, noise) * s.ao;
     // Multi-bounce approximation keeps bright albedos from going grey.
     let softened = occlusion / mix(1.0 - 0.45 * luminance(s.albedo) * 2.0, 1.0, occlusion);
     color += s.albedo * ambient_light(s.normal) * softened * (1.0 / PI);
+    if (silk) {
+        let grazing = pow(1.0 - max(dot(v, s.normal), 0.0), 3.0);
+        let sheen = mix(vec3<f32>(luminance(s.albedo)), s.albedo, 0.6) * 0.6 + 0.05;
+        color += sheen * grazing * (ambient_light(s.normal) * occlusion + sun * 0.5) * (1.0 / PI);
+        let h = normalize(l + v);
+        color += sheen * sun * pow(max(dot(s.normal, h), 0.0), 14.0) * 0.12;
+    }
     // Wet rock and waxy leaves catch the sun and the sky.
     let gloss = max(s.wetness * 0.8, select(0.0, 0.22, s.material == MAT_LEAF));
     if (gloss > 0.01) {
@@ -272,17 +447,64 @@ fn light_surface(s: Surface, pixel: vec2<f32>, noise: f32) -> vec3<f32> {
     return color;
 }
 
-// How strongly artificial light registers: off by day, full after dusk.
+// How strongly artificial light registers: barely in sunshine, fully at dusk.
 fn lamp_power() -> f32 {
-    return smoothstep(0.12, -0.06, globals.sun_direction.y);
+    return mix(0.1, 1.0, smoothstep(0.3, -0.06, globals.sun_direction.y));
 }
 
+// Negative: fireflies. Below 0.8: the character. Otherwise a lantern's flame.
 fn lamp_color(intensity: f32) -> vec3<f32> {
-    return select(vec3<f32>(0.10, 0.17, 0.02) * -intensity * 0.04 * (1.0 - globals.ground.z), vec3<f32>(1.0, 0.44, 0.12) * intensity * 0.17, intensity > 0.0);
+    if (intensity <= 0.0) {
+        return vec3<f32>(0.10, 0.17, 0.02) * -intensity * 0.04 * (1.0 - globals.ground.z);
+    }
+    if (intensity < 0.8) {
+        return vec3<f32>(1.0, 0.16, 0.1) * intensity * 0.05;
+    }
+    return vec3<f32>(1.0, 0.42, 0.11) * intensity * 0.42;
 }
 
-fn lamp_light(s: Surface) -> vec3<f32> {
+// Light leaves a lantern between six posts, under a roof and above a ledge, so
+// it lies on the ground in spokes. `d` points from the surface to the flame.
+fn lantern_window(d: vec3<f32>, distance: f32) -> f32 {
+    let rise = -d.y / distance;
+    let slit = smoothstep(0.42, 0.24, rise) * smoothstep(-0.62, -0.4, rise);
+    let around = abs(sin(atan2(-d.z, -d.x) * 3.0));
+    return (0.05 + 0.95 * slit) * mix(0.3, 1.0, smoothstep(0.1, 0.38, around));
+}
+
+// Walks the depth buffer from a surface towards a lamp.
+fn lamp_shadow(s: Surface, to: vec3<f32>, noise: f32) -> f32 {
+    let distance = length(to);
+    let reach = min(distance - 0.3, 3.0);
+    if (reach <= 0.05 || s.depth > 45.0) {
+        return 1.0;
+    }
+    let direction = to / distance;
+    let start = s.position + s.normal * (0.015 + 0.004 * s.depth);
+    for (var i = 0; i < 12; i++) {
+        let t = (f32(i) + noise) / 12.0;
+        let c = to_view(view, start + direction * (reach * t * t + 0.02));
+        if (c.z < NEAR) {
+            break;
+        }
+        let at = view.size.xy * 0.5 + view.jitter.xy + vec2<f32>(c.x, -c.y) / c.z * view.size.z;
+        if (any(at < vec2<f32>(0.0)) || any(at >= view.size.xy)) {
+            break;
+        }
+        let behind = c.z - view_depth(vec2<i32>(at));
+        if (behind > 0.02 + 0.005 * s.depth && behind < 0.45) {
+            return 0.08;
+        }
+    }
+    return 1.0;
+}
+
+fn lamp_light(s: Surface, noise: f32) -> vec3<f32> {
+    let v = normalize(view.position.xyz - s.position);
+    let polish = select(s.wetness * 0.12, 0.8, s.material == MAT_METAL) + select(0.0, 0.06, s.material == MAT_SILK);
     var light = vec3<f32>(0.0);
+    var strongest = vec3<f32>(0.0);
+    var toward = vec3<f32>(0.0);
     for (var i = 0; i < 48; i++) {
         let lamp = globals.lights[i];
         if (lamp.w == 0.0) {
@@ -290,15 +512,36 @@ fn lamp_light(s: Surface) -> vec3<f32> {
         }
         let d = lamp.xyz - s.position;
         let d2 = dot(d, d);
-        let window = max(1.0 - d2 * d2 / 65536.0, 0.0);
+        let window = max(1.0 - d2 * d2 / 130000.0, 0.0);
         if (window <= 0.0) {
             continue;
         }
+        let distance = sqrt(d2 + 1.0e-6);
         // Wrapped a little: flames are not points and grass is not flat.
-        let facing = max(dot(s.normal, d) / sqrt(d2 + 1.0e-6) * 0.8 + 0.2, 0.0);
-        light += lamp_color(lamp.w) * facing * window * window / (d2 + 0.06);
+        let facing = max(dot(s.normal, d) / distance * 0.8 + 0.2, 0.0);
+        // The light she carries is under her shell, not in front of it.
+        let soft = select(0.09, 0.9, lamp.w > 0.0 && lamp.w < 0.8);
+        var power = lamp_color(lamp.w) * window * window / (d2 + soft);
+        if (lamp.w >= 0.8) {
+            power *= lantern_window(d, distance);
+        }
+        var got = power * facing * s.albedo;
+        if (polish > 0.0) {
+            let h = normalize(d / distance + v);
+            got += power * polish * mix(vec3<f32>(1.0), s.albedo, f32(s.material == MAT_METAL)) * pow(max(dot(s.normal, h), 0.0), 48.0) * 5.0;
+        }
+        if (luminance(got) > luminance(strongest)) {
+            light += strongest;
+            strongest = got;
+            toward = d;
+        } else {
+            light += got;
+        }
     }
-    return light * s.albedo * s.ao * lamp_power();
+    if (luminance(strongest) * ambient[6].x > 0.004) {
+        strongest *= lamp_shadow(s, toward, noise);
+    }
+    return (light + strongest) * mix(s.ao, 1.0, 0.3) * lamp_power();
 }
 
 // Light scattered towards the eye by haze around each lamp, integrated
@@ -315,7 +558,7 @@ fn lamp_glow(origin: vec3<f32>, direction: vec3<f32>, distance: f32) -> vec3<f32
         let h2 = max(dot(to, to) - along * along, 1.0e-6);
         let h = sqrt(h2 + 0.0016);
         let angle = atan((distance - along) / h) + atan(along / h);
-        light += lamp_color(lamp.w) * angle / h * (0.0015 + globals.season.w) * 0.6;
+        light += lamp_color(lamp.w) * angle / h * (0.002 + globals.season.w) * 0.55;
         // Fireflies sit the winter out.
         if (lamp.w < 0.0 && globals.ground.z < 0.5 && along > NEAR && along < distance) {
             let size = max(0.012, along * 1.1 / view.size.z);
@@ -389,6 +632,13 @@ fn wave_normal(xz: vec2<f32>, distance: f32) -> vec3<f32> {
         frequency *= 1.95;
         amplitude *= 0.84;
         heading = vec2<f32>(0.8 * heading.x - 0.6 * heading.y, 0.6 * heading.x + 0.8 * heading.y);
+    }
+    // Rings spread from whoever is swimming or wading.
+    let aside = xz - globals.hero.xz;
+    let d = length(aside);
+    if (d < 9.0 && globals.hero.y < 0.25 && globals.hero.y > -2.5) {
+        let stirred = (0.05 + 0.05 * min(globals.hero.w, 4.0)) * exp(-0.42 * d) * smoothstep(0.1, 0.5, d);
+        slope += aside / (d + 0.01) * sin(d * 7.5 - time * 7.0) * stirred;
     }
     return normalize(vec3<f32>(-slope.x, 1.0, -slope.y));
 }
@@ -517,8 +767,9 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
     }
     if (distance > 9.0e5) {
         color = sky_radiance(direction);
-        let puffs = clouds(origin, direction, 14, noise);
-        color = (color + celestial(direction)) * puffs.a + puffs.rgb;
+        let puffs = clouds(origin, direction, 18, noise);
+        let ice = cirrus(direction);
+        color = ((color + celestial(direction)) * ice.a + ice.rgb) * puffs.a + puffs.rgb;
         // Haze thickens towards the horizon and hides the end of the world.
         let veil = haze(origin, direction, 6000.0, noise);
         color = color * mix(1.0, veil.through, 0.85) + veil.light * 0.85;
@@ -526,7 +777,7 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
         let veil = haze(origin, direction, distance, noise);
         color = color * veil.through + veil.light;
     }
-    if (globals.sun_direction.y < 0.12) {
+    if (globals.sun_direction.y < 0.45) {
         color += lamp_glow(origin, direction, distance);
     }
     textureStore(output, id.xy, vec4<f32>(min(color, vec3<f32>(400.0)), 1.0));

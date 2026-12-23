@@ -19,12 +19,16 @@ use super::asset::SurfelAsset;
 use super::camera::Camera;
 use super::gpu::{Gpu, Slot};
 use super::noise::cloud_volume;
+use super::scatter::Instance;
 use super::scenes::{AssetSlot, World};
+use super::sunder::Edit;
 
 const CASCADES: usize = 3;
 const CASCADE_RADII: [f32; CASCADES] = [17.0, 75.0, 520.0];
 const HZB_LEVELS: usize = 12;
 pub const MAX_LIGHTS: usize = 48;
+/// Moving instances per frame; matches LIVE_CAPACITY in common.wesl.
+pub const MAX_LIVE: usize = 320;
 const VIEW_ORTHO: u32 = 1;
 const VIEW_GRASS: u32 = 2;
 const VIEW_SWEEP: u32 = 4;
@@ -70,6 +74,10 @@ struct GlobalUniform {
     ground: [f32; 4],
     season: [f32; 4],
     counts: [u32; 4],
+    hero: [f32; 4],
+    wake: [f32; 4],
+    drift: [f32; 4],
+    shock: [f32; 4],
     bound_levels: [[u32; 4]; 3],
     hzb_levels: [[u32; 4]; HZB_LEVELS],
     lights: [[f32; 4]; MAX_LIGHTS],
@@ -104,6 +112,19 @@ impl Default for Environment {
             time: 0.0,
         }
     }
+}
+
+/// What changes from frame to frame besides camera and weather.
+#[derive(Clone, Debug, Default)]
+pub struct Live {
+    /// Up to [`MAX_LIGHTS`] entries from [`World::lights`].
+    pub lights: Vec<[f32; 4]>,
+    /// Up to [`MAX_LIVE`] moving instances: the character and severed pieces.
+    pub parts: Vec<Instance>,
+    /// Character position and speed: grass bends and leaves stir around it.
+    pub hero: Option<[f32; 4]>,
+    /// A blast wave along the ground: where it started, and metres travelled.
+    pub shock: Option<[f32; 4]>,
 }
 
 struct SeasonLook {
@@ -222,9 +243,14 @@ struct Queues {
 
 struct SceneBuffers {
     nodes: wgpu::Buffer,
-    surfels: wgpu::Buffer,
+    /// The second bank takes what one binding cannot hold.
+    surfels: [wgpu::Buffer; 2],
+    /// Surfels in the first bank.
+    bank: usize,
+    /// Scenery, then MAX_LIVE movers, then the same movers one frame ago.
+    instances: wgpu::Buffer,
     bind_group: wgpu::BindGroup,
-    instance_count: u32,
+    scenery: u32,
     root_tiles: u32,
     terrain: [f32; 4],
     smallest_cell: f32,
@@ -344,8 +370,14 @@ pub struct WorldRenderer {
     linear_clamp: wgpu::Sampler,
     linear_repeat: wgpu::Sampler,
     previous: Option<ViewUniform>,
+    parts: Vec<Instance>,
+    wake: [f32; 4],
+    /// Snow cells seeded this frame.
+    snow_cells: u32,
+    time: f32,
     cascade_views: [ViewUniform; CASCADES],
     cascade_dirty: [bool; CASCADES],
+    cascade_stale: bool,
     frame: u32,
     stats: StatsReadback,
 }
@@ -358,6 +390,9 @@ const STAGE_HZB: u64 = 5; // 0..HZB_LEVELS
 const STAGE_TEMPORAL: u64 = STAGE_HZB + HZB_LEVELS as u64;
 const STAGE_PRESENT: u64 = STAGE_TEMPORAL + 1;
 const STAGE_COUNT: u64 = STAGE_PRESENT + 1;
+
+/// 12 x 6 x 12 cells; matches SNOW_GRID in scene.wesl.
+const SNOW_CELLS: u32 = 864;
 
 const SKY_SIZE: [u32; 2] = [192, 128];
 const HDR: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
@@ -448,8 +483,13 @@ impl WorldRenderer {
             globals, views, cascades, stages, ambient, sky_lut_group, sky_ambient_group,
             sky, clouds, overlay, linear_clamp, linear_repeat,
             previous: None,
+            parts: Vec::new(),
+            wake: [0.0; 4],
+            snow_cells: 0,
+            time: 0.0,
             cascade_views: [ViewUniform::default(); CASCADES],
             cascade_dirty: [true; CASCADES],
+            cascade_stale: false,
             frame: 0,
             stats,
         })
@@ -513,7 +553,18 @@ impl WorldRenderer {
             return false;
         };
         self.gpu.queue.write_buffer(&self.scene.nodes, slot.root as u64 * 48, bytemuck::cast_slice(&nodes));
-        self.gpu.queue.write_buffer(&self.scene.surfels, slot.surfel_offset as u64 * 16, bytemuck::cast_slice(&surfels));
+        // A slot may straddle the two banks.
+        let start = slot.surfel_offset as usize;
+        let first = self.scene.bank.saturating_sub(start).min(surfels.len());
+        let (low, high) = surfels.split_at(first);
+        for (buffer, offset, part) in [
+            (&self.scene.surfels[0], start, low),
+            (&self.scene.surfels[1], (start + first).saturating_sub(self.scene.bank), high),
+        ] {
+            if !part.is_empty() {
+                self.gpu.queue.write_buffer(buffer, offset as u64 * 16, bytemuck::cast_slice(part));
+            }
+        }
         true
     }
 
@@ -530,7 +581,47 @@ impl WorldRenderer {
         );
     }
 
-    fn write_uniforms(&mut self, camera: &Camera, environment: &Environment, lights: &[[f32; 4]], bgra: bool) {
+    /// Changes the uploaded scene in place, e.g. after something was cut.
+    pub fn apply(&mut self, edits: &[Edit]) {
+        for edit in edits {
+            match edit {
+                Edit::Instance(id, instance) => {
+                    self.gpu.queue.write_buffer(&self.scene.instances, *id as u64 * 48, bytemuck::bytes_of(instance));
+                }
+                Edit::Node(index, node) => {
+                    self.gpu.queue.write_buffer(&self.scene.nodes, *index as u64 * 48, bytemuck::bytes_of(node));
+                }
+                Edit::Asset(slot, asset) => {
+                    let fits = self.update_asset(slot, asset);
+                    debug_assert!(fits, "{} outgrew its slot", slot.name);
+                }
+            }
+        }
+        // Distant shadows are otherwise refreshed only now and then.
+        self.cascade_stale |= edits.iter().any(|edit| matches!(edit, Edit::Node(..)));
+    }
+
+    /// Uploads whatever moves, and last frame's copy of it for motion vectors.
+    fn write_parts(&mut self, parts: &[Instance]) {
+        let current = &parts[..parts.len().min(MAX_LIVE)];
+        // Slots can change hands when pieces come and go.
+        let before: Vec<Instance> = current
+            .iter()
+            .enumerate()
+            .map(|(index, now)| {
+                let old = self.parts.get(index).filter(|old| self.previous.is_some() && (old.root, old.cuts) == (now.root, now.cuts));
+                *old.unwrap_or(now)
+            })
+            .collect();
+        let first = self.scene.scenery as u64;
+        for (offset, records) in [(0, current), (MAX_LIVE as u64, &before[..])] {
+            self.gpu.queue.write_buffer(&self.scene.instances, (first + offset) * 48, bytemuck::cast_slice(records));
+        }
+        self.parts = current.to_vec();
+    }
+
+    fn write_uniforms(&mut self, camera: &Camera, environment: &Environment, live: &Live, bgra: bool) {
+        self.write_parts(&live.parts);
         let (width, height) = (self.targets.width as f32, self.targets.height as f32);
         let (right, up, forward) = camera.basis();
         let focal = height * 0.5 / (camera.fov * 0.5).tan();
@@ -575,29 +666,55 @@ impl WorldRenderer {
             (moon, [0.075 * night, 0.1 * night, 0.15 * night])
         };
         let look = environment.season_look();
+        // The disturbed air trails behind the character and calms down.
+        let elapsed = (environment.time - self.time).clamp(0.0, 0.1);
+        self.time = environment.time;
+        // Far away when absent, so that nothing bends around it.
+        let hero = live.hero.unwrap_or([0.0, 1.0e6, 0.0, 0.0]);
+        let [x, y, z, speed] = hero;
+        if self.previous.is_none() {
+            self.wake = [x, y, z, 0.0];
+        }
+        let follow = 1.0 - (-7.0 * elapsed).exp();
+        for (wake, hero) in self.wake.iter_mut().zip([x, y + 0.2, z]) {
+            *wake += (hero - *wake) * follow;
+        }
+        self.wake[3] += (super::noise::smoothstep(1.5, 9.0, speed) - self.wake[3]) * (1.0 - (-3.0 * elapsed).exp());
+        self.snow_cells = if look.snow > 0.55 { SNOW_CELLS } else { 0 };
         let (sin, cos) = environment.wind_heading.sin_cos();
         let global = GlobalUniform {
             light_direction: xyzw(light, 0.0),
-            light_color: [color[0], color[1], color[2], 0.0],
+            light_color: {
+                // The same reddening the sky shader applies to a low sun.
+                let high = if sun.y > 0.0 { super::noise::smoothstep(-0.02, 0.36, sun.y) } else { 1.0 };
+                let warm = [1.0, 0.62 + 0.38 * high, 0.3 + 0.7 * high];
+                [color[0] * warm[0], color[1] * warm[1], color[2] * warm[2], 0.0]
+            },
             sun_direction: xyzw(sun, night),
             wind: [cos, sin, environment.wind, environment.time],
             terrain: self.scene.terrain,
             ground: [0.0, self.scene.grass_distance, look.snow, look.leaves],
             season: [look.autumn, look.spring, environment.cloudiness, environment.fog],
-            counts: [self.scene.instance_count, self.scene.root_tiles, self.frame, self.debug as u32],
+            counts: [self.scene.scenery + self.parts.len() as u32, self.scene.root_tiles, self.frame, self.debug as u32],
+            hero,
+            wake: self.wake,
+            drift: [elapsed, self.snow_cells as f32, 0.0, 0.0],
+            shock: live.shock.unwrap_or([0.0, 1.0e6, 0.0, 0.0]),
             bound_levels: self.scene.bound_levels,
             hzb_levels: self.targets.hzb_levels,
-            lights: std::array::from_fn(|index| lights.get(index).copied().unwrap_or([0.0; 4])),
+            lights: std::array::from_fn(|index| live.lights.get(index).copied().unwrap_or([0.0; 4])),
         };
         for cascade in 0..CASCADES {
             self.cascade_dirty[cascade] = cascade < CASCADES - 1
                 || self.previous.is_none()
+                || self.cascade_stale
                 || self.frame % FAR_CASCADE_INTERVAL == 0;
             if self.cascade_dirty[cascade] {
                 self.cascade_views[cascade] = self.cascade_view(cascade, &view, forward, light);
             }
         }
 
+        self.cascade_stale = false;
         let queue = &self.gpu.queue;
         queue.write_buffer(&self.globals, 0, bytemuck::bytes_of(&global));
         queue.write_buffer(&self.views, 0, bytemuck::bytes_of(&view));
@@ -663,18 +780,17 @@ impl WorldRenderer {
         }
     }
 
-    /// Renders one frame into the packed image buffer. `lights` holds up to
-    /// [`MAX_LIGHTS`] entries from [`World::lights`].
+    /// Renders one frame into the packed image buffer.
     pub fn render(
         &mut self,
         camera: &Camera,
         environment: &Environment,
-        lights: &[[f32; 4]],
+        live: &Live,
         bgra: bool,
     ) -> wgpu::CommandEncoder {
         self.collect_stats();
         let had_history = self.previous.is_some();
-        self.write_uniforms(camera, environment, lights, bgra);
+        self.write_uniforms(camera, environment, live, bgra);
         let history = (self.frame & 1) as usize;
         let mut encoder = self.gpu.device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
             label: Some("Surfel World Frame"),
@@ -851,7 +967,7 @@ impl WorldRenderer {
                 pass.set_pipeline(&self.kernels.seed);
                 pass.set_bind_group(1, &groups.to_ping, &[stage]);
                 // Rows of 1023 groups: the shader's row stride is 1023 * 64.
-                let workgroups = (self.scene.instance_count + self.scene.root_tiles).div_ceil(64);
+                let workgroups = (self.scene.scenery + self.parts.len() as u32 + self.scene.root_tiles + self.snow_cells).div_ceil(64);
                 pass.dispatch_workgroups(workgroups.min(1023), workgroups.div_ceil(1023), 1);
             }
         }
@@ -1006,7 +1122,7 @@ fn hzb_layout(width: u32, height: u32) -> ([[u32; 4]; HZB_LEVELS], usize, u64) {
 fn create_layouts(gpu: &Gpu) -> Layouts {
     use Slot::*;
     Layouts {
-        scene: gpu.layout("World Scene", &[Uniform, DynamicUniform, Read, Read, Read, Read, RawTexture, Texture, Sampler]),
+        scene: gpu.layout("World Scene", &[Uniform, DynamicUniform, Read, Read, Read, Read, RawTexture, Texture, Sampler, Read]),
         traverse: gpu.layout("Traversal", &[DynamicUniform, Read, ReadWrite, ReadWrite, ReadWrite, Read]),
         splat: gpu.layout("Splat", &[DynamicUniform, Read, ReadWrite]),
         hzb: gpu.layout("Depth Pyramid", &[Uniform, DynamicUniform, Read, ReadWrite]),
@@ -1088,8 +1204,13 @@ fn upload_scene(
     sampler: &wgpu::Sampler,
 ) -> Result<SceneBuffers, String> {
     let limit = gpu.device.limits().max_storage_buffer_binding_size as u64;
-    let largest = size_of_val(&world.surfels[..])
-        .max(size_of_val(&world.instances[..]))
+    // Room for whatever moves, and for last frame's copy of it.
+    let mut records = world.instances.clone();
+    records.resize(records.len() + 2 * MAX_LIVE, Instance::default());
+    let bank = world.surfels.len().min(limit as usize / 16);
+    let (low, high) = world.surfels.split_at(bank);
+    let largest = size_of_val(high)
+        .max(size_of_val(&records[..]))
         .max(size_of_val(&world.nodes[..])) as u64;
     if largest > limit {
         return Err(format!("World '{}' needs a {largest}-byte buffer; this adapter allows {limit}.", world.name));
@@ -1097,8 +1218,12 @@ fn upload_scene(
     let terrain = &world.terrain;
     let resolution = terrain.resolution as u32;
     let nodes = gpu.storage("Cluster Nodes", bytemuck::cast_slice(&world.nodes));
-    let surfels = gpu.storage("Packed Surfels", bytemuck::cast_slice(&world.surfels));
-    let instances = gpu.storage("Instances", bytemuck::cast_slice(&world.instances));
+    let spare = [super::asset::PackedSurfel([0; 4])];
+    let surfels = [
+        gpu.storage("Packed Surfels", bytemuck::cast_slice(low)),
+        gpu.storage("More Packed Surfels", bytemuck::cast_slice(if high.is_empty() { &spare } else { high })),
+    ];
+    let instances = gpu.storage("Instances", bytemuck::cast_slice(&records));
     let bounds = gpu.storage("Terrain Bounds", bytemuck::cast_slice(&terrain.bounds));
     let hermite = gpu.texture(
         "Terrain Hermite Patches", [resolution, resolution, 1], wgpu::TextureFormat::Rgba32Float,
@@ -1117,7 +1242,8 @@ fn upload_scene(
         (0, globals.as_entire_binding()),
         (1, view_slot),
         (2, nodes.as_entire_binding()),
-        (3, surfels.as_entire_binding()),
+        (3, surfels[0].as_entire_binding()),
+        (9, surfels[1].as_entire_binding()),
         (4, instances.as_entire_binding()),
         (5, bounds.as_entire_binding()),
         (6, wgpu::BindingResource::TextureView(&hermite)),
@@ -1134,8 +1260,10 @@ fn upload_scene(
     Ok(SceneBuffers {
         nodes,
         surfels,
+        bank,
+        instances,
         bind_group,
-        instance_count: world.instances.len() as u32,
+        scenery: world.instances.len() as u32,
         root_tiles: tiles * tiles,
         terrain: [terrain.size, terrain.texel(), resolution as f32, terrain.root_tile()],
         smallest_cell: terrain.smallest_cell(),
@@ -1340,7 +1468,7 @@ mod tests {
         assert_eq!(size_of::<ViewUniform>(), 13 * 16);
         assert_eq!(offset_of!(ViewUniform, size), 8 * 16);
         assert_eq!(offset_of!(ViewUniform, flags), 12 * 16);
-        assert_eq!(size_of::<GlobalUniform>(), (8 + 3 + HZB_LEVELS + MAX_LIGHTS) * 16);
+        assert_eq!(size_of::<GlobalUniform>(), (12 + 3 + HZB_LEVELS + MAX_LIGHTS) * 16);
         assert!(size_of::<ViewUniform>() as u64 <= UNIFORM_STRIDE);
     }
 

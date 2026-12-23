@@ -4,7 +4,7 @@
 // atomics both are resolved by a single atomicMax. Without them, a depth pass
 // is followed by an identity pass that keeps the surfels matching that depth.
 
-import super::common::{View, NEAR, VIEW_ORTHO, MAT_TERRAIN, to_view};
+import super::common::{View, NEAR, VIEW_ORTHO, MAT_TERRAIN, to_view, screen_noise};
 import super::scene::{globals, view, Surfel, fetch_surfel, entry_footprint};
 
 struct ReadQueue {
@@ -139,12 +139,20 @@ fn splat(surfel: Surfel, identity: u32, mode: u32) {
     let shape = (surfel.kind_bits >> 4u) & 7u;
     let det = axis_u.x * axis_v.y - axis_u.y * axis_v.x;
     let shaped = shape != 0u && abs(det) > 2.5;
+    // See-through surfels cover a random share of pixels, reshuffled every
+    // frame; the temporal filter turns that into transparency.
+    let sheer = shape == 4u;
+    let layer = f32((surfel.kind_bits >> 8u) & 0xffu) * 0.61803399;
+    let opacity = f32((surfel.kind_bits >> 16u) & 0xffu) / 255.0;
     let width = i32(view.size.x);
     for (var y = low.y; y <= high.y; y++) {
         for (var x = low.x; x <= high.x; x++) {
             let d = vec2<f32>(f32(x), f32(y)) + 0.5 - center;
             let q = (d.x * d.x * yy - 2.0 * d.x * d.y * xy + d.y * d.y * xx) * inverse_det;
             if (q > 1.0) {
+                continue;
+            }
+            if (sheer && fract(screen_noise(vec2<u32>(u32(x), u32(y)), globals.counts.z) + layer) > opacity) {
                 continue;
             }
             if (shaped) {

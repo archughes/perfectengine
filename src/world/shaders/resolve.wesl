@@ -3,11 +3,13 @@
 
 import super::common::{
     View, NEAR, MAT_TERRAIN, MAT_GRASS, MAT_LEAF, MAT_NEEDLE, MAT_PETAL, MAT_ROCK, MAT_BARK, MAT_SOLID,
-    pixel_ray, oct_encode, hash_u32, unit4, fbm2, noise2,
+    MATERIAL_MOVING, INSTANCE_MOVING, INSTANCE_CUT, MAT_GLOW, hash_cell, TAU,
+    pixel_ray, oct_encode, hash_u32, unit4, fbm2, noise2, to_view, to_previous_view,
 };
 import super::scene::{
     globals, view, fetch_surfel, entry_footprint, asset_look, grass_look, grass_color,
-    terrain_surface, terrain_map, PROCEDURAL, KIND_TERRAIN,
+    terrain_surface, terrain_map, PROCEDURAL, KIND_TERRAIN, KIND_LEAVES, KIND_SNOW,
+    leaf_look, SurfelLook, previous_position, instances,
 };
 
 struct ReadQueue {
@@ -49,10 +51,47 @@ fn ground_material(p: vec3<f32>, normal: vec3<f32>, spacing: f32) -> Ground {
     let alpine = smoothstep(95.0, 165.0, p.y + broad * 30.0);
     color = mix(color, stone, max(cliff, alpine * 0.9));
     color *= 1.0 + 0.35 * grit;
+    let fallen = globals.season.x * smoothstep(0.15, 0.6, forest + 0.35 * broad) * (1.0 - cliff) * (1.0 - sand);
+    if (fallen > 0.01) {
+        color = leaf_carpet(p.xz, color, fallen, spacing);
+    }
     // Drainage lines and the swash zone stay damp and dark.
     let wetness = max(smoothstep(0.35, 0.8, maps.x) * 0.7, smoothstep(1.1, 0.25, p.y));
     color *= 1.0 - 0.5 * wetness;
     return Ground(color, wetness);
+}
+
+// Autumn leaves lying about: two layers of little almond shapes, melting into
+// their average colour with distance.
+fn leaf_carpet(xz: vec2<f32>, ground: vec3<f32>, amount: f32, spacing: f32) -> vec3<f32> {
+    let average = mix(ground, vec3<f32>(0.3, 0.13, 0.026), amount * 0.6);
+    let sharp = 1.0 - smoothstep(0.015, 0.05, spacing);
+    if (sharp <= 0.0) {
+        return average;
+    }
+    var color = ground;
+    for (var layer = 0u; layer < 3u; layer++) {
+        let q = xz / 0.125 + vec2<f32>(0.37, 0.71) * f32(layer);
+        let cell = floor(q);
+        let vary = unit4(hash_cell(vec2<i32>(cell), 140u + layer));
+        if (vary.x > amount * 0.95) {
+            continue;
+        }
+        let angle = vary.y * TAU;
+        let d = q - cell - 0.5 - (vec2<f32>(vary.z, vary.w) - 0.5) * 0.35;
+        let u = (d.x * cos(angle) + d.y * sin(angle)) / 0.42;
+        let v = (d.y * cos(angle) - d.x * sin(angle)) / 0.24;
+        let edge = (1.0 - u * u) * (1.0 - 0.3 * u) - abs(v);
+        if (edge > 0.0) {
+            let hue = fract(vary.y * 7.0 + vary.z);
+            var leaf = mix(vec3<f32>(0.4, 0.21, 0.028), vec3<f32>(0.33, 0.07, 0.02), smoothstep(0.35, 0.75, hue));
+            leaf = mix(leaf, vec3<f32>(0.17, 0.085, 0.035), smoothstep(0.7, 1.0, vary.w));
+            color = leaf * (0.7 + 0.6 * vary.z) * mix(0.75, 1.0, smoothstep(0.0, 0.1, abs(v)));
+        } else if (edge > -0.25) {
+            color *= 0.8;
+        }
+    }
+    return mix(average, color, sharp);
 }
 
 @compute @workgroup_size(8, 8)
@@ -84,6 +123,7 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
     var ao = 1.0;
     var wetness = 0.0;
     var material = MAT_TERRAIN;
+    var moving = false;
     if ((entry.x & PROCEDURAL) != 0u && ((entry.x >> 8u) & 0xffu) == KIND_TERRAIN) {
         // Terrain is analytic, so its attributes come from the pixel itself.
         let spacing = distance / view.size.z;
@@ -103,11 +143,26 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
             ao = look.ao;
             normal = normalize(normal * sign(-dot(normal, ray)) + vec3<f32>(0.0, 1.1, 0.0));
         } else {
-            let look = asset_look(entry, lane);
+            var look = SurfelLook(vec3<f32>(0.9), 1.0);
+            let kind = (entry.x >> 8u) & 0xffu;
+            if ((entry.x & PROCEDURAL) == 0u) {
+                look = asset_look(entry, lane);
+                moving = (instances[entry.x].flags & INSTANCE_MOVING) != 0u;
+            } else {
+                moving = true;
+                if (kind == KIND_LEAVES) {
+                    look = leaf_look(entry, lane, material);
+                }
+            }
             color = look.color;
             ao = look.ao;
-            if (material == MAT_LEAF || material == MAT_NEEDLE || material == MAT_PETAL) {
-                // Two-sided foliage: shade the side facing the camera.
+            if (material == MAT_GLOW && (entry.x & PROCEDURAL) == 0u && (instances[entry.x].flags & INSTANCE_CUT) != 0u) {
+                // A lantern in two pieces has gone out.
+                material = MAT_SOLID;
+                color *= 0.25;
+            }
+            if ((surfel.kind_bits & 0x80u) == 0u) {
+                // Leaves, cloth and cut faces: shade the side facing the camera.
                 normal *= select(1.0, -1.0, dot(normal, ray) > 0.0);
             }
         }
@@ -115,7 +170,7 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
 
     // Snow settles on whatever faces the sky, thinning on noise and steepness.
     let snow_amount = globals.ground.z;
-    if (snow_amount > 0.0 && material <= MAT_GRASS) {
+    if (snow_amount > 0.0 && material <= MAT_GRASS && !moving) {
         let up = select(normal.y, abs(normal.y), material == MAT_LEAF || material == MAT_NEEDLE);
         let drift = 0.22 * fbm2(position.xz * 0.6, 3, 60u);
         let settle = smoothstep(0.75, 0.95, snow_amount * 1.25 * smoothstep(0.15, 0.75, up) + drift + 0.1)
@@ -124,10 +179,24 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
         wetness *= 1.0 - settle;
     }
     let packed = pack4x8unorm(vec4<f32>(sqrt(clamp(color, vec3<f32>(0.0), vec3<f32>(1.0))), 0.0));
+    var extra = pack4x8unorm(vec4<f32>(ao, wetness, 0.0, 0.0));
+    if (moving) {
+        // Movers trade wetness for a motion vector: how far their last screen
+        // position is from where a static point would have been, in 1/16 pixel.
+        material |= MATERIAL_MOVING;
+        let was = to_previous_view(view, previous_position(entry, lane, position));
+        let still = to_previous_view(view, position);
+        var motion = vec2<f32>(0.0);
+        if (was.z > NEAR && still.z > NEAR) {
+            motion = (vec2<f32>(was.x, -was.y) / was.z - vec2<f32>(still.x, -still.y) / still.z) * view.size.w;
+        }
+        let steps = vec2<u32>(clamp(motion * 16.0 + 2048.5, vec2<f32>(0.0), vec2<f32>(4095.0)));
+        extra = u32(clamp(ao, 0.0, 1.0) * 255.0 + 0.5) | (steps.x << 8u) | (steps.y << 20u);
+    }
     gbuffer[slot] = vec4<u32>(
         packed | (material << 24u),
         pack2x16snorm(oct_encode(normal)),
-        pack4x8unorm(vec4<f32>(ao, wetness, 0.0, 0.0)),
+        extra,
         pixel.y
     );
 }
