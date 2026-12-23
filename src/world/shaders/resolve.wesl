@@ -3,7 +3,7 @@
 
 import super::common::{
     View, NEAR, MAT_TERRAIN, MAT_GRASS, MAT_LEAF, MAT_NEEDLE, MAT_PETAL, MAT_ROCK, MAT_BARK, MAT_SOLID,
-    MATERIAL_MOVING, INSTANCE_MOVING, INSTANCE_CUT, MAT_GLOW, hash_cell, TAU,
+    MATERIAL_MOVING, INSTANCE_MOVING, INSTANCE_CUT, MAT_GLOW, MAT_CLOUD, hash_cell, TAU,
     pixel_ray, oct_encode, hash_u32, unit4, fbm2, noise2, to_view, to_previous_view,
 };
 import super::scene::{
@@ -163,7 +163,7 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
                 material = MAT_SOLID;
                 color *= 0.25;
             }
-            if ((surfel.kind_bits & 0x80u) == 0u) {
+            if ((surfel.kind_bits & 0x80u) == 0u && material != MAT_CLOUD) {
                 // Leaves, cloth and cut faces: shade the side facing the camera.
                 normal *= select(1.0, -1.0, dot(normal, ray) > 0.0);
             }

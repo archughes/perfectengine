@@ -1,6 +1,6 @@
 // Temporal resolve, bloom, tone mapping, and the packed presentation image.
 
-import super::common::{MATERIAL_MOVING, View, Globals, NEAR, pixel_ray, to_previous_view, luminance, screen_noise};
+import super::common::{MATERIAL_MOVING, MAT_CLOUD, View, Globals, NEAR, pixel_ray, to_previous_view, luminance, screen_noise};
 
 @group(0) @binding(0) var<uniform> globals: Globals;
 @group(0) @binding(1) var<uniform> view: View;
@@ -96,21 +96,33 @@ fn temporal(@builtin(global_invocation_id) id: vec3<u32>) {
     let ray = pixel_ray(view, vec2<f32>(at) + 0.5);
     let distance = select(1.0e5, NEAR / nearest, nearest > 0.0);
     let old = to_previous_view(view, view.position.xyz + ray * distance);
-    var result = current;
+    // Clouds are drawn as a random share of the pixels they cover, so one frame
+    // says little about them. Where nothing solid is near, all frames count the
+    // same; the history keeps their number in its alpha. Until there are enough
+    // of them, the neighbours help out.
+    let airy = (nearest == 0.0 && ray.y > 0.0) || ((closest.x >> 24u) & 15u) == MAT_CLOUD;
+    var result = select(current, mean, airy);
+    var seen = f32(airy);
     if (stage.a != 0u && old.z > NEAR) {
-        // Unjittered: history is stored at pixel centres.
-        var origin = view.size.xy * 0.5 + vec2<f32>(old.x, -old.y) / old.z * view.size.w;
+        // The ray carries this frame's jitter. Taking it out again keeps still
+        // things exactly where they are in the history.
+        var origin = view.size.xy * 0.5 + view.jitter.xy + vec2<f32>(old.x, -old.y) / old.z * view.size.w;
         if (((closest.x >> 24u) & MATERIAL_MOVING) != 0u) {
             origin += (vec2<f32>(f32((closest.z >> 8u) & 0xfffu), f32(closest.z >> 20u)) - 2048.0) / 16.0;
         }
         let uv = origin / view.size.xy;
         if (all(uv > vec2<f32>(0.0)) && all(uv < vec2<f32>(1.0))) {
             let past = to_ycocg(sample_history(uv));
-            let clipped = clamp(past, mean - deviation * 1.35, mean + deviation * 1.35);
-            result = mix(clipped, current, 0.08);
+            let counts = textureGather(3, secondary, linear_clamp, uv);
+            let count = select(0.0, min(min(counts.x, counts.y), min(counts.z, counts.w)), airy);
+            let slack = deviation * 1.35 + f32(count >= 1.0);
+            let clipped = clamp(past, mean - slack, mean + slack);
+            let fresh = select(current, mix(mean, current, smoothstep(3.0, 12.0, count)), airy);
+            result = mix(clipped, fresh, select(0.08, max(1.0 / (count + 1.0), 0.03), count >= 1.0));
+            seen = select(0.0, min(count + 1.0, 32.0), airy);
         }
     }
-    textureStore(output, at, vec4<f32>(max(expand(from_ycocg(result)), vec3<f32>(0.0)), 1.0));
+    textureStore(output, at, vec4<f32>(max(expand(from_ycocg(result)), vec3<f32>(0.0)), seen));
 }
 
 @compute @workgroup_size(8, 8)
@@ -153,10 +165,10 @@ fn bloom_up(@builtin(global_invocation_id) id: vec3<u32>) {
     let own = textureLoad(secondary, vec2<i32>(id.xy), 0).rgb;
     var glow = mix(own, sum, 0.62);
     // Dazzle: at quarter size, whatever far outshines its surroundings throws a
-    // small star. The sun on water or chrome does; a bright sky does not.
+    // small star. The sun on water or chrome does; bright sky and clouds do not.
     let ratio = view.size.x / f32(size.x);
     if (ratio > 3.0 && ratio < 6.0) {
-        let level = 1.0 / ambient[6].x + luminance(sum);
+        let level = 2.2 / ambient[6].x + luminance(sum);
         var star = vec3<f32>(0.0);
         for (var arm = 0; arm < 4; arm++) {
             let angle = 0.35 + f32(arm) * 1.5707963;
@@ -247,7 +259,7 @@ fn present(@builtin(global_invocation_id) id: vec3<u32>) {
             around += compress(textureLoad(source, clamp(at + offset, vec2<i32>(0), size - 1), 0).rgb);
         }
         let c = compress(color);
-        color = expand(clamp(c + (c - around * 0.25) * 0.45, vec3<f32>(0.0), vec3<f32>(0.995)));
+        color = expand(clamp(c + (c - around * 0.25) * 0.25, vec3<f32>(0.0), vec3<f32>(0.995)));
         color = mix(color, textureSampleLevel(secondary, linear_clamp, uv, 0.0).rgb, 0.055);
         // Dodge and burn: the eye opens up a little in deep shade and squints
         // at glare, so a glade under trees keeps its colours.

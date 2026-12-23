@@ -35,6 +35,8 @@ pub enum Material {
     Silk = 10,
     /// Bright emission, visible in daylight.
     Plasma = 11,
+    /// Puffs of vapour that turn towards the eye; see `clouds.rs`.
+    Cloud = 12,
 }
 
 /// Coverage mask evaluated inside a surfel's ellipse when it is large on screen.
@@ -308,6 +310,9 @@ fn merge(group: &[SourceSurfel]) -> SourceSurfel {
     } else {
         dominant.normal
     };
+    // Streaks of cloud stay streaks.
+    let streak = dominant.material == Material::Cloud && dominant.aspect < 0.5;
+    let (tangent, aspect) = if streak { (dominant.tangent, dominant.aspect) } else { (normal.any_perpendicular(), 1.0) };
     let material = group
         .iter()
         .max_by(|a, b| {
@@ -317,9 +322,9 @@ fn merge(group: &[SourceSurfel]) -> SourceSurfel {
     SourceSurfel {
         position: position * inverse,
         normal,
-        tangent: normal.any_perpendicular(),
-        radius: (total / std::f32::consts::PI).sqrt(),
-        aspect: 1.0,
+        tangent,
+        radius: (total / (std::f32::consts::PI * aspect)).sqrt(),
+        aspect,
         color: color.map(|c| c * inverse),
         material,
         // Leaves blur into discs, but gauze must stay see-through.

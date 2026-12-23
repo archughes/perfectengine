@@ -2,7 +2,8 @@
 //!
 //! Frame outline, all of it compute:
 //!
-//! 1. Three sun-shadow cascades: LOD traversal, then depth splats.
+//! 1. Three sun-shadow cascades and one for the clouds: LOD traversal, then
+//!    depth splats.
 //! 2. Main view phase 1: traverse, testing clusters against last frame's
 //!    hierarchical depth; splat survivors; rebuild the depth hierarchy.
 //! 3. Main view phase 2: re-test only what phase 1 rejected, now against this
@@ -18,18 +19,23 @@ use wesl_core::include_wesl;
 use crate::geometry::implicit::Vec3;
 use super::asset::SurfelAsset;
 use super::camera::Camera;
+use super::clouds;
 use super::gpu::{Gpu, Slot};
-use super::noise::cloud_volume;
 use super::scatter::Instance;
 use super::scenes::{AssetSlot, World};
 use super::sunder::Edit;
 
-const CASCADES: usize = 3;
-const CASCADE_RADII: [f32; CASCADES] = [17.0, 75.0, 520.0];
+const CASCADES: usize = 4;
+const CASCADE_RADII: [f32; CASCADES] = [17.0, 75.0, 520.0, 4000.0];
+/// The last cascade holds the clouds and nothing else.
+const CLOUD_CASCADE: usize = 3;
+const CLOUD_SHADOW_RESOLUTION: u32 = 640;
 const HZB_LEVELS: usize = 12;
 pub const MAX_LIGHTS: usize = 48;
+/// Moving instances per frame, not counting clouds.
+pub const MAX_PARTS: usize = 320;
 /// Moving instances per frame; matches LIVE_CAPACITY in common.wesl.
-pub const MAX_LIVE: usize = 320;
+pub const MAX_LIVE: usize = 760;
 const VIEW_ORTHO: u32 = 1;
 const VIEW_GRASS: u32 = 2;
 const VIEW_SWEEP: u32 = 4;
@@ -37,6 +43,7 @@ const VIEW_SEA: u32 = 8;
 /// Root tiles of the sea and halvings below them; matches scene.wesl.
 const SEA_ROOTS: u32 = 32 * 32;
 const SEA_LEVELS: usize = 11;
+const VIEW_CLOUDS: u32 = 16;
 /// The widest cascade is redrawn this often; its casters are hundreds of
 /// metres away and the sun moves slowly.
 const FAR_CASCADE_INTERVAL: u32 = 8;
@@ -127,7 +134,7 @@ impl Default for Environment {
 pub struct Live {
     /// Up to [`MAX_LIGHTS`] entries from [`World::lights`].
     pub lights: Vec<[f32; 4]>,
-    /// Up to [`MAX_LIVE`] moving instances: the character and severed pieces.
+    /// Up to [`MAX_PARTS`] moving instances: the character and severed pieces.
     pub parts: Vec<Instance>,
     /// Character position and speed: grass bends and leaves stir around it.
     pub hero: Option<[f32; 4]>,
@@ -260,10 +267,11 @@ struct SceneBuffers {
     surfels: [wgpu::Buffer; 2],
     /// Surfels in the first bank.
     bank: usize,
-    /// Scenery, then MAX_LIVE movers, then the same movers one frame ago.
+    /// Scenery, then MAX_LIVE movers, clouds last, then the same movers one frame ago.
     instances: wgpu::Buffer,
     bind_group: wgpu::BindGroup,
     scenery: u32,
+    clouds: clouds::Shapes,
     root_tiles: u32,
     terrain: [f32; 4],
     smallest_cell: f32,
@@ -350,7 +358,7 @@ struct TraverseGroups {
 }
 
 const QUERY_COUNT: u32 = STAGES.len() as u32 + 1;
-const STATS_WORDS: u64 = 4 * 6;
+const STATS_WORDS: u64 = 4 * (3 + CASCADES as u64);
 
 struct StatsReadback {
     staging: wgpu::Buffer,
@@ -384,12 +392,11 @@ pub struct WorldRenderer {
     sky_lut_group: wgpu::BindGroup,
     sky_ambient_group: wgpu::BindGroup,
     sky: wgpu::TextureView,
-    clouds: wgpu::TextureView,
     overlay: wgpu::TextureView,
     linear_clamp: wgpu::Sampler,
-    linear_repeat: wgpu::Sampler,
     previous: Option<ViewUniform>,
     parts: Vec<Instance>,
+    clouds: Vec<Instance>,
     wake: [f32; 4],
     /// Snow cells seeded this frame.
     snow_cells: u32,
@@ -439,25 +446,14 @@ impl WorldRenderer {
             gpu.queue.write_buffer(&stages, (STAGE_PHASE + value as u64) * UNIFORM_STRIDE, bytemuck::bytes_of(&[value, 0, 0, 0]));
         }
 
-        let sampler = |mode| {
-            gpu.device.create_sampler(&wgpu::SamplerDescriptor {
-                address_mode_u: mode,
-                address_mode_v: mode,
-                address_mode_w: mode,
-                mag_filter: wgpu::FilterMode::Linear,
-                min_filter: wgpu::FilterMode::Linear,
-                ..Default::default()
-            })
-        };
-        let linear_clamp = sampler(wgpu::AddressMode::ClampToEdge);
-        let linear_repeat = sampler(wgpu::AddressMode::Repeat);
+        let linear_clamp = gpu.device.create_sampler(&wgpu::SamplerDescriptor {
+            mag_filter: wgpu::FilterMode::Linear,
+            min_filter: wgpu::FilterMode::Linear,
+            ..Default::default()
+        });
         let sky = gpu.texture(
             "Sky Radiance", [SKY_SIZE[0], SKY_SIZE[1], 1], HDR,
             wgpu::TextureUsages::STORAGE_BINDING | wgpu::TextureUsages::TEXTURE_BINDING, None,
-        );
-        let clouds = gpu.texture(
-            "Cloud Volume", [64, 64, 64], wgpu::TextureFormat::Rgba8Unorm,
-            wgpu::TextureUsages::TEXTURE_BINDING, Some(&cloud_volume(64, 5)),
         );
         let overlay = gpu.texture(
             "HUD Overlay", [OVERLAY_SIZE[0], OVERLAY_SIZE[1], 1], wgpu::TextureFormat::Rgba8Unorm,
@@ -499,16 +495,16 @@ impl WorldRenderer {
         };
         let shared = SharedBindings {
             globals: &globals, views: &views, cascades: &cascades, stages: &stages, ambient: &ambient,
-            sky: &sky, clouds: &clouds, overlay: &overlay,
-            linear_clamp: &linear_clamp, linear_repeat: &linear_repeat,
+            sky: &sky, overlay: &overlay, linear_clamp: &linear_clamp,
         };
         let targets = create_targets(&gpu, &layouts, &queues, &shared, width, height, quality.shadow_resolution)?;
         Ok(Self {
             gpu, quality, debug: DebugView::None, layouts, kernels, queues, scene, targets,
             globals, views, cascades, stages, ambient, sky_lut_group, sky_ambient_group,
-            sky, clouds, overlay, linear_clamp, linear_repeat,
+            sky, overlay, linear_clamp,
             previous: None,
             parts: Vec::new(),
+            clouds: Vec::new(),
             wake: [0.0; 4],
             snow_cells: 0,
             time: 0.0,
@@ -551,8 +547,7 @@ impl WorldRenderer {
     fn rebuild_targets(&mut self, width: u32, height: u32) -> Result<(), String> {
         let shared = SharedBindings {
             globals: &self.globals, views: &self.views, cascades: &self.cascades, stages: &self.stages,
-            ambient: &self.ambient, sky: &self.sky, clouds: &self.clouds, overlay: &self.overlay,
-            linear_clamp: &self.linear_clamp, linear_repeat: &self.linear_repeat,
+            ambient: &self.ambient, sky: &self.sky, overlay: &self.overlay, linear_clamp: &self.linear_clamp,
         };
         self.targets = create_targets(
             &self.gpu, &self.layouts, &self.queues, &shared, width, height, self.quality.shadow_resolution,
@@ -627,10 +622,10 @@ impl WorldRenderer {
     }
 
     /// Uploads whatever moves, and last frame's copy of it for motion vectors.
-    fn write_parts(&mut self, parts: &[Instance]) {
-        let current = &parts[..parts.len().min(MAX_LIVE)];
+    fn write_parts(&mut self, parts: &[Instance], clouds: Vec<Instance>) {
+        let current = &parts[..parts.len().min(MAX_PARTS)];
         // Slots can change hands when pieces come and go.
-        let before: Vec<Instance> = current
+        let mut before: Vec<Instance> = current
             .iter()
             .enumerate()
             .map(|(index, now)| {
@@ -638,15 +633,22 @@ impl WorldRenderer {
                 *old.unwrap_or(now)
             })
             .collect();
+        // Clouds are known by their seeds.
+        before.extend(clouds.iter().map(|now| {
+            let old = self.clouds.binary_search_by_key(&now.seed, |old| old.seed).ok().filter(|_| self.previous.is_some());
+            old.map_or(*now, |index| self.clouds[index])
+        }));
         let first = self.scene.scenery as u64;
-        for (offset, records) in [(0, current), (MAX_LIVE as u64, &before[..])] {
+        let all = [current, &clouds].concat();
+        for (offset, records) in [(0, &all), (MAX_LIVE as u64, &before)] {
             self.gpu.queue.write_buffer(&self.scene.instances, (first + offset) * 48, bytemuck::cast_slice(records));
         }
         self.parts = current.to_vec();
+        self.clouds = clouds;
     }
 
     fn write_uniforms(&mut self, camera: &Camera, environment: &Environment, live: &Live, bgra: bool) {
-        self.write_parts(&live.parts);
+        self.write_parts(&live.parts, clouds::drifting(&self.scene.clouds, environment, camera.position));
         let (width, height) = (self.targets.width as f32, self.targets.height as f32);
         let (right, up, forward) = camera.basis();
         let focal = height * 0.5 / (camera.fov * 0.5).tan();
@@ -720,7 +722,7 @@ impl WorldRenderer {
             terrain: self.scene.terrain,
             ground: [environment.sea_level(), self.scene.grass_distance, look.snow, look.leaves],
             season: [look.autumn, look.spring, environment.cloudiness, environment.fog],
-            counts: [self.scene.scenery + self.parts.len() as u32, self.scene.root_tiles, self.frame, self.debug as u32],
+            counts: [self.instance_count(), self.scene.root_tiles, self.frame, self.debug as u32],
             hero,
             wake: self.wake,
             drift: [elapsed, self.snow_cells as f32, 0.0, 0.0],
@@ -734,6 +736,7 @@ impl WorldRenderer {
             let due = match cascade {
                 0 => true,
                 1 => self.frame.is_multiple_of(2),
+                CLOUD_CASCADE => self.frame % FAR_CASCADE_INTERVAL == 5,
                 _ => self.frame % FAR_CASCADE_INTERVAL == 1,
             };
             self.cascade_dirty[cascade] = due || self.previous.is_none() || self.cascade_stale;
@@ -764,25 +767,33 @@ impl WorldRenderer {
         self.previous = Some(view);
     }
 
+    /// Scenery and whatever moves this frame.
+    fn instance_count(&self) -> u32 {
+        self.scene.scenery + (self.parts.len() + self.clouds.len()) as u32
+    }
+
     fn cascade_view(&self, index: usize, main: &ViewUniform, forward: Vec3, light: Vec3) -> ViewUniform {
         let eye = Vec3::new(main.position[0], main.position[1], main.position[2]);
         let radius = CASCADE_RADII[index];
-        let resolution = self.quality.shadow_resolution as f32;
+        let (offset, resolution) = shadow_slice(index, self.quality.shadow_resolution);
+        let resolution = resolution as f32;
         let scale = resolution / (radius * 2.0);
         let ahead = Vec3::new(forward.x, 0.0, forward.z).normalized_or(Vec3::ZERO);
         let axis = -light;
         let right = axis.cross(Vec3::new(0.0, 1.0, 0.0)).normalized_or(Vec3::new(1.0, 0.0, 0.0));
         let up = right.cross(axis);
-        let center = eye + ahead * (radius * 0.62);
+        // Clouds are all around, and theirs must do for a turn of the head.
+        let center = if index == CLOUD_CASCADE { eye } else { eye + ahead * (radius * 0.62) };
         // Snapping to whole texels keeps shadow edges still while walking.
         let snap = |v: f32| (v * scale).floor() / scale;
         let (x, y) = (snap(center.dot(right)), snap(center.dot(up)));
         // The near cascades only look far enough towards the sun to catch the
         // tallest trees; mountains beyond that are the widest cascade's job.
-        let back = if index < CASCADES - 1 {
-            radius * 1.3 + 28.0 / light.y.max(0.14)
-        } else {
-            radius * 2.4
+        let back = match index {
+            0 | 1 => radius * 1.3 + 28.0 / light.y.max(0.14),
+            2 => radius * 2.4,
+            // Upstream to where the light comes in above the clouds.
+            _ => radius + 1400.0 / light.y.max(0.14),
         };
         let range = back + radius * 1.6;
         let z = center.dot(axis) - back;
@@ -803,9 +814,11 @@ impl WorldRenderer {
                     | if index == 0 && self.quality.grass { VIEW_GRASS } else { 0 }
                     // Only a cascade drawn afresh for every view may leave out
                     // what this one can't see; the others outlive a turn.
-                    | if index == 0 { VIEW_SWEEP } else { 0 },
-                index as u32 * self.quality.shadow_resolution * self.quality.shadow_resolution,
-                0, 0,
+                    | if index == 0 { VIEW_SWEEP } else { 0 }
+                    | if index == CLOUD_CASCADE { VIEW_CLOUDS } else { 0 },
+                offset,
+                self.scene.scenery + self.parts.len() as u32,
+                0,
             ],
             ..ViewUniform::default()
         }
@@ -852,8 +865,8 @@ impl WorldRenderer {
             encoder.clear_buffer(&self.targets.shadows, 0, None);
         } else {
             for cascade in (0..CASCADES).filter(|&cascade| self.cascade_dirty[cascade]) {
-                let bytes = self.targets.shadows.size() / CASCADES as u64;
-                encoder.clear_buffer(&self.targets.shadows, bytes * cascade as u64, Some(bytes));
+                let (offset, resolution) = shadow_slice(cascade, self.quality.shadow_resolution);
+                encoder.clear_buffer(&self.targets.shadows, offset as u64 * 4, Some((resolution as u64).pow(2) * 4));
                 let view = UNIFORM_STRIDE as u32 * (cascade as u32 + 1);
                 self.reset_visible(&mut encoder, &self.queues.visible_shadow);
                 self.traverse(&mut encoder, view, 0, &self.targets.traverse_groups.shadow, None);
@@ -1013,8 +1026,10 @@ impl WorldRenderer {
                 // Rows of 1023 groups: the shader's row stride is 1023 * 64.
                 let roots = if view == SEA_VIEW {
                     SEA_ROOTS
+                } else if view == UNIFORM_STRIDE as u32 * (CLOUD_CASCADE as u32 + 1) {
+                    self.clouds.len() as u32
                 } else {
-                    self.scene.scenery + self.parts.len() as u32 + self.scene.root_tiles + self.snow_cells + SPRAY_CELLS
+                    self.instance_count() + self.scene.root_tiles + self.snow_cells + SPRAY_CELLS
                 };
                 let workgroups = roots.div_ceil(64);
                 pass.dispatch_workgroups(workgroups.min(1023), workgroups.div_ceil(1023), 1);
@@ -1151,6 +1166,13 @@ fn halton(mut index: u32, base: u32) -> f32 {
     result
 }
 
+/// Where a cascade's texels start in the shadow buffer, and how many it has to
+/// a side.
+fn shadow_slice(cascade: usize, resolution: u32) -> (u32, u32) {
+    let own = if cascade == CLOUD_CASCADE { CLOUD_SHADOW_RESOLUTION } else { resolution };
+    (cascade as u32 * resolution * resolution, own)
+}
+
 /// Level k holds ceil(size / 2^(k+1)) texels, so no source texel is dropped.
 fn hzb_layout(width: u32, height: u32) -> ([[u32; 4]; HZB_LEVELS], usize, u64) {
     let mut levels = [[0; 4]; HZB_LEVELS];
@@ -1180,7 +1202,7 @@ fn create_layouts(gpu: &Gpu) -> Layouts {
         sky_lut: gpu.layout("Sky LUT", &[Uniform, Unused, HdrTarget]),
         sky_ambient: gpu.layout("Sky Ambient", &[Uniform, ReadWrite, Unused, Texture, Sampler]),
         shade: gpu.layout("Lighting", &[
-            Uniform, Uniform, Uniform, Read, Read, Read, Texture, Volume, Texture, Sampler, Sampler, HdrTarget, Read, Read,
+            Uniform, Uniform, Uniform, Read, Read, Read, Texture, Unused, Texture, Sampler, Unused, HdrTarget, Read, Read,
         ]),
         temporal: gpu.layout("Temporal", &[
             Unused, Uniform, Sampler, Texture, Texture, HdrTarget, Read, Unused, Unused, Unused, Uniform,
@@ -1315,6 +1337,7 @@ fn upload_scene(
         instances,
         bind_group,
         scenery: world.instances.len() as u32,
+        clouds: world.clouds.clone(),
         root_tiles: tiles * tiles,
         terrain: [terrain.size, terrain.texel(), resolution as f32, terrain.root_tile()],
         smallest_cell: terrain.smallest_cell(),
@@ -1331,10 +1354,8 @@ struct SharedBindings<'a> {
     stages: &'a wgpu::Buffer,
     ambient: &'a wgpu::Buffer,
     sky: &'a wgpu::TextureView,
-    clouds: &'a wgpu::TextureView,
     overlay: &'a wgpu::TextureView,
     linear_clamp: &'a wgpu::Sampler,
-    linear_repeat: &'a wgpu::Sampler,
 }
 
 fn create_targets(
@@ -1348,7 +1369,9 @@ fn create_targets(
 ) -> Result<Targets, String> {
     let limits = gpu.device.limits();
     let pixel_count = width as u64 * height as u64;
-    let shadow_bytes = CASCADES as u64 * (shadow_resolution as u64).pow(2) * 4;
+    // The clouds' cascade comes last and has a size of its own.
+    let (last, own) = shadow_slice(CASCADES - 1, shadow_resolution);
+    let shadow_bytes = (last as u64 + (own as u64).pow(2)) * 4;
     if width == 0 || height == 0 || width.max(height) > limits.max_texture_dimension_2d
         || (pixel_count * 16).max(shadow_bytes) > limits.max_storage_buffer_binding_size as u64
     {
@@ -1419,10 +1442,8 @@ fn create_targets(
             (4, shadows.as_entire_binding()),
             (5, shared.ambient.as_entire_binding()),
             (6, TextureView(shared.sky)),
-            (7, TextureView(shared.clouds)),
             (8, TextureView(past)),
             (9, Sampler(shared.linear_clamp)),
-            (10, Sampler(shared.linear_repeat)),
             (11, TextureView(&lit)),
             (12, pixels.as_entire_binding()),
             (13, water.as_entire_binding()),

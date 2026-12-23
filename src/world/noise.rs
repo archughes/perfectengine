@@ -151,64 +151,6 @@ pub fn fbm3(mut p: Vec3, octaves: u32, seed: u32) -> f32 {
     sum / total
 }
 
-/// Tileable RGBA8 cloud volume: Perlin-like billows eroded by inverted Worley
-/// cells in R/G, and higher-frequency detail in B/A.
-pub fn cloud_volume(size: usize, seed: u32) -> Vec<u8> {
-    let slices: Vec<usize> = (0..size).collect();
-    let worley = |p: Vec3, cells: i32, salt: u32| {
-        let q = p * cells as f32;
-        let base = (q.x.floor() as i32, q.y.floor() as i32, q.z.floor() as i32);
-        let mut nearest = 4.0f32;
-        for dz in -1..=1 {
-            for dy in -1..=1 {
-                for dx in -1..=1 {
-                    let c = (base.0 + dx, base.1 + dy, base.2 + dz);
-                    let h = hash3(
-                        c.0.rem_euclid(cells),
-                        c.1.rem_euclid(cells),
-                        c.2.rem_euclid(cells),
-                        seed ^ salt,
-                    );
-                    let point = Vec3::new(
-                        c.0 as f32 + (h & 1023) as f32 / 1023.0,
-                        c.1 as f32 + ((h >> 10) & 1023) as f32 / 1023.0,
-                        c.2 as f32 + ((h >> 20) & 1023) as f32 / 1023.0,
-                    );
-                    let delta = point - q;
-                    nearest = nearest.min(delta.dot(delta));
-                }
-            }
-        }
-        1.0 - nearest.sqrt().min(1.0)
-    };
-    let tiled_fbm = |p: Vec3, cells: i32| {
-        let (mut sum, mut amplitude, mut cells) = (0.0, 0.55, cells);
-        for octave in 0..4 {
-            sum += amplitude * value3(p * cells as f32, cells, seed + 977 * octave);
-            amplitude *= 0.5;
-            cells *= 2;
-        }
-        sum * 0.5 + 0.5
-    };
-    super::parallel_map(&slices, |&z| {
-        let mut slice = Vec::with_capacity(size * size * 4);
-        for y in 0..size {
-            for x in 0..size {
-                let p = Vec3::new(x as f32, y as f32, z as f32) / size as f32;
-                let billow = tiled_fbm(p, 4);
-                let cell = worley(p, 4, 1) * 0.6 + worley(p, 8, 2) * 0.3 + worley(p, 16, 3) * 0.1;
-                let body = (billow * 0.55 + cell * 0.6).clamp(0.0, 1.0);
-                let detail = worley(p, 12, 4) * 0.65 + worley(p, 24, 5) * 0.35;
-                for value in [body, cell, detail, tiled_fbm(p, 8)] {
-                    slice.push((value.clamp(0.0, 1.0) * 255.0) as u8);
-                }
-            }
-        }
-        slice
-    })
-    .concat()
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;

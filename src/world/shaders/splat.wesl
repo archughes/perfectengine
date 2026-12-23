@@ -4,7 +4,7 @@
 // atomics both are resolved by a single atomicMax. Without them, a depth pass
 // is followed by an identity pass that keeps the surfels matching that depth.
 
-import super::common::{View, NEAR, VIEW_ORTHO, MAT_TERRAIN, to_view, screen_noise};
+import super::common::{View, NEAR, VIEW_ORTHO, MAT_TERRAIN, MAT_CLOUD, to_view, screen_noise, noise2};
 import super::scene::{globals, view, Surfel, fetch_surfel, entry_footprint};
 
 struct ReadQueue {
@@ -131,6 +131,11 @@ fn splat(surfel: Surfel, identity: u32, mode: u32) {
         depth_high = NEAR / max(c.z - radius, NEAR);
     }
 
+    let fluffy = (surfel.kind_bits & 15u) == MAT_CLOUD;
+    if (fluffy) {
+        gradient = vec2<f32>(0.0);
+    }
+
     // EWA-style footprint: convolving with a small pixel kernel keeps edge-on
     // and subpixel surfels from vanishing between sample points.
     let blur = 0.2;
@@ -151,7 +156,14 @@ fn splat(surfel: Surfel, identity: u32, mode: u32) {
     // frame; the temporal filter turns that into transparency.
     let sheer = shape == 4u;
     let layer = f32((surfel.kind_bits >> 8u) & 0xffu) * 0.61803399;
+    // Golden-ratio steps visit all levels of opacity evenly within a few
+    // frames, so that clouds, which fill the view, don't simmer.
+    let frame = select(globals.counts.z, 0u, fluffy);
+    let level = layer + select(0.0, f32(globals.counts.z & 1023u) * 0.61803399, fluffy);
     let opacity = f32((surfel.kind_bits >> 16u) & 0xffu) / 255.0;
+    let grain = 2.3 / max(extent.x, extent.y);
+    // Streaks stay smooth.
+    let wear = 0.34 * smoothstep(0.1, 0.5, dot(surfel.axis_v, surfel.axis_v) / reach);
     let width = i32(view.size.x);
     for (var y = low.y; y <= high.y; y++) {
         for (var x = low.x; x <= high.x; x++) {
@@ -160,8 +172,17 @@ fn splat(surfel: Surfel, identity: u32, mode: u32) {
             if (q > 1.0) {
                 continue;
             }
-            if (sheer && fract(screen_noise(vec2<u32>(u32(x), u32(y)), globals.counts.z) + layer) > opacity) {
-                continue;
+            if (sheer) {
+                // Puffs thin out towards the rim, so that no edge is left.
+                var share = opacity;
+                if (fluffy) {
+                    // Worn away unevenly, or they would look like discs.
+                    let worn = max(1.0 - q - wear * noise2(d * grain + layer * 40.0, 7u).x * smoothstep(0.0, 0.3, q), 0.0);
+                    share *= min(1.7 * worn * worn, 1.0);
+                }
+                if (fract(screen_noise(vec2<u32>(u32(x), u32(y)), frame) + level) > share) {
+                    continue;
+                }
             }
             if (shaped) {
                 let u = (d.x * axis_v.y - d.y * axis_v.x) / det;

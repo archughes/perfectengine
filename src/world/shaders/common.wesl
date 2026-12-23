@@ -17,6 +17,8 @@ const MAT_GRASS = 8u;
 const MAT_METAL = 9u;
 const MAT_SILK = 10u;
 const MAT_PLASMA = 11u;
+// Water droplets: soft puffs that turn towards whoever looks at them.
+const MAT_CLOUD = 12u;
 // Set beside the material when the G-buffer carries a motion vector.
 const MATERIAL_MOVING = 128u;
 
@@ -27,6 +29,8 @@ const VIEW_SWEEP = 4u;
 const VIEW_GRASS = 2u;
 // Draws the sea, and nothing else.
 const VIEW_SEA = 8u;
+// The shadow view that draws clouds, and nothing else. Others leave them out.
+const VIEW_CLOUDS = 16u;
 
 // One camera or shadow cascade. Perspective views scale by focal length over
 // depth; orthographic views scale by a constant number of pixels per metre.
@@ -49,7 +53,7 @@ struct View {
     lod: vec4<f32>,
     // cos/sin of half angles: x then y
     cull: vec4<f32>,
-    // flags, shadow buffer offset
+    // flags, shadow buffer offset, first instance that VIEW_CLOUDS seeds
     flags: vec4<u32>,
 };
 
@@ -115,8 +119,9 @@ const INSTANCE_CLOTH = 16u;
 const INSTANCE_CUT = 32u;
 const INSTANCE_HIDDEN = 64u;
 const INSTANCE_GHOST = 128u;
+const INSTANCE_CLOUD = 256u;
 // Movers have last frame's copy of themselves this many records further on.
-const LIVE_CAPACITY = 320u;
+const LIVE_CAPACITY = 760u;
 
 fn hash_u32(value: u32) -> u32 {
     var h = value * 747796405u + 2891336453u;

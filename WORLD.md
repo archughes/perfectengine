@@ -66,6 +66,7 @@ cargo run --release --bin world -- scene=grow age=0.02..1 orbit=0..70 frames=120
 - **Grass** is generated the same way, one blade per compute lane.
 - **Garden** (`props.rs`). Flower borders and round beds, planted flower by flower in drill rows inside clipped box hedges.
 - **Rocks, ruin and lanterns** (`props.rs`). The ruin is CSG built with the engine's own `FieldProgram`. The teapot is `mesh_output.msh`.
+- **Clouds** (`clouds.rs`). Ten surfel assets: heaped cumulus, sheets of ripples and streaks of ice. A few hundred copies drift with the wind.
 - **Forest** (`scatter.rs`). Placement follows height, slope, moisture and light, so willows line wet ground and spruces climb.
 
 ## Character, collisions and cutting
@@ -84,15 +85,15 @@ cargo run --release --bin world -- scene=grow age=0.02..1 orbit=0..70 frames=120
 4. **Two-phase occlusion culling**. Clusters are tested against last frame's depth pyramid. Rejected ones are retested against this frame's, so nothing goes missing when the camera moves.
 5. **Stochastic simplification**. When a whole tree needs fewer than 16 surfels, a stable random subset of trees is drawn, enlarged to cover for the rest. Cost then grows with the logarithm of the view distance.
 6. **Visibility buffer** (`splat.wesl`). Depth and identity go into one 64-bit atomic. On that path a surfel first reads the pixel and writes only if it would win, so most surfels never take exclusive access. GPUs without those atomics get a two-pass 32-bit path. Shading happens once per pixel.
-7. **Shadow cascades** (`renderer.rs`). The nearest cascade is redrawn every frame and skips casters whose shadow cannot reach the view. The others are kept for a while and must survive a turn, so they draw everything in range, the middle one every second frame and the widest every eighth.
+7. **Shadow cascades** (`renderer.rs`). The nearest cascade is redrawn every frame and skips casters whose shadow cannot reach the view. The others are kept for a while and must survive a turn, so they draw everything in range, the middle one every second frame and the widest every eighth. A fourth cascade, 8 km wide, holds only the clouds and is also redrawn every eighth frame.
 
 A stored surfel takes 16 bytes.
 
 ## Lighting
 
-Single-scattering atmosphere, ray-marched clouds that also shade the ground, height fog with sun shafts, light through leaves, an analytic ray-traced sea with screen-space reflections, moonlight, stars, lanterns and fireflies.
+Single-scattering atmosphere, surfel clouds that shade the ground and each other, height fog with sun shafts, light through leaves, an analytic ray-traced sea with screen-space reflections, moonlight, stars, lanterns and fireflies.
 
-Clouds come in three layers: cumulus, a sheet of small ripples halfway up the sky, and high streaks of cirrus. The cloud cover wanders around the amount set by `clouds`, so a clear sky can gather clouds and lose them again. The sea has a long swell with sharpened crests, and a glitter path of facets that flash one at a time. Its reflections come from the screen and the sky. Ground-truth ambient occlusion, short contact shadows and caustics on the sea bed fill in what the shadow maps miss. Lanterns throw light through their windows in spokes. Temporal antialiasing, bloom, sun shafts, local exposure and AgX tone mapping finish the image.
+Clouds come in three layers: cumulus, a sheet of small ripples halfway up the sky, and high streaks of cirrus. The cloud cover wanders around the amount set by `clouds`, so a clear sky can gather clouds and lose them again. A cloud is made of puffs that turn to face the eye. They are drawn as a random share of the pixels they cover, thinning towards the rim, and the temporal filter turns that into vapour. The sea has a long swell with sharpened crests, and a glitter path of facets that flash one at a time. Its reflections come from the screen and the sky. Ground-truth ambient occlusion, short contact shadows and caustics on the sea bed fill in what the shadow maps miss. Lanterns throw light through their windows in spokes. Temporal antialiasing, bloom, sun shafts, local exposure and AgX tone mapping finish the image.
 
 ## Measurements
 
@@ -136,6 +137,7 @@ Without a Vulkan device those three report `SKIPPED`.
 - The renderer needs Vulkan. There is no CPU fallback.
 - Only the strongest lamp at a point casts a shadow, and only from what is on screen.
 - Flower beds, bushes and grass cannot be cut.
-- Reflections only show what is on screen, plus sky.
+- Reflections only show what is on screen, plus clear sky.
+- Clouds have a skin and some backing, not a filled volume, so flying into one shows its layers.
 - Each traversal queue holds 2^20 clusters. The panel says so if a view overflows it; press `1`.
 - `stress:N` above about 2.7 million needs an adapter that allows storage bindings larger than 128 MiB. The island's surfels take 176 MB and are split over two bindings where one is too small.
