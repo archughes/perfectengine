@@ -60,6 +60,7 @@ Quality and debugging
   split=off         hand the GPU whole frames instead of one stage at a time
   careful=on        with bench: wait after each stage and time it on its own
   stable=on         the same picture every time, slowly; for comparing pixels
+  settle=24         frames drawn before each saved image
 Any option can be kept in a .env file as WORLD_NAME, e.g. WORLD_PRESET=low";
 
 /// A constant, or a value swept across a frame sequence.
@@ -121,6 +122,8 @@ pub struct Options {
     split: bool,
     stable: bool,
     careful: bool,
+    /// Frames drawn before each saved image.
+    settle: u32,
     /// Size or quality were asked for, so they are not ours to choose.
     tuned: bool,
     /// So was the scale.
@@ -162,6 +165,7 @@ impl Default for Options {
             split: true,
             stable: false,
             careful: false,
+            settle: 24,
             tuned: false,
             scaled: false,
         }
@@ -292,6 +296,7 @@ impl Options {
             "split" => self.split = switch(value)?,
             "stable" => self.stable = switch(value)?,
             "careful" => self.careful = switch(value)?,
+            "settle" => self.settle = integer(value, 1, 1000)?,
             "debug" => {
                 self.debug = match value {
                     "clusters" => DebugView::Clusters,
@@ -491,7 +496,7 @@ async fn headless(options: &Options, world: &World) -> Result<(), String> {
         renderer.wait();
     };
     // Enough frames for the temporal filter to gather its whole jitter pattern.
-    let warm_up = if options.quality.temporal && options.debug == DebugView::None { 24 } else { 2 };
+    let warm_up = if options.quality.temporal && options.debug == DebugView::None { options.settle } else { 2 };
     set_age(&renderer, world, options.age.0);
     for index in 0..warm_up {
         frame(&mut renderer, 0.0, options.time + (index as f32 - warm_up as f32) / 60.0);
@@ -609,7 +614,7 @@ fn film_tour(options: &Options, world: &World, renderer: &mut WorldRenderer, spa
     let half = Tour::STEP * 0.5;
     let mut clock = 0.0;
     while clock + half < span.0 {
-        let near = clock > span.0 - 24.0 * Tour::STEP;
+        let near = clock > span.0 - options.settle as f32 * Tour::STEP;
         clock = advance(near.then_some(&mut *renderer));
     }
     if clock == 0.0 {
@@ -625,7 +630,7 @@ fn film_tour(options: &Options, world: &World, renderer: &mut WorldRenderer, spa
             let due = span.at(index as f32 / (options.frames - 1) as f32);
             while clock + half < due {
                 // Widely spaced frames only need their own temporal history.
-                let near = clock > due - 24.0 * Tour::STEP;
+                let near = clock > due - options.settle as f32 * Tour::STEP;
                 clock = advance(near.then_some(&mut *renderer));
             }
             save(&directory.join(format!("{index:05}.png")), renderer)?;

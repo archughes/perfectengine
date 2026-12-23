@@ -76,7 +76,7 @@ fn folder() -> Option<&'static Path> {
     static FOLDER: OnceLock<Option<PathBuf>> = OnceLock::new();
     FOLDER.get_or_init(|| {
         let root = Path::new("target");
-        if !root.is_dir() || std::env::var_os("WORLD_CACHE").is_some_and(|value| value == "off") {
+        if !root.is_dir() || std::env::var_os("SURFEL_CACHE").is_some_and(|value| value == "off") {
             return None;
         }
         let root = root.join("world-cache");
