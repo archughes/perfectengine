@@ -229,6 +229,8 @@ pub enum Slot {
     /// 32-bit float texture, fetched but never filtered.
     RawTexture,
     HdrTarget,
+    /// One 32-bit float per pixel, only written.
+    DepthTarget,
     Sampler,
 }
 
@@ -244,6 +246,11 @@ impl Slot {
             view_dimension: wgpu::TextureViewDimension::D2,
             multisampled: false,
         };
+        let target = |format| wgpu::BindingType::StorageTexture {
+            access: wgpu::StorageTextureAccess::WriteOnly,
+            format,
+            view_dimension: wgpu::TextureViewDimension::D2,
+        };
         match self {
             Self::Unused => unreachable!("unused slots are filtered before layout creation"),
             Self::Uniform => buffer(wgpu::BufferBindingType::Uniform, false),
@@ -252,11 +259,8 @@ impl Slot {
             Self::ReadWrite => buffer(wgpu::BufferBindingType::Storage { read_only: false }, false),
             Self::Texture => texture(true),
             Self::RawTexture => texture(false),
-            Self::HdrTarget => wgpu::BindingType::StorageTexture {
-                access: wgpu::StorageTextureAccess::WriteOnly,
-                format: wgpu::TextureFormat::Rgba16Float,
-                view_dimension: wgpu::TextureViewDimension::D2,
-            },
+            Self::HdrTarget => target(wgpu::TextureFormat::Rgba16Float),
+            Self::DepthTarget => target(wgpu::TextureFormat::R32Float),
             Self::Sampler => wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
         }
     }

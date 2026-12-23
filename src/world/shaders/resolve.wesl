@@ -25,6 +25,8 @@ struct ReadQueue {
 @group(1) @binding(2) var<storage, read> second: ReadQueue;
 // albedo + material, octahedral normal, ao/wetness/snow, depth
 @group(1) @binding(3) var<storage, read_write> gbuffer: array<vec4<u32>>;
+// The depth once more, for lighting to look around in.
+@group(1) @binding(5) var depths: texture_storage_2d<r32float, write>;
 
 struct Ground {
     color: vec3<f32>,
@@ -177,6 +179,7 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
     }
     let slot = id.y * size.x + id.x;
     let pixel = pixels[slot];
+    textureStore(depths, id.xy, vec4<f32>(bitcast<f32>(pixel.y)));
     if (pixel.y == 0u) {
         gbuffer[slot] = vec4<u32>(0u);
         return;

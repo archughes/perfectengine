@@ -365,6 +365,8 @@ struct Targets {
     /// Depth and identity of the sea's surfels.
     water: wgpu::Buffer,
     shadows: wgpu::Buffer,
+    /// The same, two by two, where lighting reads it.
+    shadow_atlas: wgpu::Texture,
     packed: wgpu::Buffer,
     hzb_levels: [[u32; 4]; HZB_LEVELS],
     hzb_count: usize,
@@ -962,6 +964,7 @@ impl WorldRenderer {
         mark(&mut encoder);
         if !self.quality.shadows {
             encoder.clear_buffer(&self.targets.shadows, 0, None);
+            (0..CASCADES).for_each(|cascade| self.copy_shadow(&mut encoder, cascade));
         } else {
             for cascade in (0..CASCADES).filter(|&cascade| self.cascade_dirty[cascade]) {
                 let (offset, resolution) = shadow_slice(cascade, self.quality.shadow_resolution);
@@ -971,6 +974,7 @@ impl WorldRenderer {
                 self.traverse(&mut encoder, view, 0, &self.targets.traverse_groups.shadow, None);
                 encoder = self.hand_over(encoder, ["cull shadows 0", "cull shadows 1", "cull shadows 2", "cull shadows 3"][cascade], &mut timings);
                 encoder = self.splat_stored(encoder, view, STAGE_CASCADE + cascade as u64, &self.targets.splat_shadow, Some(cascade), &mut timings);
+                self.copy_shadow(&mut encoder, cascade);
                 if sample {
                     encoder.copy_buffer_to_buffer(
                         &self.queues.visible_shadow, 0, &self.stats.staging, 16 * (3 + cascade as u64), 16,
@@ -1283,6 +1287,22 @@ impl WorldRenderer {
         encoder
     }
 
+    fn copy_shadow(&self, encoder: &mut wgpu::CommandEncoder, cascade: usize) {
+        let near = self.quality.shadow_resolution;
+        let (offset, size) = shadow_slice(cascade, near);
+        encoder.copy_buffer_to_texture(
+            wgpu::TexelCopyBufferInfo {
+                buffer: &self.targets.shadows,
+                layout: wgpu::TexelCopyBufferLayout { offset: offset as u64 * 4, bytes_per_row: Some(size * 4), rows_per_image: Some(size) },
+            },
+            wgpu::TexelCopyTextureInfo {
+                origin: wgpu::Origin3d { x: (cascade as u32 & 1) * near, y: (cascade as u32 >> 1) * near, z: 0 },
+                ..self.targets.shadow_atlas.as_image_copy()
+            },
+            wgpu::Extent3d { width: size, height: size, depth_or_array_layers: 1 },
+        );
+    }
+
     fn build_shadow_tiles(&self, encoder: &mut wgpu::CommandEncoder, cascade: usize) {
         let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
             label: Some("Shadow Tiles"),
@@ -1430,12 +1450,12 @@ fn create_layouts(gpu: &Gpu) -> Layouts {
         splat: gpu.layout("Splat", &[DynamicUniform, Read, ReadWrite]),
         surfels: gpu.layout("Surfels", &[DynamicUniform, Read, ReadWrite, ReadWrite, Read, ReadWrite, ReadWrite, ReadWrite]),
         hzb: gpu.layout("Depth Pyramid", &[Uniform, DynamicUniform, Read, ReadWrite, Read]),
-        resolve: gpu.layout("Resolve", &[Read, Read, Read, ReadWrite]),
+        resolve: gpu.layout("Resolve", &[Read, Read, Read, ReadWrite, Unused, DepthTarget]),
         resolve_sea: gpu.layout("Resolve Sea", &[Unused, Read, Unused, Unused, ReadWrite]),
         sky_lut: gpu.layout("Sky LUT", &[Uniform, Unused, HdrTarget]),
         sky_ambient: gpu.layout("Sky Ambient", &[Uniform, ReadWrite, Unused, Texture, Sampler]),
         shade: gpu.layout("Lighting", &[
-            Uniform, Uniform, Uniform, Read, Read, Read, Texture, Unused, Texture, Sampler, Unused, HdrTarget, Read, Read,
+            Uniform, Uniform, Uniform, Read, RawTexture, Read, Texture, RawTexture, Texture, Sampler, Unused, HdrTarget, Read, Read,
         ]),
         temporal: gpu.layout("Temporal", &[
             Unused, Uniform, Sampler, Texture, Texture, HdrTarget, Read, Unused, Unused, Unused, Uniform,
@@ -1622,7 +1642,20 @@ fn create_targets(
     let pixels = gpu.buffer("Visibility Buffer", pixel_count * 8, storage);
     let water = gpu.buffer("Sea Layer", pixel_count * 8, storage);
     let gbuffer = gpu.buffer("Surfel G-Buffer", pixel_count * 16, storage);
-    let shadows = gpu.buffer("Shadow Cascades", shadow_bytes, storage);
+    let shadows = gpu.buffer("Shadow Cascades", shadow_bytes, storage | wgpu::BufferUsages::COPY_SRC);
+    let across = shadow_resolution + shadow_resolution.max(CLOUD_SHADOW_RESOLUTION);
+    let shadow_atlas = gpu.device.create_texture(&wgpu::TextureDescriptor {
+        label: Some("Shadow Atlas"),
+        size: wgpu::Extent3d { width: across, height: across, depth_or_array_layers: 1 },
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format: wgpu::TextureFormat::R32Float,
+        usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+        view_formats: &[],
+    });
+    let depths = gpu.texture("Depth", [width, height, 1], wgpu::TextureFormat::R32Float,
+        wgpu::TextureUsages::STORAGE_BINDING | wgpu::TextureUsages::TEXTURE_BINDING, None);
     let packed = gpu.buffer("Packed Image", stride as u64 * full[1] as u64 * 4, storage | wgpu::BufferUsages::COPY_SRC);
     let (hzb_levels, hzb_count, hzb_texels) = hzb_layout(width, height);
     let hzb = gpu.buffer("Depth Pyramid", hzb_texels * 4, storage);
@@ -1695,7 +1728,8 @@ fn create_targets(
             (1, main_view.clone()),
             (2, shared.cascades.as_entire_binding()),
             (3, gbuffer.as_entire_binding()),
-            (4, shadows.as_entire_binding()),
+            (4, TextureView(&shadow_atlas.create_view(&Default::default()))),
+            (7, TextureView(&depths)),
             (5, shared.ambient.as_entire_binding()),
             (6, TextureView(shared.sky)),
             (8, TextureView(past)),
@@ -1787,6 +1821,7 @@ fn create_targets(
             (1, queues.visible[0].as_entire_binding()),
             (2, queues.visible[1].as_entire_binding()),
             (3, gbuffer.as_entire_binding()),
+            (5, TextureView(&depths)),
         ]),
         resolve_sea_group: gpu.bind("Resolve Sea", &layouts.resolve_sea, &[
             (1, queues.visible_shadow.as_entire_binding()),
@@ -1801,6 +1836,7 @@ fn create_targets(
         pixels,
         water,
         shadows,
+        shadow_atlas,
         packed,
         hzb_levels,
         hzb_count,

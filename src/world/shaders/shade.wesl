@@ -14,7 +14,10 @@ import super::tidepool::pool_calm;
 @group(0) @binding(1) var<uniform> view: View;
 @group(0) @binding(2) var<uniform> cascades: array<View, 4>;
 @group(0) @binding(3) var<storage, read> gbuffer: array<vec4<u32>>;
-@group(0) @binding(4) var<storage, read> shadows: array<u32>;
+// Copies of the shadow maps, two by two, and of the depth: textures are cached,
+// and most of the time here goes into looking things up.
+@group(0) @binding(4) var shadows: texture_2d<f32>;
+@group(0) @binding(7) var depths: texture_2d<f32>;
 @group(0) @binding(5) var<storage, read> ambient: array<vec4<f32>, 8>;
 @group(0) @binding(6) var sky_lut: texture_2d<f32>;
 @group(0) @binding(8) var history: texture_2d<f32>;
@@ -29,7 +32,8 @@ const CLOUD_HEIGHT = 900.0;
 fn shadow_texel(cascade: u32, at: vec2<i32>) -> f32 {
     let size = i32(cascades[cascade].size.x);
     let p = clamp(at, vec2<i32>(0), vec2<i32>(size - 1));
-    return bitcast<f32>(shadows[cascades[cascade].flags.y + u32(p.y * size + p.x)]);
+    let corner = vec2<i32>(i32(cascade & 1u), i32(cascade >> 1u)) * i32(cascades[0].size.x);
+    return textureLoad(shadows, corner + p, 0).r;
 }
 
 // Near cascades stop looking a short way towards the sun, so mountains and
@@ -206,7 +210,7 @@ fn read_surface(at: vec2<u32>) -> Surface {
 fn view_depth(at: vec2<i32>) -> f32 {
     let size = vec2<i32>(view.size.xy);
     let p = clamp(at, vec2<i32>(0), size - 1);
-    return NEAR / max(bitcast<f32>(gbuffer[p.y * size.x + p.x].w), 1.0e-9);
+    return NEAR / max(textureLoad(depths, p, 0).r, 1.0e-9);
 }
 
 fn view_point(at: vec2<f32>) -> vec3<f32> {
