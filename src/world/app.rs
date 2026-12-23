@@ -1118,6 +1118,11 @@ async fn interactive(options: &Options, world: &World) -> Result<(), Stop> {
                 }
                 _ => {}
             }
+            // Whatever was typed after this waits until it is done: on a slow
+            // machine several presses arrive together.
+            if order.is_some() || entered.is_some() {
+                break;
+            }
             let Some(action) = pressed else { continue };
             match action {
                 Action::Menu => {

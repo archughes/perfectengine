@@ -141,7 +141,7 @@ const TOP: u32 = 34;
 const PITCH: u32 = 15;
 /// Where values start, and how wide they are.
 const VALUES: u32 = 150;
-const VALUE_WIDTH: u32 = 110;
+const VALUE_WIDTH: u32 = 124;
 
 impl Menu {
     pub fn open(page: Page) -> Self {
@@ -311,7 +311,7 @@ impl Menu {
                 Item::Invert => ("Invert up and down", Some(if settings.mousing.inverted { "on" } else { "off" }.to_owned())),
                 Item::Detail => {
                     let (level, exact) = Detail::of(settings.quality);
-                    ("Detail", Some(format!("{}{}", level.name(), if exact { "" } else { " (own)" })))
+                    ("Detail", Some(format!("{}{}", level.name(), if exact { "" } else { ", adjusted" })))
                 }
                 Item::SurfelSize => ("Surfel size", Some(format!("{:.2} px", settings.quality.lod_pixels))),
             };

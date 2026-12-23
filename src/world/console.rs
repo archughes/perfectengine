@@ -408,7 +408,7 @@ impl Stage<'_> {
             "tide" => format!("The sea is at {:+.2} m{}.", environment.sea_level(), if environment.tide.is_none() { " and follows the hour" } else { "" }),
             "detail" => {
                 let (level, exact) = Detail::of(self.quality);
-                format!("Detail is {}, surfels of {:.2} pixels{}.", level.name(), self.quality.lod_pixels, if exact { "" } else { " (own setting)" })
+                format!("Detail is {}, surfels of {:.2} pixels{}.", level.name(), self.quality.lod_pixels, if exact { "" } else { ", adjusted" })
             }
             "slowmo" if *self.pace == 1.0 => "Time runs normally. Try slowmo 0.25.".to_owned(),
             "slowmo" => format!("Time runs at {} of its speed. slowmo off ends it.", self.pace),

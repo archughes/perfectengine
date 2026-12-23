@@ -18,11 +18,58 @@ cargo run --release --bin world -- help
 You are Argent, a silver android swordswoman. You start in a glade beside a formal garden, with her tea pavilion under the red umbrella.
 
 <!-- keys: made by `controls::markdown`, checked by a test -->
-@@KEYS@@
+| Moving and fighting | |
+|---|---|
+| `W` `A` `S` `D` or `Up` `Left` `Down` `Right` | run |
+| `Mouse` | look around, after a click into the window |
+| `Wheel` | nearer or farther; all the way in is her own view |
+| `V` or `Middle click` | switch between her own eyes and the view from behind |
+| `Shift` | sprint. Keep going and it builds into a surge of 38 m/s, trailing afterimages |
+| `Space` | jump; hold it to glide on the cape. Up when flying |
+| `C` | tap to switch between walking and running. Stand and hold it to wind up, then `Space`: a giant leap, about 40 m up. Down when flying. `Ctrl` does the same |
+| `Q` or `Side button` | dash where you are heading |
+| `Left click` | cut whatever is in reach; keep clicking for a three-cut combination |
+| `Right click` | throw the cut up to 26 m |
+| `E` | use what is near. At the red umbrella: take tea, and get up again. For 90 seconds afterwards she runs 25% faster, the boost fading over the last four |
+| `F` | fly, or stop flying |
+
+| Number row | |
+|---|---|
+| `1` | draw the sword and keep it in hand, or sheathe it |
+| `2` | the three-cut combination |
+| `3` | throw a cut |
+| `4` | dash strike: the cut lands at the end of the dash and reaches farther |
+| `5` | giant leap: winds up and jumps by itself. `Space` jumps early, `Q` or a cut calls it off |
+| `6` | take off; in the air, glide without holding `Space` |
+| `7` | tea, at the red umbrella; says where that is if it is far |
+| `8` `9` | free, for tools to come |
+| `0` | put everything away |
+
+| World | |
+|---|---|
+| `[` `]` | time of day |
+| `,` `.` | season |
+| `-` `=` | wind |
+| `;` `'` | clouds |
+| `\` | time-lapse: days and seasons fly by |
+| `P` | hold wind and waves still |
+| `B` | free camera: `WASD`, `Space` and `C` move it, `Shift` faster |
+
+| Game and engine | |
+|---|---|
+| `Esc` | menu; the game waits. Again goes back |
+| `` ` `` | console; type `help` |
+| `Tab` | status line, full list of keys, or nothing |
+| `R` | hold for a second to start over with everything mended |
+| `F2` | save a picture |
+| `F6` `F7` | less or more detail: low, medium, high, ultra |
+| `F3` | debug views |
+| `O` `L` `K` | occlusion culling, shadows and grass on or off |
+| `N` | regrow the tree (`scene=grow`) |
 
 Keys are positions, so WASD lies under the same fingers on every keyboard layout. Pressing a key slightly too early still counts: a jump just before landing, a dash just before the next is possible. When the window loses the keyboard, every key counts as released and the menu opens. No action needs `Ctrl`, `Alt`, `F5`, `F11`, `F12` or `Backspace`, because a browser would act on those itself.
 
-`Esc` opens the menu and stops time: Resume, Controls (this list, mouse speed, inverted mouse), Graphics, Restart and Quit. Restart and Quit ask once more. **Graphics** has one setting for speed, **Detail**: low, medium, high or ultra. **Surfel size** below it is the fine adjustment: larger surfels are fewer and faster. The time each frame takes is shown beside them.
+`Esc` opens the menu and stops time: Resume, Controls (this list, mouse speed, inverted mouse), Graphics, Restart and Quit. Restart and Quit ask once more. **Graphics** has one setting for speed, **Detail**: low, medium, high or ultra. **Surfel size** below it is the fine adjustment: larger surfels are fewer and faster. The time each frame takes is shown beside them. *Save for next time* writes the choice to `.env`, which can hold any option as `WORLD_NAME` (see `.env.example`).
 
 ### Console
 

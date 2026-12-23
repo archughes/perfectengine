@@ -249,7 +249,11 @@ impl Topic {
     fn others(&self, pick: fn(&Binding) -> &'static [Press]) -> String {
         let mut names: Vec<String> = Vec::new();
         for press in self.actions.iter().filter_map(|action| binding(*action)).flat_map(pick) {
-            let name = format!("`{}`", name_of(*press));
+            let name = match name_of(*press) {
+                // A backtick in backticks takes two of them.
+                name if name == "`" => "`` ` ``".to_owned(),
+                name => format!("`{name}`"),
+            };
             if !names.contains(&name) {
                 names.push(name);
             }
@@ -602,12 +606,13 @@ mod tests {
     use crate::world::scenes::Scene;
     use crate::world::terrain::Terrain;
     use crate::world::tree::Species;
+    use std::sync::OnceLock;
 
     const STEP: f32 = 1.0 / 60.0;
 
     /// Someone at the keyboard, on an open plain.
     struct Desk {
-        world: World,
+        world: &'static World,
         play: Play,
         pilot: Pilot,
         input: Input,
@@ -615,9 +620,13 @@ mod tests {
 
     impl Desk {
         fn new() -> Self {
-            let mut world = World::build(&Scene::Specimen(Species::Bush), 7).unwrap();
-            world.terrain = Terrain::flat(64, 2048.0, 5.0);
-            let mut play = Play::new(&world);
+            static PLAIN: OnceLock<World> = OnceLock::new();
+            let world = PLAIN.get_or_init(|| {
+                let mut world = World::build(&Scene::Specimen(Species::Bush), 7).unwrap();
+                world.terrain = Terrain::flat(64, 2048.0, 5.0);
+                world
+            });
+            let mut play = Play::new(world);
             play.player = Player::new(Vec3::new(0.0, 5.0, 300.0), 0.0);
             play.follow = Follow::new(&play.player, 0.0, 1.0);
             let mut desk = Self { world, play, pilot: Pilot::default(), input: Input::default() };
@@ -627,7 +636,7 @@ mod tests {
 
         fn frame(&mut self) {
             let controls = self.pilot.drive(STEP, &self.input, &mut self.play);
-            self.play.update(STEP, &controls, &self.world);
+            self.play.update(STEP, &controls, self.world);
         }
 
         fn wait(&mut self, seconds: f32) {
@@ -638,7 +647,7 @@ mod tests {
 
         fn down(&mut self, key: Scancode) {
             if let Some(action) = self.input.press(Key(key)) {
-                self.pilot.tap(action, &mut self.play, &self.world);
+                self.pilot.tap(action, &mut self.play, self.world);
             }
         }
 
@@ -741,11 +750,9 @@ mod tests {
         desk.wait(1.0);
         let top = desk.play.player.speed();
         // Turning back on the spot.
-        let before = desk.play.player.position;
         desk.up(Scancode::W);
         desk.down(Scancode::S);
         let reverse = desk.until(1.0, |play| play.player.velocity.z > 0.9 * 6.2);
-        let overshoot = before.z - desk.play.player.position.z;
         desk.wait(1.0);
         // A quarter turn.
         desk.up(Scancode::S);
@@ -756,7 +763,7 @@ mod tests {
         let from = desk.play.player.position;
         let stop = desk.until(1.0, |play| play.player.speed() < 0.3);
         let slid = (desk.play.player.position - from).length();
-        println!("start {start:.2} s to 90% of {top:.1} m/s; reverse {reverse:.2} s; quarter turn {quarter:.2} s; stop {stop:.2} s, {slid:.2} m; {overshoot:.2}");
+        println!("start {start:.2} s to 90% of {top:.1} m/s; reverse {reverse:.2} s; quarter turn {quarter:.2} s; stop {stop:.2} s, {slid:.2} m");
         assert!((top - 6.2).abs() < 0.2);
         assert!(start < 0.25, "{start}");
         assert!(reverse < 0.3, "{reverse}");
@@ -893,7 +900,7 @@ mod tests {
         desk.wait(0.5);
         assert_eq!(desk.play.player.gait, Gait::Fly);
         desk.tap(Scancode::Num9);
-        assert!(desk.pilot.hint(&desk.play, &desk.world).unwrap().contains("slot 9"));
+        assert!(desk.pilot.hint(&desk.play, desk.world).unwrap().contains("slot 9"));
     }
 
     #[test]
@@ -912,7 +919,7 @@ mod tests {
         desk.down(Scancode::R);
         desk.wait(0.5);
         assert!(!desk.pilot.restarting());
-        assert!(desk.pilot.hint(&desk.play, &desk.world).unwrap().contains("Keep holding"));
+        assert!(desk.pilot.hint(&desk.play, desk.world).unwrap().contains("Keep holding"));
         desk.wait(0.5);
         assert!(desk.pilot.restarting());
         desk.wait(2.0);

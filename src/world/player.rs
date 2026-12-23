@@ -290,7 +290,7 @@ impl Player {
         let before = self.heading;
         if self.speed() > 0.4 && self.dash <= 0.0 {
             let toward = self.velocity.x.atan2(-self.velocity.z);
-            let rate = if self.gait == Gait::Ground { 13.0 } else { 5.0 };
+            let rate = if self.gait == Gait::Ground { 18.0 } else { 5.0 };
             self.heading += wrap(toward - self.heading) * approach(rate);
         }
         self.turning += (wrap(self.heading - before) / dt - self.turning) * approach(6.0);
