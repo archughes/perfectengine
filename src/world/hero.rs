@@ -794,50 +794,24 @@ fn mask_slits(p: Vec3) -> f32 {
 
 fn face_paint(p: Vec3, normal: Vec3) -> ([f32; 3], Material, f32) {
     let mirrored = Vec3::new(p.x.abs(), p.y, p.z);
-    let x = mirrored.x - EYE.x;
     let front = normal.z < -0.1 && p.z < -0.045;
     let (opening, lift) = eyelids(p);
-    if front && opening < 1.12 && (mirrored - EYE).length() < EYEBALL + 0.0006 {
-        let r = ((x + 0.0006).powi(2) + (p.y - EYE.y - 0.0008).powi(2)).sqrt() / 0.0079;
-        let glint = ((p.x - EYE.x * p.x.signum() + 0.0026).powi(2) + (p.y - EYE.y - 0.0036).powi(2)).sqrt();
-        // The upper lid shades the eye under it.
-        let shade = 1.0 - 0.45 * smoothstep(0.001, 0.0065, lift);
-        if glint < 0.0015 {
-            return ([0.9, 0.95, 1.0], Material::Plasma, 0.0);
-        }
-        if r < 1.0 {
-            let rays = 0.8 + 0.2 * (lift.atan2(x) * 17.0).sin();
-            let ring = smoothstep(1.0, 0.82, r) * smoothstep(0.36, 0.48, r);
-            let color = mix([0.004, 0.008, 0.02], mix(ICE.map(|c| c * 0.42), [0.05, 0.16, 0.34], smoothstep(0.5, 0.95, r)), ring * rays);
-            return (color.map(|c| c * shade), Material::Plasma, 0.0);
-        }
-        return ([0.86, 0.87, 0.9].map(|c| c * shade), Material::Solid, 0.0);
-    }
     let mut color = SHELL;
     let material = Material::Metal;
-    if p.z < 0.0 && p.y > 0.095 {
-        // Countersunk pins where the panels meet.
-        let pin = [(0.0445, 0.152), (0.036, 0.1165), (0.0585, 0.1965)].into_iter()
-            .map(|(x, y)| ((mirrored.x - x).powi(2) + (p.y - y).powi(2)).sqrt()).fold(1.0, f32::min);
-        if pin < 0.0016 {
-            return (if pin < 0.0007 { GRAPHITE } else { CHROME }, Material::Metal, 0.0);
-        }
-    }
     if front {
-        // Lashes along the upper lid, winged at the outer corner; a fine
-        // line below; smoky silver above.
-        let wing = 0.45 * smoothstep(0.0, 0.017, x);
-        let lash = smoothstep(1.42 + wing, 1.28 + wing, opening) * smoothstep(-0.0012, 0.0006, lift);
-        let lower = smoothstep(1.32, 1.18, opening) * 0.55;
-        let shadow = 0.38 * smoothstep(3.4, 1.4, opening) * smoothstep(0.0, 0.003, lift);
+        if opening < 1.0 {
+            // The inner rim of the lids.
+            return ([0.42, 0.2, 0.24], Material::Silk, 0.0);
+        }
+        // Smoky silver above the eyes.
+        let shadow = 0.4 * smoothstep(3.6, 1.2, opening) * smoothstep(0.0, 0.003, lift);
         color = mix(color, [0.42, 0.32, 0.42], shadow);
-        color = mix(color, [0.02, 0.018, 0.025], lash.max(lower));
         // A trace of rose on the cheeks and the tip of the nose.
         let glow = (-((mirrored.x - 0.041) / 0.014).powi(2) - ((p.y - 0.164) / 0.011).powi(2)).exp()
             + 0.5 * (-(p.x / 0.006).powi(2) - ((p.y - 0.166) / 0.006).powi(2)).exp();
         color = mix(color, [0.88, 0.52, 0.6], 0.3 * glow);
         // The mouth itself is a separate piece; behind it, darkness.
-        let inside = (p.x / 0.0145).powi(2) + ((p.y - 0.1368) / 0.0028).powi(2);
+        let inside = (p.x / 0.0118).powi(2) + ((p.y - 0.1368) / 0.0028).powi(2);
         if inside < 1.0 {
             color = [0.03, 0.012, 0.018];
         }
@@ -847,6 +821,54 @@ fn face_paint(p: Vec3, normal: Vec3) -> ([f32; 3], Material, f32) {
         }
     }
     (color, material, 0.0)
+}
+
+/// An eye: the white, an iris of fine rays with a thread of light around the
+/// pupil, and two catchlights.
+fn eye(side: f32) -> Vec<SourceSurfel> {
+    const PITCH: f32 = 0.0004;
+    let mut surfels = Vec::new();
+    let on_ball = |x: f32, y: f32, over: f32| {
+        // Towards its rim the ball flattens out, to fill the corners.
+        let r = (x * x + y * y).sqrt().max(1.0e-6);
+        let near = r.min(EYEBALL * 0.8);
+        let deep = (EYEBALL * EYEBALL - near * near).sqrt() - 0.75 * (r - near);
+        let out = Vec3::new(x * near / r, y * near / r, -(EYEBALL * EYEBALL - near * near).sqrt()) * (1.0 / EYEBALL);
+        (Vec3::new(EYE.x * side + x, EYE.y + y, EYE.z - deep) + out * over, out)
+    };
+    for index in 0..98 * 44 {
+        let (x, y) = (((index % 98) as f32 - 48.5) * PITCH, ((index / 98) as f32 - 21.5) * PITCH);
+        let (p, normal) = on_ball(x, y, 0.0);
+        let (opening, lift) = eyelids(p);
+        if opening > if x * side > 0.011 { 1.0 } else { 1.5 } {
+            continue;
+        }
+        // The upper lid shades the eye under it.
+        let shade = 1.0 - 0.4 * smoothstep(0.0025, 0.0068, lift);
+        let (x, y) = (x * side + 0.0006, y - 0.0008);
+        let r = (x * x + y * y).sqrt() / 0.0076;
+        let angle = y.atan2(x);
+        let (color, material) = if r > 1.0 {
+            // Faintly rosy towards the corners.
+            (mix([0.94, 0.94, 0.95], [0.8, 0.62, 0.66], smoothstep(1.4, 2.1, r)), Material::Silk)
+        } else if r < 0.36 {
+            ([0.004, 0.006, 0.012], Material::Plasma)
+        } else if r < 0.43 {
+            (ICE.map(|c| c * 0.95), Material::Plasma)
+        } else {
+            let ray = 0.5 + 0.5 * (angle * 23.0 + 2.0 * (angle * 5.0).sin()).sin();
+            let deep = smoothstep(0.45, 0.95, r);
+            let color = mix([0.16, 0.42, 0.55], [0.03, 0.11, 0.27], deep);
+            let color = mix(color, [0.3, 0.62, 0.72], 0.5 * ray * (1.0 - deep));
+            (mix(color, [0.006, 0.014, 0.035], smoothstep(0.82, 0.97, r)), Material::Plasma)
+        };
+        surfels.push(SourceSurfel::disc(p, normal, PITCH * 0.85, color.map(|c| c * shade), material));
+    }
+    for (x, y, size, bright) in [(-0.0024f32, 0.0032f32, 0.00125, 1.0f32), (0.0022, -0.0026, 0.0006, 0.6)] {
+        let (p, normal) = on_ball(x, y, 0.0003);
+        surfels.push(SourceSurfel::disc(p, normal, size, [bright; 3], Material::Plasma));
+    }
+    surfels
 }
 
 /// Middle of an ear, on either side of the head.
@@ -886,13 +908,46 @@ fn head() -> Vec<SourceSurfel> {
     surfels.retain(|surfel| surfel.position.z > -0.032 || surfel.position.y < 0.085);
     // The neck ends just inside the collar.
     surfels.retain(|surfel| over_collar(surfel.position + NECK) > -0.01);
-    let mut mask = sculpt(shape, Vec3::new(0.0, 0.165, -0.065), 0.084, 0.0016, paint);
+    let mut mask = sculpt(shape, Vec3::new(0.0, 0.165, -0.065), 0.084, 0.0013, paint);
     mask.retain(|surfel| surfel.position.z <= -0.032 && surfel.position.y >= 0.085);
+    // Eyes are finer still.
+    mask.retain(|surfel| {
+        let p = Vec3::new(surfel.position.x.abs(), surfel.position.y, surfel.position.z);
+        (p - EYE).length() > EYEBALL + 0.0004 || eyelids(p).0 > 1.4
+    });
     surfels.extend(mask);
     let skin = |p: Vec3| face(p);
     inscribe(&mut surfels, 0.004, 0.0011, skin, |p| if p.z < -0.004 && p.y > 0.095 { mask_seam(p) } else { 1.0 }, &groove(0.00036, 0.00016));
     let light = [Strand::new(0.00062, 0.00026, GLOW, Material::Plasma), Strand { ao: 0.6, ..Strand::new(0.0013, 0.00016, GRAPHITE, Material::Metal) }];
     inscribe(&mut surfels, 0.004, 0.0011, skin, mask_slits, &light);
+    // Countersunk pins where the panels meet.
+    for (x, y) in [(0.0445, 0.152), (0.036, 0.1165), (0.0585, 0.1965)] {
+        for side in [-1.0f32, 1.0] {
+            let p = on_face(side * x, y);
+            let slope = |axis: Vec3| face(p + axis * 0.0005) - face(p - axis * 0.0005);
+            let normal = Vec3::new(slope(RIGHT), slope(UP), slope(BACK)).normalized_or(-BACK);
+            for (size, lift, color) in [(0.0016, 0.0002, GRAPHITE), (0.0012, 0.0003, CHROME), (0.0005, 0.0004, GRAPHITE)] {
+                surfels.push(SourceSurfel::disc(p + normal * lift, normal, size, color, Material::Metal));
+            }
+        }
+    }
+    // Liner along the lids, drawn out into a wing; a crease above.
+    let ink = |half: f32, lift: f32, color: [f32; 3]| Strand::new(half, lift, color, Material::Silk);
+    let near_eye = |p: Vec3| p.z < -0.045 && (p.x.abs() - EYE.x).abs() < 0.027 && (p.y - EYE.y).abs() < 0.02;
+    let rim = |p: Vec3| (eyelids(p).0.sqrt() - 1.0) * 0.0068;
+    inscribe(&mut surfels, 0.004, 0.0008, skin, |p| if near_eye(p) && eyelids(p).1 > -0.0008 { rim(p) - 0.0006 } else { 1.0 }, &[ink(0.00085, 0.0003, [0.012, 0.01, 0.016])]);
+    inscribe(&mut surfels, 0.004, 0.0008, skin, |p| if near_eye(p) && eyelids(p).1 < 0.0 { rim(p) - 0.0004 } else { 1.0 }, &[ink(0.0004, 0.00025, [0.09, 0.06, 0.08])]);
+    inscribe(&mut surfels, 0.004, 0.0008, skin, |p| {
+        let x = p.x.abs() - EYE.x;
+        if near_eye(p) && (0.0165..0.0245).contains(&x) { (p.y - EYE.y - 0.0036 - 0.62 * (x - 0.0185)) .abs() } else { 1.0 }
+    }, &[ink(0.0006, 0.0003, [0.012, 0.01, 0.016])]);
+    inscribe(&mut surfels, 0.004, 0.0009, skin, |p| {
+        let (_, lift) = eyelids(p);
+        if near_eye(p) && lift > 0.004 && (p.x.abs() - EYE.x).abs() < 0.0165 { rim(p) - 0.0046 } else { 1.0 }
+    }, &[ink(0.00035, 0.0002, [0.3, 0.23, 0.31])]);
+    for side in [-1.0, 1.0] {
+        surfels.extend(eye(side));
+    }
     // Edges of the slits in the neck.
     let bevel = Strand::new(0.0009, 0.0003, CHROME, Material::Metal);
     inscribe(&mut surfels, 0.005, 0.0016, skin, |p| if p.y < 0.12 { neck_gap(p) } else { 1.0 }, &[bevel.beside(-0.0005, -0.5)]);
@@ -996,7 +1051,7 @@ fn anchored(mut surfels: Vec<SourceSurfel>, anchor: Vec3, side: f32) -> Vec<Sour
     for surfel in &mut surfels {
         surfel.position = unrotate(frame, surfel.position - anchor) * MAGNIFIED;
         surfel.normal = unrotate(frame, surfel.normal);
-        surfel.tangent = surfel.normal.any_perpendicular();
+        surfel.tangent = unrotate(frame, surfel.tangent);
         surfel.radius *= MAGNIFIED;
     }
     surfels
@@ -1042,18 +1097,23 @@ fn brow_root(side: f32) -> Vec3 {
 
 fn eyebrow(side: f32) -> Vec<SourceSurfel> {
     let mut surfels = Vec::new();
-    for column in 0..84 {
-        for row in 0..7 {
-            let x = -0.017 + 0.04 * (column as f32 + 0.5) / 84.0;
-            let arch = 0.2112 + 0.0016 * smoothstep(-0.016, 0.006, x) - 0.0066 * smoothstep(0.004, 0.024, x);
-            let thick = 0.00135 * smoothstep(0.025, -0.004, x) * smoothstep(-0.0185, -0.012, x) + 0.0002;
-            let v = (row as f32 + 0.5) / 7.0 * 2.0 - 1.0;
-            let p = on_face(side * (EYE.x + x), arch + thick * v);
-            // Fine strokes, combed outwards.
-            let stroke = ((x + 0.25 * v * thick) * 5200.0).sin();
-            let color = mix([0.1, 0.095, 0.12], [0.3, 0.29, 0.33], 0.5 + 0.5 * stroke);
-            surfels.push(SourceSurfel::disc(p - BACK * 0.0005, Vec3::new(side * 0.3, 0.2, -1.0).normalized_or(-BACK), 0.00036, color, Material::Silk));
-        }
+    let mut rng = Rng::new(17);
+    for index in 0..520 {
+        // Single hairs, upright at the inner end and combed outwards after.
+        let t = (index as f32 + rng.unit()) / 520.0;
+        let x = -0.0165 + 0.039 * t;
+        let arch = 0.2112 + 0.0018 * smoothstep(-0.016, 0.006, x) - 0.0072 * smoothstep(0.004, 0.024, x);
+        let thick = 0.0015 * smoothstep(1.02, 0.45, t) * smoothstep(-0.05, 0.16, t) + 0.00015;
+        let v = rng.signed();
+        let p = on_face(side * (EYE.x + x), arch + thick * v);
+        let normal = Vec3::new(side * 0.3, 0.2, -1.0).normalized_or(-BACK);
+        let comb = Vec3::new(side, 1.1 - 1.7 * smoothstep(0.0, 0.8, t) - 0.35 * v, 0.0);
+        let shade = rng.unit();
+        surfels.push(SourceSurfel {
+            tangent: (comb - normal * comb.dot(normal)).normalized_or(RIGHT),
+            aspect: 0.14,
+            ..SourceSurfel::disc(p - BACK * (0.0004 + 0.0003 * shade), normal, 0.0017, mix([0.05, 0.045, 0.06], [0.2, 0.19, 0.23], shade), Material::Silk)
+        });
     }
     anchored(surfels, brow_root(side), side)
 }
@@ -1103,8 +1163,30 @@ fn lids() -> Vec<SourceSurfel> {
                 let out = Vec3::new(x * 0.6 / 0.0205, up.sin() * bulge, -up.cos() * bulge);
                 let p = Vec3::new(side * (EYE.x + x), up.sin() * bulge * 0.0151, -up.cos() * bulge * 0.0151);
                 let normal = Vec3::new(side * out.x, out.y, out.z).normalized_or(-BACK);
-                let color = if up < edge + 0.11 { [0.02, 0.018, 0.025] } else if (up - edge - 0.55).abs() < 0.03 { GRAPHITE } else { mix(SHELL, [0.42, 0.32, 0.42], 0.3) };
+                let color = if up < edge + 0.07 { [0.012, 0.01, 0.016] } else if (up - edge - 0.55).abs() < 0.03 { GRAPHITE } else { mix(SHELL, [0.42, 0.32, 0.42], 0.3) };
                 surfels.push(SourceSurfel::disc(p, normal, 0.00062, color, Material::Metal));
+            }
+        }
+        // Lashes, longest at the outer corner, curling up at their tips.
+        for lash in 0..30 {
+            let t = (lash as f32 + 0.5) / 30.0;
+            let x = (t * 2.0 - 1.0) * 0.0162;
+            let up = (-24.0 + 15.0 * (x / 0.0168).powi(2)).to_radians();
+            let bulge = (1.0 - (x / 0.0205).powi(2)).max(0.05).sqrt();
+            let root = Vec3::new(side * (EYE.x + x), up.sin() * bulge * 0.0151, -up.cos() * bulge * 0.0151);
+            let length = 0.0034 + 0.0036 * smoothstep(0.2, 0.95, t);
+            let out = Vec3::new(side * (0.9 * t - 0.25), 0.0, -1.0).normalized_or(-BACK);
+            for joint in 0..6 {
+                let s = (joint as f32 + 0.5) / 6.0;
+                let along = (out + UP * (1.3 * s - 0.35)).normalized_or(out);
+                let p = root + out * (length * s) + UP * (length * (0.65 * s * s - 0.35 * s));
+                let normal = (UP - along * along.y).normalized_or(UP);
+                surfels.push(SourceSurfel {
+                    tangent: along,
+                    aspect: 0.26 * (1.0 - 0.8 * s),
+                    closed: false,
+                    ..SourceSurfel::disc(p, normal, length * 0.12, [0.012, 0.01, 0.016], Material::Silk)
+                });
             }
         }
     }
@@ -1202,8 +1284,7 @@ fn arm() -> Vec<SourceSurfel> {
     let mut surfels = sculpt(shape, Vec3::new(0.0, -0.11, 0.0), 0.19, 0.0042, |p, _| {
         if pauldron(p) < 0.0012 {
             let edge = p.y - 0.02 + 0.35 * p.x.abs();
-            let line = (p.z.abs() - 0.021).abs().min((edge - 0.013).abs());
-            return (if edge < 0.005 { CHROME } else if line < 0.0012 { GRAPHITE } else { SHELL }, Material::Metal, 0.0);
+            return (if edge < 0.005 { CHROME } else { SHELL }, Material::Metal, 0.0);
         }
         if joint(p) < 0.0012 {
             return joint_paint(p, 0.037);
@@ -1216,6 +1297,10 @@ fn arm() -> Vec<SourceSurfel> {
         half: 0.0026,
     });
     joint_rings(&mut surfels, 0.037, joint, from_axle);
+    let edge = |p: Vec3| p.y - 0.02 + 0.35 * p.x.abs();
+    let cap = |p: Vec3| ellipsoid(p, Vec3::new(0.0, -0.002, 0.0), Vec3::new(0.05, 0.053, 0.054)).max(-0.001 - edge(p));
+    inscribe(&mut surfels, 0.006, 0.002, cap, |p| if edge(p) > 0.003 { (p.z.abs() - 0.021).abs().min((edge(p) - 0.013).abs()) } else { 1.0 }, &groove(0.0008, 0.0003));
+    inscribe(&mut surfels, 0.006, 0.002, cap, |p| edge(p) - 0.0048, &[Strand::new(0.0006, 0.0003, GRAPHITE, Material::Metal)]);
     // The robe hangs from below the shoulder: a wide gauze tube.
     surfels.extend(sheet(0.42, 0.268, 0.007, |u, v| {
         let angle = u * TAU;
@@ -2272,7 +2357,7 @@ impl Hero {
         let neck = hips + rotate(spine, NECK);
         let skull = compose(spine, compose(steady, gaze));
         parts[HEAD] = part(HEAD, neck, skull, 1.0);
-        let raised = quaternion(RIGHT, 1.0 * (1.0 - self.lids));
+        let raised = quaternion(RIGHT, 0.82 * (1.0 - self.lids));
         parts[LIDS] = part(LIDS, neck + rotate(skull, Vec3::new(0.0, EYE.y, EYE.z)), compose(skull, raised), 1.0);
         self.express(neck, skull, &mut parts);
 
