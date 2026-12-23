@@ -128,7 +128,7 @@ impl Piece {
         colliders.touch_piece(p, radius, key).filter(|touch| touch.depth > ground.0).map_or(ground, |touch| (touch.depth, touch.normal))
     }
 
-    fn step(&mut self, dt: f32, key: usize, terrain: &Terrain, colliders: &Colliders) {
+    fn step(&mut self, dt: f32, key: usize, terrain: &Terrain, colliders: &Colliders, sea: f32) {
         self.age += dt;
         self.velocity.y -= GRAVITY * dt;
         self.position = self.position + self.velocity * dt;
@@ -148,7 +148,7 @@ impl Piece {
             let (local, radius) = self.supports[index];
             let arm = rotate(self.instance.rotation, local);
             let p = self.position + arm;
-            if p.y < 0.0 {
+            if p.y < sea {
                 wet += 1;
             }
             let (depth, normal) = self.contact(p, radius, key, terrain, colliders);
@@ -263,7 +263,7 @@ impl Sunder {
             .take(MAX_LOOSE_INSTANCES)
     }
 
-    pub fn update(&mut self, dt: f32, terrain: &Terrain) {
+    pub fn update(&mut self, dt: f32, terrain: &Terrain, sea: f32) {
         self.clock += dt;
         let steps = (dt * 120.0).ceil().clamp(1.0, 12.0);
         for index in 0..self.pieces.len() {
@@ -272,7 +272,7 @@ impl Sunder {
                 continue;
             }
             for _ in 0..steps as usize {
-                piece.step(dt / steps, index, terrain, &self.colliders);
+                piece.step(dt / steps, index, terrain, &self.colliders, sea);
             }
             if !piece.chip {
                 self.colliders.move_loose(index, piece.instance, piece.asleep());

@@ -9,7 +9,7 @@ import super::common::{
 import super::scene::{
     globals, view, fetch_surfel, accept_spare_lanes, entry_footprint, asset_look, grass_look, grass_color,
     terrain_surface, terrain_surfel, terrain_map, shore_zones, BED_DIP, BED_PAIR, BED_THIN, PROCEDURAL, KIND_TERRAIN, KIND_LEAVES, KIND_SNOW,
-    leaf_look, SurfelLook, previous_position, instances,
+    sea_rest, sea_point, leaf_look, SurfelLook, previous_position, instances,
 };
 
 struct ReadQueue {
@@ -33,8 +33,10 @@ fn ground_material(p: vec3<f32>, normal: vec3<f32>, spacing: f32) -> Ground {
     let maps = terrain_map(p.xz);
     let zones = shore_zones(p.xz, p.y);
     let broad = fbm2(p.xz * 0.11, 3, 50u);
-    let fine = fbm2(p.xz * 1.7, 3, 51u) * (1.0 - smoothstep(0.2, 0.8, spacing));
-    let grit = noise2(p.xz * 23.0, 52u).x * (1.0 - smoothstep(0.01, 0.05, spacing));
+    // Upright faces need noise that changes with height too.
+    let q = p.xz + select(vec2<f32>(0.0), vec2<f32>(0.83, -0.71) * p.y, zones.z > 0.3);
+    let fine = fbm2(q * 1.7, 3, 51u) * (1.0 - smoothstep(0.2, 0.8, spacing));
+    let grit = noise2(q * 23.0, 52u).x * (1.0 - smoothstep(0.01, 0.05, spacing));
     let soil = vec3<f32>(0.105, 0.068, 0.04);
     let litter = vec3<f32>(0.13, 0.082, 0.038);
     var color = mix(soil, litter, clamp(0.5 + broad + 0.6 * fine, 0.0, 1.0));
@@ -85,7 +87,7 @@ fn bedded_stone(p: vec3<f32>, broad: f32, fine: f32) -> vec3<f32> {
 fn tidal_stone(p: vec3<f32>, stone: vec3<f32>, broad: f32, fine: f32) -> vec3<f32> {
     let level = p.y + 0.35 * broad + 0.3 * fine;
     var color = stone * (1.0 - 0.45 * smoothstep(2.0, 1.4, level));
-    let speckle = noise2(p.xz * 9.0 + p.y * 7.0, 56u).x;
+    let speckle = noise2(p.xz * 9.0 + p.y * vec2<f32>(7.0, -5.0), 56u).x;
     color = mix(color, vec3<f32>(0.4, 0.385, 0.33), 0.6 * smoothstep(0.0, 0.6, speckle) * smoothstep(1.3, 0.95, level) * smoothstep(0.15, 0.5, level));
     return mix(color, mix(vec3<f32>(0.05, 0.042, 0.014), vec3<f32>(0.055, 0.085, 0.02), 0.5 + 0.5 * speckle),
         0.8 * smoothstep(0.5, 0.1, level) * smoothstep(-0.25, 0.15, fine + 0.3 * broad));
@@ -282,4 +284,34 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
         extra,
         pixel.y
     );
+}
+
+@group(1) @binding(4) var<storage, read_write> waters: array<vec2<u32>>;
+
+// Replaces the identities in the sea's layer by the exact slope of the water
+// under each pixel (12 + 12 bits) and how much foam lies on it (8 bits).
+@compute @workgroup_size(8, 8)
+fn resolve_sea(@builtin(global_invocation_id) id: vec3<u32>) {
+    let size = vec2<u32>(view.size.xy);
+    if (any(id.xy >= size)) {
+        return;
+    }
+    let slot = id.y * size.x + id.x;
+    let pixel = waters[slot];
+    if (pixel.y == 0u) {
+        return;
+    }
+    let entry = first.entries[(pixel.x >> 6u) & 0x1ffffffu];
+    let rest = sea_rest(entry, pixel.x & 63u);
+    let ray = pixel_ray(view, vec2<f32>(id.xy) + 0.5);
+    let position = view.position.xyz + ray * (NEAR / bitcast<f32>(pixel.y));
+    // Walk from the surfel's middle to the pixel along the water itself.
+    let middle = sea_point(rest.xy, rest.z);
+    let to = position - middle.position;
+    let step = vec2<f32>(dot(to, middle.along_x) / dot(middle.along_x, middle.along_x), dot(to, middle.along_z) / dot(middle.along_z, middle.along_z));
+    let point = sea_point(rest.xy + clamp(step, vec2<f32>(-rest.z), vec2<f32>(rest.z)), rest.z);
+    var normal = normalize(cross(point.along_z, point.along_x));
+    normal *= select(1.0, -1.0, dot(normal, ray) > 0.0);
+    let packed = vec2<u32>(clamp(oct_encode(normal) * 2047.0 + 2048.0, vec2<f32>(0.0), vec2<f32>(4095.0)));
+    waters[slot].x = packed.x | (packed.y << 12u) | (u32(clamp(point.foam, 0.0, 1.0) * 255.0) << 24u);
 }

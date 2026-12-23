@@ -29,8 +29,9 @@ Scene
         pine|maple|cypress|beech|ancient
   seed=7            procedural seed
 Environment (each accepts a..b, animated across frames=N)
+  time=10 (seconds the wind and waves have been running, for shot and movie)
   hour=16.4  season=0..4 (0 summer, 1 autumn, 2 winter, 3 spring)
-  wind=0.45  clouds=0.55  fog=0.0022  age=1 (scene=grow)
+  wind=0.45  clouds=0.55  fog=0.0022  tide=0.3 (metres; follows the hour)  age=1 (scene=grow)
 Camera
   at=x,y,z  look=x,y,z  fov=62  orbit=a..b (degrees around the look point)
 Character
@@ -89,6 +90,8 @@ pub struct Options {
     wind: Sweep,
     clouds: Sweep,
     fog: Sweep,
+    tide: Option<Sweep>,
+    time: f32,
     age: Sweep,
     orbit: Sweep,
     position: Option<Vec3>,
@@ -120,6 +123,8 @@ impl Default for Options {
             wind: fixed(environment.wind),
             clouds: fixed(environment.cloudiness),
             fog: fixed(environment.fog),
+            tide: None,
+            time: 10.0,
             age: fixed(1.0),
             orbit: fixed(0.0),
             position: None,
@@ -206,6 +211,16 @@ impl Options {
             "wind" => self.wind = Sweep::parse(value)?,
             "clouds" => self.clouds = Sweep::parse(value)?,
             "fog" => self.fog = Sweep::parse(value)?,
+            "time" => {
+                self.time = value.parse().ok().filter(|time| (1.0..=3600.0).contains(time)).ok_or("expected 1..3600 seconds")?;
+            }
+            "tide" => {
+                let tide = Sweep::parse(value)?;
+                if tide.0.abs().max(tide.1.abs()) > 1.0 {
+                    return Err("expected metres within -1..1".to_owned());
+                }
+                self.tide = Some(tide);
+            }
             "age" => self.age = Sweep::parse(value)?,
             "orbit" => self.orbit = Sweep::parse(value)?,
             "at" => self.position = Some(point(value)?),
@@ -278,6 +293,7 @@ impl Options {
             wind: self.wind.at(t),
             cloudiness: self.clouds.at(t),
             fog: self.fog.at(t),
+            tide: self.tide.map(|tide| tide.at(t)),
             time,
             ..Environment::default()
         }
@@ -365,6 +381,7 @@ async fn headless(options: &Options, world: &World) -> Result<(), String> {
     }
     let mut bystander = options.hero.then(|| Play::new(world));
     if let Some(play) = &mut bystander {
+        play.player.sea = options.environment(0.0, 0.0).sea_level();
         for _ in 0..60 {
             play.update(1.0 / 60.0, &Controls::default(), world);
         }
@@ -383,7 +400,7 @@ async fn headless(options: &Options, world: &World) -> Result<(), String> {
     let warm_up = if options.quality.temporal && options.debug == DebugView::None { 24 } else { 2 };
     set_age(&renderer, world, options.age.0);
     for index in 0..warm_up {
-        frame(&mut renderer, 0.0, 10.0 + (index as f32 - warm_up as f32) / 60.0);
+        frame(&mut renderer, 0.0, options.time + (index as f32 - warm_up as f32) / 60.0);
     }
     if let Some(path) = &options.shot {
         save(path, &renderer)?;
@@ -397,8 +414,8 @@ async fn headless(options: &Options, world: &World) -> Result<(), String> {
                 set_age(&renderer, world, options.age.at(t));
             }
             // Two sub-steps per saved frame feed the temporal filter.
-            frame(&mut renderer, t, 10.0 + (index as f32 - 0.5) / 30.0);
-            frame(&mut renderer, t, 10.0 + index as f32 / 30.0);
+            frame(&mut renderer, t, options.time + (index as f32 - 0.5) / 30.0);
+            frame(&mut renderer, t, options.time + index as f32 / 30.0);
             save(&directory.join(format!("{index:05}.png")), &renderer)?;
         }
         println!("SAVED {} frames to {}", options.frames, directory.display());
@@ -416,6 +433,7 @@ fn film_study(options: &Options, world: &World, renderer: &mut WorldRenderer, mo
     let directory = options.movie.as_ref().ok_or("study needs movie=DIR")?;
     std::fs::create_dir_all(directory).map_err(|error| format!("{}: {error}", directory.display()))?;
     let mut play = Play::new(world);
+    play.player.sea = options.environment(0.0, 0.0).sea_level();
     let moving = |walk: bool, sprint: bool| Controls { forward: 1.0, stroll: walk, sprint, ..Controls::default() };
     const LEAD: u32 = 90;
     for step in 0..LEAD + options.frames * 2 {
@@ -472,6 +490,7 @@ fn film_study(options: &Options, world: &World, renderer: &mut WorldRenderer, mo
 /// before `span` so that temporal filtering and motion look as they do live.
 fn film_tour(options: &Options, world: &World, renderer: &mut WorldRenderer, span: Sweep) -> Result<(), String> {
     let mut tour = Tour::new(world);
+    tour.play.player.sea = options.environment(0.0, 0.0).sea_level();
     let mut advance = |renderer: Option<&mut WorldRenderer>| {
         let camera = tour.advance(world);
         let t = ((tour.clock() - span.0) / (span.1 - span.0).max(1.0e-6)).clamp(0.0, 1.0);
@@ -838,6 +857,7 @@ async fn interactive(options: &Options, world: &World) -> Result<(), String> {
         if dash {
             play.dash(&controls);
         }
+        play.player.sea = environment.sea_level();
         let view = play.update(step, &controls, world);
         camera = if following { view } else { free };
         renderer.apply(&play.edits());
@@ -982,7 +1002,7 @@ mod tests {
 
     #[test]
     fn bad_options_are_rejected_with_the_key_name() {
-        for text in ["hour=noon", "size=640", "size=0x9", "lod=0", "occlusion=maybe", "warp=9", "at=1,2", "scene=moon"] {
+        for text in ["hour=noon", "size=640", "size=0x9", "lod=0", "occlusion=maybe", "warp=9", "tide=4", "time=0", "at=1,2", "scene=moon"] {
             let key = text.split('=').next().unwrap();
             assert!(parse(text).unwrap_err().starts_with(key), "{text}");
         }
