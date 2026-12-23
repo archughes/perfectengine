@@ -853,10 +853,11 @@ fn surfaces(@builtin(global_invocation_id) id: vec3<u32>) {
     }
     let s = read_surface(id.xy);
     let p = look(id.xy, s);
-    if (p.lit) {
-        scatter = p.noise;
-        light[p.slot] = vec4<f32>(light_surface(s, p.centre, p.noise), 0.0);
+    if (!p.lit) {
+        return;
     }
+    scatter = p.noise;
+    light[p.slot] = vec4<f32>(light_surface(s, p.centre, p.noise), 0.0);
 }
 
 @compute @workgroup_size(8, 8)
@@ -866,12 +867,13 @@ fn water(@builtin(global_invocation_id) id: vec3<u32>) {
     }
     let s = read_surface(id.xy);
     let p = look(id.xy, s);
-    if (p.water > 0.0) {
-        scatter = p.noise;
-        let beneath = select(vec3<f32>(0.0), light[p.slot].rgb, p.lit);
-        let bottom = select(-60.0, s.position.y - (p.origin.y + p.direction.y * p.water), p.covered);
-        light[p.slot] = vec4<f32>(sea(p.origin, p.direction, p.water, beneath, bottom, p.noise, waters[p.slot].x), 0.0);
+    if (p.water <= 0.0) {
+        return;
     }
+    scatter = p.noise;
+    let beneath = select(vec3<f32>(0.0), light[p.slot].rgb, p.lit);
+    let bottom = select(-60.0, s.position.y - (p.origin.y + p.direction.y * p.water), p.covered);
+    light[p.slot] = vec4<f32>(sea(p.origin, p.direction, p.water, beneath, bottom, p.noise, waters[p.slot].x), 0.0);
 }
 
 // The sky, and the air in front of everything.

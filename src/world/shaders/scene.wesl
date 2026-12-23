@@ -836,10 +836,7 @@ fn grass_color(xz: vec2<f32>) -> vec3<f32> {
     return mix(lush, dry, dryness);
 }
 
-fn fetch_surfel(entry: vec2<u32>, index: u32, footprint: f32) -> Surfel {
-    if ((entry.x & PROCEDURAL) == 0u) {
-        return asset_surfel(entry, index, footprint);
-    }
+fn land_surfel(entry: vec2<u32>, index: u32) -> Surfel {
     let kind = (entry.x >> 8u) & 0xffu;
     if (kind == KIND_TERRAIN) {
         return terrain_surfel(entry, index);
@@ -847,16 +844,29 @@ fn fetch_surfel(entry: vec2<u32>, index: u32, footprint: f32) -> Surfel {
     if (kind == KIND_SEA) {
         return sea_surfel(entry, index);
     }
+    return grass_surfel(entry, index);
+}
+
+fn air_surfel(entry: vec2<u32>, index: u32) -> Surfel {
+    let kind = (entry.x >> 8u) & 0xffu;
     if (kind == KIND_LEAVES) {
         return leaf_surfel(entry, index, globals.wind.w);
     }
     if (kind == KIND_SNOW) {
         return snow_surfel(entry, index, globals.wind.w);
     }
-    if (kind == KIND_SPRAY) {
-        return spray_surfel(entry, index, globals.wind.w);
+    return spray_surfel(entry, index, globals.wind.w);
+}
+
+fn fetch_surfel(entry: vec2<u32>, index: u32, footprint: f32) -> Surfel {
+    if ((entry.x & PROCEDURAL) == 0u) {
+        return asset_surfel(entry, index, footprint);
     }
-    return grass_surfel(entry, index);
+    let kind = (entry.x >> 8u) & 0xffu;
+    if (kind == KIND_LEAVES || kind == KIND_SNOW || kind == KIND_SPRAY) {
+        return air_surfel(entry, index);
+    }
+    return land_surfel(entry, index);
 }
 
 // Where a point of a moving surfel was one frame ago.

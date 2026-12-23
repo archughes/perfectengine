@@ -9,7 +9,10 @@
 // first. The rest is checked against that before it is drawn: it is most of it.
 
 import super::common::{View, NEAR, VIEW_ORTHO, VIEW_CLOUDS, MAT_CLOUD, to_view, screen_noise, noise2};
-import super::scene::{globals, view, Surfel, fetch_surfel, entry_footprint};
+import super::scene::{
+    globals, view, Surfel, fetch_surfel, asset_surfel, land_surfel, air_surfel, entry_footprint,
+    PROCEDURAL, KIND_LEAVES, KIND_SNOW, KIND_SPRAY,
+};
 
 struct ReadQueue {
     dispatch: vec3<u32>,
@@ -370,17 +373,31 @@ fn draw(index: u32, mode: u32) {
     rasterize(s, shape_of(s), identity, mode);
 }
 
-// Sets up every surfel of a cluster.
-@if(!atomic64)
-@compute @workgroup_size(64)
-fn gather(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invocation_index) lane: u32) {
-    let index = group.y * 256u + group.x;
-    if (index >= min(visible.count, arrayLength(&visible.entries))) {
-        return;
+// Clusters are set up and looked at again by one kernel for each kind: one for
+// all runs out of registers on older GPUs. They leave early instead of wrapping
+// what follows in an if, which one driver makes six times slower.
+const ASSETS = 0u;
+const LAND = 1u;
+const AIR = 2u;
+
+fn kind_of(entry: vec2<u32>) -> u32 {
+    if ((entry.x & PROCEDURAL) == 0u) {
+        return ASSETS;
     }
-    let entry = visible.entries[index];
+    let kind = (entry.x >> 8u) & 0xffu;
+    return select(LAND, AIR, kind == KIND_LEAVES || kind == KIND_SNOW || kind == KIND_SPRAY);
+}
+
+@if(!atomic64)
+fn cluster_at(group: vec3<u32>) -> u32 {
+    let index = group.y * 256u + group.x;
+    return select(0xffffffffu, index, index < min(visible.count, arrayLength(&visible.entries)));
+}
+
+@if(!atomic64)
+fn set_up(surfel: Surfel, index: u32, lane: u32) {
     var s: Splat;
-    if (!project(fetch_surfel(entry, lane, entry_footprint(entry)), &s)) {
+    if (!project(surfel, &s)) {
         return;
     }
     let shape = shape_of(s);
@@ -407,25 +424,108 @@ fn gather(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invocation_ind
     store(s, shape, identity);
 }
 
-// Looks at the postponed surfels again, now that there is something to hide them.
+// The identity of a postponed surfel that is not hidden after all, or none.
 @if(!atomic64)
-@compute @workgroup_size(64)
-fn recheck(@builtin(global_invocation_id) id: vec3<u32>) {
-    let index = id.y * 65536u + id.x;
+fn seen_after_all(index: u32) -> u32 {
     if (index >= min(atomicLoad(&lists.postponed), arrayLength(&postponed))) {
-        return;
+        return 0xffffffffu;
     }
     let item = postponed[index];
     let low = vec2<i32>(vec2<u32>(item.y & 0xffffu, item.y >> 16u));
     let high = vec2<i32>(vec2<u32>(item.z & 0xffffu, item.z >> 16u));
-    if (hidden(low, high, bitcast<f32>(item.w))) {
+    return select(item.x, 0xffffffffu, hidden(low, high, bitcast<f32>(item.w)));
+}
+
+@if(!atomic64)
+fn set_up_again(surfel: Surfel, identity: u32) {
+    var s: Splat;
+    if (project(surfel, &s)) {
+        store(s, shape_of(s), identity);
+    }
+}
+
+@if(!atomic64)
+@compute @workgroup_size(64)
+fn gather_assets(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invocation_index) lane: u32) {
+    let index = cluster_at(group);
+    if (index == 0xffffffffu) {
         return;
     }
-    let entry = visible.entries[(item.x >> 6u) & 0x1ffffffu];
-    var s: Splat;
-    if (project(fetch_surfel(entry, item.x & 63u, entry_footprint(entry)), &s)) {
-        store(s, shape_of(s), item.x);
+    let entry = visible.entries[index];
+    if (kind_of(entry) != ASSETS) {
+        return;
     }
+    set_up(asset_surfel(entry, lane, entry_footprint(entry)), index, lane);
+}
+
+@if(!atomic64)
+@compute @workgroup_size(64)
+fn recheck_assets(@builtin(global_invocation_id) id: vec3<u32>) {
+    let identity = seen_after_all(id.y * 65536u + id.x);
+    if (identity == 0xffffffffu) {
+        return;
+    }
+    let entry = visible.entries[(identity >> 6u) & 0x1ffffffu];
+    if (kind_of(entry) != ASSETS) {
+        return;
+    }
+    set_up_again(asset_surfel(entry, identity & 63u, entry_footprint(entry)), identity);
+}
+
+@if(!atomic64)
+@compute @workgroup_size(64)
+fn gather_land(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invocation_index) lane: u32) {
+    let index = cluster_at(group);
+    if (index == 0xffffffffu) {
+        return;
+    }
+    let entry = visible.entries[index];
+    if (kind_of(entry) != LAND) {
+        return;
+    }
+    set_up(land_surfel(entry, lane), index, lane);
+}
+
+@if(!atomic64)
+@compute @workgroup_size(64)
+fn recheck_land(@builtin(global_invocation_id) id: vec3<u32>) {
+    let identity = seen_after_all(id.y * 65536u + id.x);
+    if (identity == 0xffffffffu) {
+        return;
+    }
+    let entry = visible.entries[(identity >> 6u) & 0x1ffffffu];
+    if (kind_of(entry) != LAND) {
+        return;
+    }
+    set_up_again(land_surfel(entry, identity & 63u), identity);
+}
+
+@if(!atomic64)
+@compute @workgroup_size(64)
+fn gather_air(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invocation_index) lane: u32) {
+    let index = cluster_at(group);
+    if (index == 0xffffffffu) {
+        return;
+    }
+    let entry = visible.entries[index];
+    if (kind_of(entry) != AIR) {
+        return;
+    }
+    set_up(air_surfel(entry, lane), index, lane);
+}
+
+@if(!atomic64)
+@compute @workgroup_size(64)
+fn recheck_air(@builtin(global_invocation_id) id: vec3<u32>) {
+    let identity = seen_after_all(id.y * 65536u + id.x);
+    if (identity == 0xffffffffu) {
+        return;
+    }
+    let entry = visible.entries[(identity >> 6u) & 0x1ffffffu];
+    if (kind_of(entry) != AIR) {
+        return;
+    }
+    set_up_again(air_surfel(entry, identity & 63u), identity);
 }
 
 // Rows of 1024 groups.

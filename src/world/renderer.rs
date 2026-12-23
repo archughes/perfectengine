@@ -326,8 +326,9 @@ struct Kernels {
     expand: wgpu::ComputePipeline,
     /// Depth and identity at once, given 64-bit atomics.
     splat: Option<wgpu::ComputePipeline>,
-    gather: wgpu::ComputePipeline,
-    recheck: wgpu::ComputePipeline,
+    /// For assets, for land and sea, and for what is in the air.
+    gather: [wgpu::ComputePipeline; 3],
+    recheck: [wgpu::ComputePipeline; 3],
     tally: wgpu::ComputePipeline,
     draw_shadow: wgpu::ComputePipeline,
     draw_depth: wgpu::ComputePipeline,
@@ -335,7 +336,7 @@ struct Kernels {
     spilled_identity: wgpu::ComputePipeline,
     hzb: wgpu::ComputePipeline,
     shadow_tiles: wgpu::ComputePipeline,
-    resolve: wgpu::ComputePipeline,
+    resolve: [wgpu::ComputePipeline; 2],
     resolve_sea: wgpu::ComputePipeline,
     sky_lut: wgpu::ComputePipeline,
     sky_ambient: wgpu::ComputePipeline,
@@ -1032,8 +1033,10 @@ impl WorldRenderer {
         }
         encoder = self.hand_over(encoder, "sea", &mut timings);
         mark(&mut encoder);
-        dispatch(&mut encoder, "Resolve", &self.kernels.resolve,
-            &[(&self.scene.bind_group, &[0]), (&self.targets.resolve_group, &[])], tiles);
+        for kernel in &self.kernels.resolve {
+            dispatch(&mut encoder, "Resolve", kernel,
+                &[(&self.scene.bind_group, &[0]), (&self.targets.resolve_group, &[])], tiles);
+        }
         encoder = self.hand_over(encoder, "resolve", &mut timings);
         mark(&mut encoder);
         for (kernel, name) in self.kernels.shade.iter().zip(["light surfaces", "light water", "lighting"]) {
@@ -1268,7 +1271,16 @@ impl WorldRenderer {
         };
         let draw = if cascade.is_some() { &kernels.draw_shadow } else { &kernels.draw_depth };
         encoder.clear_buffer(&self.targets.lists, 0, None);
-        run(&mut encoder, &kernels.gather, Some((&groups.clusters, 0)));
+        // Not every view has everything in it.
+        let kinds = match cascade {
+            Some(CLOUD_CASCADE) => 0..1,
+            Some(1..) => 0..2,
+            None if view == SEA_VIEW => 1..2,
+            _ => 0..3,
+        };
+        for kernel in &kernels.gather[kinds.clone()] {
+            run(&mut encoder, kernel, Some((&groups.clusters, 0)));
+        }
         tally(&mut encoder);
         encoder = self.hand_over(encoder, names[0], timings);
         run(&mut encoder, draw, Some((sizes, LIST_FRESH)));
@@ -1279,7 +1291,9 @@ impl WorldRenderer {
                 Some(cascade) => self.build_shadow_tiles(&mut encoder, cascade),
                 None => self.build_hzb(&mut encoder),
             }
-            run(&mut encoder, &kernels.recheck, Some((sizes, LIST_LATER)));
+            for kernel in &kernels.recheck[kinds] {
+                run(&mut encoder, kernel, Some((sizes, LIST_LATER)));
+            }
             tally(&mut encoder);
             encoder = self.hand_over(encoder, names[2], timings);
             run(&mut encoder, draw, Some((sizes, LIST_FRESH)));
@@ -1488,8 +1502,8 @@ fn create_kernels(gpu: &Gpu, layouts: &Layouts) -> Kernels {
         seed: gpu.kernel(&traverse, "seed", &[&layouts.scene, &layouts.traverse]),
         expand: gpu.kernel(&traverse, "expand", &[&layouts.scene, &layouts.traverse]),
         splat,
-        gather: surfels("gather"),
-        recheck: surfels("recheck"),
+        gather: ["gather_assets", "gather_land", "gather_air"].map(surfels),
+        recheck: ["recheck_assets", "recheck_land", "recheck_air"].map(surfels),
         tally: surfels("tally"),
         draw_shadow: surfels("draw_shadow"),
         draw_depth: surfels("draw_depth"),
@@ -1497,7 +1511,7 @@ fn create_kernels(gpu: &Gpu, layouts: &Layouts) -> Kernels {
         spilled_identity: surfels("spilled_identity"),
         hzb: gpu.kernel(&hzb, "main", &[&layouts.hzb]),
         shadow_tiles: gpu.kernel(&hzb, "shadow_tiles", &[&layouts.hzb]),
-        resolve: gpu.kernel(&resolve, "main", &[&layouts.scene, &layouts.resolve]),
+        resolve: ["ground", "things"].map(|entry| gpu.kernel(&resolve, entry, &[&layouts.scene, &layouts.resolve])),
         resolve_sea: gpu.kernel(&resolve, "resolve_sea", &[&layouts.scene, &layouts.resolve_sea]),
         sky_lut: gpu.kernel(&sky, "build_lut", &[&layouts.sky_lut]),
         sky_ambient: gpu.kernel(&sky, "build_ambient", &[&layouts.sky_ambient]),
