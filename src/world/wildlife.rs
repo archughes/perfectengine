@@ -1842,7 +1842,18 @@ impl Deer {
     }
 
     fn passable(here: &Here, p: Vec3, size: f32) -> bool {
-        here.standable(p, 0.45 * size + 0.1, 1.6, 120.0, 0.75)
+        here.standable(p, 0.45 * size + 0.1, 1.6, 120.0, 0.75) && Self::drop_at(here, p, size) < 0.62 * size
+    }
+
+    /// How far the ground falls across its stance: ledges are steps that the
+    /// slope of the land does not show.
+    fn drop_at(here: &Here, p: Vec3, size: f32) -> f32 {
+        let reach = 0.4 * size;
+        let (low, high) = [(reach, 0.0), (-reach, 0.0), (0.0, reach), (0.0, -reach)]
+            .map(|(dx, dz)| here.ground(p + Vec3::new(dx, 0.0, dz)))
+            .iter()
+            .fold((f32::MAX, f32::MIN), |(low, high), &level| (low.min(level), high.max(level)));
+        high - low
     }
 
     /// A free spot somewhere around `center`.
@@ -2019,7 +2030,12 @@ impl Deer {
 
     fn walk(&mut self, here: &Here) {
         let next = self.at + toward(self.yaw, 0.0) * (self.speed * TICK);
-        if Self::passable(here, next, self.size) || !Self::passable(here, self.at, self.size) {
+        // Whoever is stuck may go anywhere but down a steeper drop.
+        let freed = || {
+            !Self::passable(here, self.at, self.size)
+                && Self::drop_at(here, next, self.size) <= Self::drop_at(here, self.at, self.size).max(0.62 * self.size)
+        };
+        if Self::passable(here, next, self.size) || freed() {
             (self.at.x, self.at.z) = (next.x, next.z);
         } else {
             self.speed *= 0.8;
