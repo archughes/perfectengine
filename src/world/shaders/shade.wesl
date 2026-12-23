@@ -822,10 +822,14 @@ fn sea(origin: vec3<f32>, direction: vec3<f32>, distance: f32, beneath: vec3<f32
     let crest = smoothstep(0.5, 0.86, wave.w + 0.16 * lace + 0.22 * (globals.wind.z - 0.6));
     let horses = crest * smoothstep(0.85 - 0.75 * crest, 1.0 - 0.35 * crest, torn);
     let foam = clamp(smoothstep(0.95 - 1.25 * surf, 1.25 - 0.85 * surf, 0.6 * torn + 0.4 * lace)
-        + smoothstep(0.14, 0.0, depth) * smoothstep(0.2, 0.7, lace)
+        + smoothstep(0.045, 0.0, depth) * smoothstep(0.1, 0.6, lace)
+        // Froth left lying on thin water breaks up into threads.
+        + smoothstep(0.16, 0.03, depth) * smoothstep(0.62, 0.95, torn) * 0.8
         + horses * exp(-distance * 0.004), 0.0, 1.0);
     let foam_light = globals.light_color.rgb * max(l.y, 0.0) * visible / PI + ambient[2].rgb;
-    return mix(color, foam_light * 0.75, foam * 0.85);
+    // Thick foam is a heap of bubbles, not a sheet of paper.
+    let bubbles = noise2(p.xz * 34.0, 136u).x * smoothstep(9.0, 2.0, distance) + 0.6 * noise2(p.xz * 11.0, 137u).x * smoothstep(30.0, 8.0, distance);
+    return mix(color, foam_light * (0.7 + 0.16 * bubbles), foam * 0.88);
 }
 
 fn debug_color(id: vec2<u32>, s: Surface, water: f32) -> vec3<f32> {
