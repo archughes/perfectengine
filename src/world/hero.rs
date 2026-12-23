@@ -33,11 +33,11 @@ const FOREARM: f32 = 0.25;
 /// Wrist to the middle of the fist.
 const FIST: f32 = 0.075;
 const SHOULDER: Vec3 = Vec3::new(0.158, 0.435, 0.0);
-const NECK: Vec3 = Vec3::new(0.0, 0.49, 0.0);
+const NECK: Vec3 = Vec3::new(0.0, 0.478, 0.002);
 /// Mouth relative to the neck joint.
 const LIPS: Vec3 = Vec3::new(0.0, 0.137, -0.1);
 
-pub const PARTS: usize = 26;
+pub const PARTS: usize = 33;
 const TORSO: usize = 0;
 const HEAD: usize = 1;
 const ARMS: usize = 2;
@@ -54,16 +54,26 @@ const STREAM: usize = 23;
 const POT: usize = 24;
 /// The light a cut leaves in the air.
 const ARC: usize = 25;
+/// Upper eyelids; they turn about the line through both eyes.
+const LIDS: usize = 26;
+/// Halves of the upper lip, then of the lower one.
+const MOUTH: usize = 27;
+const BROWS: usize = 31;
+/// Features are modelled this much larger, for the sake of the bend's range.
+const MAGNIFIED: f32 = 4.0;
 const NAMES: [&str; PARTS] = [
     "torso", "head", "arm", "arm", "forearm", "forearm", "thigh", "thigh", "shin", "shin", "sleeve", "sleeve",
     "skirt front", "skirt front", "skirt back", "skirt back", "cape", "cape", "hair", "sash", "katana", "scabbard",
-    "tea bowl", "tea", "teapot", "arc",
+    "tea bowl", "tea", "teapot", "arc", "eyelids",
+    "upper lip", "upper lip", "lower lip", "lower lip", "eyebrow", "eyebrow",
 ];
 
-const SILVER: [f32; 3] = [0.8, 0.82, 0.86];
-const SHELL: [f32; 3] = [0.86, 0.88, 0.92];
-const CHROME: [f32; 3] = [0.46, 0.48, 0.53];
-const GRAPHITE: [f32; 3] = [0.05, 0.052, 0.062];
+// The shader tells three finishes apart by brightness: glazed white ceramic,
+// polished chrome and black lacquer.
+const SILVER: [f32; 3] = [0.6, 0.615, 0.65];
+const SHELL: [f32; 3] = [0.88, 0.89, 0.91];
+const CHROME: [f32; 3] = [0.55, 0.565, 0.6];
+const GRAPHITE: [f32; 3] = [0.022, 0.023, 0.029];
 const INDIGO: [f32; 3] = [0.028, 0.036, 0.125];
 const PINK: [f32; 3] = [0.82, 0.035, 0.26];
 const PEARL: [f32; 3] = [0.7, 0.72, 0.74];
@@ -140,16 +150,40 @@ fn sculpt(
     paint: impl Fn(Vec3, Vec3) -> ([f32; 3], Material, f32),
 ) -> Vec<SourceSurfel> {
     let Ok(shell) = sample_shell(|p| Ok::<f32, Infallible>(distance(p) * 0.85), half, center, spacing);
-    shell
-        .into_iter()
-        .map(|(p, normal)| {
-            let (color, material, relief) = paint(p, normal);
-            SourceSurfel {
-                ao: (0.95 + relief * 60.0).clamp(0.4, 1.0),
-                ..SourceSurfel::disc(p + normal * relief, normal, spacing * 0.85, color, material)
-            }
-        })
-        .collect()
+    let mut surfels = Vec::with_capacity(shell.len());
+    let mut put = |p: Vec3, normal: Vec3, size: f32, (color, material, relief): ([f32; 3], Material, f32)| {
+        surfels.push(SourceSurfel {
+            ao: (0.95 + relief * 60.0).clamp(0.4, 1.0),
+            ..SourceSurfel::disc(p + normal * relief, normal, size, color, material)
+        });
+    };
+    let size = spacing * 0.85;
+    for (p, normal) in shell {
+        let coat = paint(p, normal);
+        let (across, along) = (normal.any_perpendicular(), normal.cross(normal.any_perpendicular()));
+        // A surfel that would spill over a painted edge is split into small
+        // ones, each painted for itself.
+        let plain = (0..6).all(|turn| {
+            let (sin, cos) = (turn as f32 * TAU / 6.0).sin_cos();
+            let (color, material, _) = paint(p + (across * cos + along * sin) * size, normal);
+            material == coat.1 && color.iter().zip(coat.0).all(|(a, b)| (a - b).abs() < 0.12)
+        });
+        if plain {
+            put(p, normal, size, coat);
+            continue;
+        }
+        // Coarse skins gain most; a millimetre is as fine as anyone can see.
+        let fine = ((spacing / 0.0014).round() as usize).clamp(2, 4);
+        for index in 0..fine * fine {
+            let [x, y] = [index % fine, index / fine].map(|i| ((i as f32 + 0.5) / fine as f32 - 0.5) * 1.3 * spacing);
+            let mut q = p + across * x + along * y;
+            q = q - normal * distance(q).clamp(-spacing, spacing);
+            let slope = |axis: Vec3| distance(q + axis * (spacing * 0.3)) - distance(q - axis * (spacing * 0.3));
+            let normal = Vec3::new(slope(RIGHT), slope(UP), slope(BACK)).normalized_or(normal);
+            put(q, normal, spacing * 1.08 / fine as f32, paint(q, normal));
+        }
+    }
+    surfels
 }
 
 /// How far under the shells the machinery lies.
@@ -161,26 +195,35 @@ fn armoured(flesh: f32, frame: f32, gap: f32) -> f32 {
     frame.min(flesh.max(gap))
 }
 
+/// Bites a trapezoid out of the edge of a plate: `edge` is its gap function,
+/// `u` runs along it.
+fn notched(edge: f32, u: f32, at: f32, half: f32, deep: f32) -> f32 {
+    edge + deep * ((half - (u - at).abs()) / 0.0035).clamp(0.0, 1.0)
+}
+
 /// Shell, chrome rim or dark machinery, depending on the depth under `flesh`.
 /// `lit` says where light escapes from the machinery, `seam` is the distance
 /// to the nearest panel line on the shell.
 fn chassis(p: Vec3, flesh: f32, lit: bool, seam: f32) -> ([f32; 3], Material, f32) {
-    if flesh > -0.0028 {
-        if seam < 0.0016 {
-            return (GRAPHITE, Material::Metal, -0.0015);
+    if flesh > -0.0026 {
+        // A dark groove between two polished bevels.
+        if seam < 0.0011 {
+            return (GRAPHITE, Material::Metal, 0.0);
         }
-        let brushed = 0.97 + 0.05 * fbm3(Vec3::new(p.x * 90.0, p.y * 14.0, p.z * 90.0), 2, 11);
-        return (SHELL.map(|c| c * brushed), Material::Metal, 0.0);
+        if seam < 0.0021 {
+            return (CHROME, Material::Metal, 0.0);
+        }
+        return (SHELL, Material::Metal, 0.0);
     }
-    if flesh > -0.0065 {
+    if flesh > -0.0068 {
         return (CHROME, Material::Metal, 0.0);
     }
     if lit {
         return (GLOW, Material::Plasma, 0.0);
     }
     // Bundled actuators, banded with chrome.
-    let band = (p.y * 190.0).sin() > 0.86;
-    (if band { CHROME.map(|c| c * 0.7) } else { GRAPHITE }, Material::Metal, if band { 0.001 } else { 0.0 })
+    let band = (p.y * 190.0).sin() > 0.8;
+    (if band { CHROME } else { GRAPHITE }, Material::Metal, if band { 0.001 } else { 0.0 })
 }
 
 /// A joint seen end-on: rim, groove and boss around the x axis.
@@ -205,25 +248,6 @@ fn joint_paint(p: Vec3, radius: f32) -> ([f32; 3], Material, f32) {
     }
 }
 
-/// Overlapping wave scales, in thread, on dyed silk. (u, v) in metres.
-fn brocade(u: f32, v: f32, ground: [f32; 3], thread: [f32; 3], strength: f32) -> [f32; 3] {
-    let scale = 0.12;
-    let row = (v / (scale * 0.5)).floor();
-    let mut ink = 0.0f32;
-    // The scale in front hides the ones behind it.
-    for back in 0..2 {
-        let r = row + back as f32;
-        let shift = if r.rem_euclid(2.0) < 1.0 { 0.0 } else { 0.5 };
-        let column = (u / scale + shift).round() - shift;
-        let d = ((u - column * scale).powi(2) + (v - r * scale * 0.5).powi(2)).sqrt() / (scale * 0.5);
-        if d < 1.0 {
-            ink = if [0.9, 0.52].iter().any(|ring| (d - ring).abs() < 0.1) || d < 0.16 { 1.0 } else { 0.0 };
-            break;
-        }
-    }
-    mix(ground, thread, ink * strength)
-}
-
 fn silk(position: Vec3, normal: Vec3, size: f32, color: [f32; 3], opacity: f32) -> SourceSurfel {
     SourceSurfel {
         closed: false,
@@ -244,64 +268,123 @@ fn sheet(
 ) -> Vec<SourceSurfel> {
     let (columns, rows) = ((width / spacing).ceil() as usize, (length / spacing).ceil() as usize);
     let mut surfels = Vec::new();
-    for index in 0..columns * rows {
-        let u = ((index % columns) as f32 + 0.5) / columns as f32;
-        let v = ((index / columns) as f32 + 0.5) / rows as f32 * length;
-        let Some((color, opacity)) = paint(u, v) else { continue };
-        let p = place(u, v);
+    let normal = |u: f32, v: f32| {
         let across = place(u + 0.01, v) - place(u - 0.01, v);
         let down = place(u, v + 0.01) - place(u, v - 0.01);
-        surfels.push(silk(p, across.cross(down).normalized_or(BACK), spacing * 0.85, color, opacity));
+        across.cross(down).normalized_or(BACK)
+    };
+    for index in 0..columns * rows {
+        let at = |x: f32, y: f32| {
+            let (column, row) = ((index % columns) as f32 + x, (index / columns) as f32 + y);
+            (column / columns as f32, row / rows as f32 * length)
+        };
+        // As in `sculpt`: finer cloth where the pattern has an edge.
+        let corners = [(0.5, 0.5), (0.0, 0.0), (1.0, 0.0), (0.0, 1.0), (1.0, 1.0)].map(|(x, y)| at(x, y)).map(|(u, v)| paint(u, v));
+        let plain = corners.iter().all(|corner| match (corner, &corners[0]) {
+            (Some((a, m)), Some((b, n))) => (m - n).abs() < 0.35 && a.iter().zip(b).all(|(a, b)| (a - b).abs() < 0.15),
+            (None, None) => true,
+            _ => false,
+        });
+        let fine = if plain { 1 } else { 3 };
+        for part in 0..fine * fine {
+            let (u, v) = at(((part % fine) as f32 + 0.5) / fine as f32, ((part / fine) as f32 + 0.5) / fine as f32);
+            if let Some((color, opacity)) = paint(u, v) {
+                surfels.push(silk(place(u, v), normal(u, v), spacing * 0.85 / fine as f32, color, opacity));
+            }
+        }
     }
     surfels
 }
 
+/// The neck, relative to where the head turns: a slender column that leans
+/// forward, flares into the shoulders below and under the jaw above, with a
+/// tendon on either side from behind the ear to the notch of the collar.
+fn neck(p: Vec3) -> f32 {
+    let lean = Vec3::new(p.x, p.y, p.z - 0.0165 + 0.17 * p.y);
+    let below = ((0.045 - p.y) / 0.09).clamp(0.0, 1.0);
+    let above = ((p.y - 0.055) / 0.06).clamp(0.0, 1.0);
+    let radius = 0.0345 + 0.03 * below * below + 0.012 * above * above;
+    let column = ((lean.x * lean.x + lean.z * lean.z * 0.9).sqrt() - radius) * 0.92;
+    let column = column.max(-0.07 - p.y).max(p.y - 0.125);
+    let side = Vec3::new(p.x.abs(), p.y, p.z);
+    let tendon = capsule(side, Vec3::new(0.047, 0.115, 0.022), Vec3::new(0.0125, -0.036, -0.026), 0.0105, 0.0065);
+    blend(column, tendon, 0.013)
+}
+
+/// Positive inside the slits in the skin of the neck, which spiral up along
+/// the tendons.
+fn neck_gap(p: Vec3) -> f32 {
+    let around = p.x.abs().atan2(0.0165 - 0.17 * p.y - p.z);
+    let rise = (p.y - 0.034) / 0.05;
+    let open = 1.0 - rise * rise;
+    if open <= 0.0 {
+        return -0.01;
+    }
+    let turn = around - 0.42 * rise;
+    [(0.98f32, 0.2f32), (1.55, 0.15), (2.05, 0.11)].into_iter()
+        .map(|(at, wide)| (wide * open.sqrt() - (turn - at).abs()) * 0.036)
+        .fold(-0.01, f32::max)
+}
+
 fn body(p: Vec3) -> f32 {
-    let hips = ellipsoid(p, Vec3::new(0.0, -0.01, 0.005), Vec3::new(0.135, 0.105, 0.1));
-    let waist = capsule(p, Vec3::ZERO, Vec3::new(0.0, 0.3, 0.0), 0.088, 0.088);
-    let chest = ellipsoid(p, Vec3::new(0.0, 0.31, -0.005), Vec3::new(0.128, 0.15, 0.098));
-    let yoke = capsule(p, Vec3::new(-0.13, 0.42, 0.005), Vec3::new(0.13, 0.42, 0.005), 0.046, 0.046);
-    let neck = capsule(p, Vec3::new(0.0, 0.41, 0.012), NECK + Vec3::new(0.0, 0.04, 0.004), 0.05, 0.038);
-    // Slopes from the neck to the shoulders.
-    let slope = capsule(Vec3::new(p.x.abs(), p.y, p.z), Vec3::new(0.02, 0.475, 0.016), Vec3::new(0.125, 0.432, 0.01), 0.024, 0.032);
-    let trunk = blend(blend(blend(hips, waist, 0.07), chest, 0.09), yoke, 0.06);
-    blend(blend(trunk, slope, 0.05), neck, 0.045)
+    let side = Vec3::new(p.x.abs(), p.y, p.z);
+    let hips = ellipsoid(p, Vec3::new(0.0, -0.012, 0.006), Vec3::new(0.157, 0.112, 0.102));
+    let seat = ellipsoid(side, Vec3::new(0.066, -0.042, 0.047), Vec3::new(0.077, 0.079, 0.07));
+    let waist = capsule(p, Vec3::new(0.0, 0.0, 0.004), Vec3::new(0.0, 0.3, 0.0), 0.069, 0.072);
+    let chest = ellipsoid(p, Vec3::new(0.0, 0.315, 0.002), Vec3::new(0.122, 0.145, 0.088));
+    // A moulded breastplate.
+    let bust = ellipsoid(side, Vec3::new(0.055, 0.316, -0.074), Vec3::new(0.057, 0.057, 0.058));
+    let yoke = capsule(p, Vec3::new(-0.128, 0.42, 0.006), Vec3::new(0.128, 0.42, 0.006), 0.041, 0.041);
+    // Slopes from the neck to the shoulders, and the collar bones.
+    let slope = capsule(side, Vec3::new(0.018, 0.507, 0.03), Vec3::new(0.128, 0.438, 0.012), 0.021, 0.029);
+    let clavicle = capsule(side, Vec3::new(0.016, 0.447, -0.043), Vec3::new(0.125, 0.459, -0.006), 0.0075, 0.007);
+    let trunk = blend(blend(blend(hips, seat, 0.05), waist, 0.085), chest, 0.085);
+    let trunk = blend(blend(trunk, bust, 0.026), yoke, 0.055);
+    blend(blend(blend(trunk, slope, 0.05), neck(p - NECK), 0.035), clavicle, 0.012)
 }
 
 /// Positive where the torso has no plate: below the breastplate, along the
-/// spine and around the hip joints.
+/// spine, around the hip joints and up the neck.
 fn torso_gap(p: Vec3) -> f32 {
     let x = p.x.abs();
-    let side = x - 0.1 - 1.2 * (p.y - 0.33).max(0.0);
-    let cuirass = (0.232 + 0.4 * x - p.y).max(p.y - 0.452).max(p.z - 0.012).max(side)
-        .max(0.031 - (p.x * p.x + (p.y - CORE.y) * (p.y - CORE.y)).sqrt());
-    let blades = (0.262 - 0.25 * x - p.y).max(p.y - 0.447).max(0.017 - x).max(0.02 - p.z).max(side);
-    let socket = 0.062 - ((x - 0.1) * (x - 0.1) + (p.y + 0.052) * (p.y + 0.052)).sqrt();
-    let pelvis = (p.y - 0.004 - 0.33 * x).max(socket);
-    // A gorget closes the armour around the foot of the neck.
-    let gorget = (0.4555 - p.y - 0.1 * x).max(p.y - 0.499 + 0.1 * (p.z + 0.02));
+    let side = x - 0.104 - 1.2 * (p.y - 0.33).max(0.0);
+    // The breastplate follows the ribs, notched at the sternum and flanks.
+    let lower = 0.236 + 0.32 * x + 0.014 * smoothstep(0.03, 0.0, x) - p.y;
+    let lower = notched(lower, x, 0.056, 0.011, 0.012);
+    let cuirass = lower.max(p.y - 0.449 - 0.12 * x).max(p.z - 0.012).max(notched(side, p.y, 0.33, 0.014, 0.014))
+        .max(0.029 - (p.x * p.x + (p.y - CORE.y) * (p.y - CORE.y)).sqrt());
+    let blades = notched(0.262 - 0.25 * x - p.y, x, 0.06, 0.012, 0.014).max(p.y - 0.447).max(0.015 - x).max(0.02 - p.z).max(side);
+    let socket = 0.066 - ((x - 0.112) * (x - 0.112) + (p.y + 0.052) * (p.y + 0.052)).sqrt();
+    let pelvis = notched(p.y - 0.004 - 0.33 * x, x, 0.034, 0.009, 0.014).max(socket);
+    // The skin of the neck closes the armour above.
+    let gorget = (0.4535 + 0.12 * x - p.y).max(neck_gap(p - NECK));
     cuirass.min(blades).min(pelvis).min(gorget)
 }
 
 /// The light in the middle of her chest.
-const CORE: Vec3 = Vec3::new(0.0, 0.348, -0.096);
+const CORE: Vec3 = Vec3::new(0.0, 0.374, -0.0835);
 
 fn torso() -> Vec<SourceSurfel> {
     let frame = |p: Vec3| {
         let around = p.z.atan2(p.x);
         // Cables run up the waist; vertebrae down the back.
         let cable = 0.0035 * (around * 9.0).sin().abs() * smoothstep(0.3, 0.2, p.y);
-        let spine = capsule(p, Vec3::new(0.0, 0.03, 0.066), Vec3::new(0.0, 0.43, 0.066), 0.021 + 0.004 * (p.y * 210.0).sin(), 0.018);
+        let spine = capsule(p, Vec3::new(0.0, 0.03, 0.062), Vec3::new(0.0, 0.44, 0.06), 0.02 + 0.004 * (p.y * 210.0).sin(), 0.018);
         (body(p) + DEPTH - cable).min(spine)
     };
     let ring = |p: Vec3| {
         let q = p - CORE;
         let r = (q.x * q.x + q.y * q.y).sqrt() - 0.0255;
-        (r * r + q.z * q.z).sqrt() - 0.0048
+        (r * r + q.z * q.z).sqrt() - 0.005
     };
     let lens = |p: Vec3| ellipsoid(p, CORE, Vec3::new(0.021, 0.021, 0.009));
     let shape = |p: Vec3| armoured(body(p), frame(p), torso_gap(p)).min(ring(p)).min(lens(p));
-    let mut surfels = sculpt(shape, Vec3::new(0.0, 0.22, 0.0), 0.34, 0.0057, |p, _| {
+    let mut surfels = sculpt(shape, Vec3::new(0.0, 0.22, 0.0), 0.34, 0.0058, |p, normal| {
+        // Lines at a given height keep their width where the surface lies flat.
+        let steep = (1.0 - normal.y * normal.y).max(0.04).sqrt();
+        if p.y > 0.4535 && body(p) < -0.003 {
+            return neck_paint(p - NECK);
+        }
         if lens(p) < 0.0012 {
             return (GLOW, Material::Plasma, 0.0);
         }
@@ -312,52 +395,106 @@ fn torso() -> Vec<SourceSurfel> {
         let slot = p.z < 0.0 && x < 0.007 && (0.055..0.225).contains(&p.y) && (p.y * 60.0).sin() > -0.75;
         let flank = (x - 0.066 - 0.12 * (p.y - 0.1)).abs() < 0.0032 && p.z < 0.01 && (0.07..0.24).contains(&p.y);
         let back = p.z > 0.05 && x < 0.006 && (p.y * 52.0).sin() > 0.55;
-        let neck = false;
-        let seam = if p.z < 0.0 && p.y > 0.2 {
-            (x - 0.045 - 0.35 * (p.y - 0.3)).abs().max(0.262 - p.y).max(p.y - 0.4).min(if p.y > CORE.y { x } else { 1.0 })
+        let front = p.z < 0.0;
+        // A fine collar line, high behind and dipping at the throat.
+        let collar = (p.y - 0.483 - 0.5 * (p.z + 0.01).clamp(-0.05, 0.045)).abs() / steep;
+        let seam = if p.y > 0.46 + 0.12 * x {
+            collar
+        } else if front && p.y > 0.2 {
+            // Down the sternum, under the bust, and over each shoulder.
+            let under = ((x - 0.055).powi(2) / 1.2 + (p.y - 0.318).powi(2)).sqrt() - 0.059;
+            let under = under.abs().max(p.y - 0.322);
+            let strap = (x - 0.052 - 0.42 * (p.y - 0.4)).abs().max(0.365 - p.y);
+            under.min(strap).min(if p.y > CORE.y || p.y < 0.3 { x } else { 1.0 }).min((p.y - 0.4515 - 0.12 * x).abs() / steep)
+        } else if front {
+            // The belly plate and the hip guards.
+            (p.y + 0.05 - 0.55 * x).abs().min((x - 0.03 - 0.3 * (0.02 - p.y)).abs().max(-0.045 - p.y))
         } else {
-            (p.y - 0.36 + 0.3 * x).abs().max(0.2 - p.y)
+            (p.y - 0.36 + 0.3 * x).abs().max(0.2 - p.y).min(((x - 0.05).abs()).max(0.3 - p.y)).min((p.y + 0.03 - 0.3 * x).abs())
         };
-        chassis(p, body(p), slot || flank || back || neck, seam)
+        chassis(p, body(p), slot || flank || back, seam)
     });
+    // The sash hides all of this.
+    surfels.retain(|surfel| !(0.055..0.165).contains(&surfel.position.y));
     // A gauze robe crossed over all of it, held by a narrow sash.
-    let collar = |y: f32| (y - 0.3) * 0.62;
-    let obi = |y: f32| smoothstep(0.036, 0.044, y) * smoothstep(0.118, 0.11, y);
-    let dressed = |p: Vec3| p.y < 0.445 && !(p.z < 0.02 && p.x.abs() < collar(p.y)) && p.y < 0.485 - p.x.abs() * 0.3;
-    let mut robe = sculpt(|p| body(p) - 0.013 - 0.01 * obi(p.y), Vec3::new(0.0, 0.22, 0.0), 0.36, 0.0062, |p, _| {
+    let collar = |y: f32| (y - 0.29) * 0.58;
+    let obi = |y: f32| smoothstep(0.036, 0.042, y) * smoothstep(0.178, 0.172, y);
+    let tuck = |y: f32| smoothstep(-0.034, -0.026, y) * smoothstep(0.045, 0.036, y);
+    let dressed = |p: Vec3| p.y < 0.447 && !(p.z < 0.02 && p.x.abs() < collar(p.y)) && p.y < 0.487 - p.x.abs() * 0.3;
+    // The sash is stiff: it bridges the hollows of the waist.
+    let core = |p: Vec3| blend(body(p), capsule(p, Vec3::new(0.0, 0.03, 0.0), Vec3::new(0.0, 0.18, 0.0), 0.079, 0.079), 0.03);
+    let gauze = [0.12, 0.15, 0.3];
+    let mut robe = sculpt(|p| {
+        let band = obi(p.y);
+        (if band > 0.0 { core(p) * band + body(p) * (1.0 - band) } else { body(p) }) - 0.012 - 0.01 * band - 0.007 * tuck(p.y)
+    }, Vec3::new(0.0, 0.2, 0.0), 0.36, 0.0066, |p, _| {
+        let around = p.z.atan2(p.x) * 0.115;
         if obi(p.y) > 0.5 {
-            let around = p.z.atan2(p.x) * 0.12;
-            let cord = smoothstep(0.006, 0.004, (p.y - 0.077).abs());
-            let edge = smoothstep(0.005, 0.003, (p.y - 0.043).abs().min((p.y - 0.111).abs()));
-            let color = brocade(around, p.y, PINK, PEARL, 0.35);
-            return (mix(mix(color, PEARL, cord), INDIGO, edge), Material::Silk, 0.003 * cord);
+            // Woven roundels, a scarf along the top and a braided cord.
+            let (color, _) = yuzen(around + 0.3, p.y, 0.05, PINK, 3);
+            let scarf = smoothstep(0.158, 0.162, p.y + 0.004 * (around * 90.0).sin());
+            let cord = smoothstep(0.0065, 0.005, (p.y - 0.102).abs());
+            let braid = if ((around * 5.0 + p.y) * 160.0).sin() > 0.0 { PEARL } else { [0.75, 0.55, 0.2] };
+            let edge = smoothstep(0.004, 0.0025, (p.y - 0.043).abs());
+            let color = mix(mix(color, [0.9, 0.75, 0.8], scarf), braid, cord);
+            return (mix(color, INDIGO, edge), Material::Silk, 0.004 * cord + 0.003 * scarf);
         }
-        let band = if p.z < 0.03 { p.x.abs() - collar(p.y).max((0.325 - p.y) * if p.x > 0.0 { -0.5 } else { 0.5 }) } else { 1.0 };
-        let wrap = if p.y < 0.3 && p.z < 0.0 { (p.x - (0.3 - p.y) * 0.5).abs() } else { 1.0 };
-        let band = band.min(wrap);
-        let color = if band < 0.008 { PEARL } else if band < 0.015 { PINK } else { mix(PEARL, INDIGO, 0.65) };
-        (color, Material::Silk, if band < 0.015 { 0.003 } else { 0.0 })
+        // Left over right, as it should be: the neckline runs on down to the
+        // sash, with the collars of two under-robes showing inside it.
+        let right = p.x - collar(p.y);
+        let left = -p.x - collar(p.y);
+        let band = if p.z > 0.03 { (0.447 - p.y).max(0.0) } else if p.y > 0.29 { right.max(left) } else { (p.x + (0.29 - p.y) * 0.58).abs() };
+        if band < 0.0075 {
+            (PEARL, Material::Silk, 0.001)
+        } else if band < 0.0145 {
+            (PINK, Material::Silk, 0.002)
+        } else if band < 0.043 {
+            (INDIGO, Material::Silk, 0.0035)
+        } else if tuck(p.y) > 0.3 {
+            (INDIGO, Material::Silk, 0.0)
+        } else {
+            (gauze, Material::Silk, 0.0)
+        }
     });
     robe.retain(|surfel| dressed(surfel.position));
     for surfel in &mut robe {
         surfel.closed = false;
-        // Hems and sash are woven tight, the rest is gauze.
-        let gauze = mix(PEARL, INDIGO, 0.65);
-        if surfel.color == gauze {
-            (surfel.shape, surfel.ao) = (Shape::Sheer, 0.3);
+        // Collar and sash are woven tight, the rest is gauze.
+        let opacity = if surfel.color == gauze { 0.34 } else if surfel.color == INDIGO && surfel.position.y < 0.04 { 0.62 } else { 1.0 };
+        if opacity < 1.0 {
+            (surfel.shape, surfel.ao) = (Shape::Sheer, opacity);
         }
     }
     surfels.extend(robe);
-    // The bow of the sash.
-    let knot = |p: Vec3| {
-        let q = Vec3::new(p.x.abs(), p.y - 0.09, p.z - 0.14);
-        let loops = ellipsoid(q, Vec3::new(0.056, 0.008, 0.0), Vec3::new(0.058, 0.04, 0.022));
-        blend(loops, ellipsoid(q, Vec3::ZERO, Vec3::new(0.024, 0.028, 0.03)), 0.015)
+    // The sash is tied into a drum at the back, with its end tucked beneath.
+    let drum = |p: Vec3| {
+        let q = Vec3::new(p.x, p.y - 0.115, p.z - 0.128);
+        // Bulges at the top, pinched along the cord.
+        let deep = 0.03 + 0.014 * smoothstep(-0.05, 0.05, q.y);
+        let half = Vec3::new(0.077 - 0.005 * smoothstep(0.03, 0.0, (q.y + 0.013).abs()), 0.066, deep);
+        let d = Vec3::new(q.x.abs() - half.x + 0.02, q.y.abs() - half.y + 0.02, q.z.abs() - half.z + 0.02);
+        Vec3::new(d.x.max(0.0), d.y.max(0.0), d.z.max(0.0)).length() + d.x.max(d.y).max(d.z).min(0.0) - 0.02
     };
-    surfels.extend(sculpt(knot, Vec3::new(0.0, 0.09, 0.14), 0.14, 0.005, |p, _| {
-        (brocade(p.x, p.y, PINK, PEARL, 0.4), Material::Silk, 0.0)
+    surfels.extend(sculpt(drum, Vec3::new(0.0, 0.115, 0.128), 0.11, 0.0044, |p, _| {
+        let (color, _) = yuzen(p.x + 0.1, p.y, 0.03, PINK, 5);
+        let cord = (p.y - 0.102).abs();
+        if cord < 0.0055 {
+            return (if ((p.x * 5.0 + p.y) * 160.0).sin() > 0.0 { PEARL } else { [0.75, 0.55, 0.2] }, Material::Silk, 0.003);
+        }
+        (if (p.y - 0.062).abs() < 0.003 { INDIGO } else { color }, Material::Silk, 0.0)
     }));
     surfels
+}
+
+/// Machinery behind the slits of the neck: cables and two threads of light.
+fn neck_paint(p: Vec3) -> ([f32; 3], Material, f32) {
+    let around = p.x.abs().atan2(0.0165 - 0.17 * p.y - p.z);
+    let turn = around - 0.42 * (p.y - 0.034) / 0.05;
+    if (turn - 0.98).abs() < 0.045 || (turn - 1.55).abs() < 0.03 {
+        return (GLOW, Material::Plasma, 0.0);
+    }
+    let bright = (turn * 14.0).sin() > 0.35;
+    (if bright { CHROME } else { GRAPHITE }, Material::Metal, 0.0)
 }
 
 const EYE: Vec3 = Vec3::new(0.0325, 0.1885, -0.0605);
@@ -395,13 +532,18 @@ fn face(p: Vec3) -> f32 {
     // The skull tapers below the eyes.
     let narrow = Vec3::new(p.x * (1.0 + 3.6 * (0.182 - p.y).max(0.0)), p.y, p.z);
     let skull = ellipsoid(narrow, Vec3::new(0.0, 0.2, 0.012), Vec3::new(0.074, 0.098, 0.091));
-    let jaw = ellipsoid(p, Vec3::new(0.0, 0.15, -0.031), Vec3::new(0.041, 0.058, 0.0525));
-    let chin = ellipsoid(p, Vec3::new(0.0, 0.1115, -0.0665), Vec3::new(0.0165, 0.0145, 0.0165));
+    let jaw = ellipsoid(p, Vec3::new(0.0, 0.152, -0.031), Vec3::new(0.041, 0.05, 0.0525));
+    // The jawbone: from a small firm chin back to the angle below the ear.
+    let chin = ellipsoid(p, Vec3::new(0.0, 0.1105, -0.0672), Vec3::new(0.0195, 0.0155, 0.0185));
+    let bone = capsule(mirrored, Vec3::new(0.01, 0.1055, -0.066), Vec3::new(0.0475, 0.1265, 0.004), 0.0095, 0.012)
+        .min(capsule(mirrored, Vec3::new(0.0475, 0.1265, 0.004), Vec3::new(0.0545, 0.17, 0.012), 0.012, 0.012));
     let cheek = ellipsoid(mirrored, Vec3::new(0.034, 0.156, -0.05), Vec3::new(0.02, 0.024, 0.02));
-    let neck = capsule(p, Vec3::new(0.0, -0.02, 0.006), Vec3::new(0.0, 0.13, 0.012), 0.0405, 0.0375);
     let brow = capsule(mirrored, Vec3::new(0.014, 0.209, -0.0715), Vec3::new(0.044, 0.209, -0.057), 0.004, 0.003);
-    let solid = blend(blend(blend(blend(skull, jaw, 0.045), chin, 0.032), cheek, 0.045), brow, 0.022);
-    let solid = blend(solid, neck, 0.02);
+    let solid = blend(blend(blend(blend(blend(skull, jaw, 0.045), bone, 0.022), chin, 0.028), cheek, 0.045), brow, 0.022);
+    // The fold between lower lip and chin.
+    let fold = ((p.y - 0.1235) / 0.0065).powi(2) + (p.x / 0.016).powi(2);
+    let solid = solid + if p.z < -0.05 { 0.0017 * (-fold).exp() } else { 0.0 };
+    let solid = blend(solid, neck(p), 0.014);
     // Sockets set the eyes back under the brow.
     let (dx, dy) = ((mirrored.x - EYE.x) / 0.022, (p.y - EYE.y) / 0.0125);
     let socket = if p.z < 0.0 { 0.0034 * (-dx * dx - dy * dy).exp() } else { 0.0 };
@@ -415,7 +557,40 @@ fn face(p: Vec3) -> f32 {
     let (opening, _) = eyelids(p);
     let lidded = blend(solid + socket, ball - 0.0016, 0.007);
     let opened = if p.z < -0.05 { lidded.max((1.0 - opening.sqrt()) * 0.007) } else { lidded };
-    (blend(opened, nose, 0.0075) - lips(p).0).min(ball)
+    blend(opened, nose, 0.0075).min(ball)
+}
+
+/// Where a point on the side of the head lies around the ear: 1 on an oval
+/// just outside it, and how far towards the front.
+fn around_ear(p: Vec3) -> (f32, f32) {
+    let q = p - EAR;
+    let z = q.z + 0.3 * q.y;
+    (((q.y / 0.035).powi(2) + (z / 0.0205).powi(2)).sqrt(), -z)
+}
+
+/// The slim crescent of light that parts the mask from the ear: 0 along its
+/// middle, 1 at its tapering edge.
+fn crescent_inlay(p: Vec3) -> f32 {
+    let (r, ahead) = around_ear(p);
+    let wide = 0.0023 * smoothstep(-0.002, 0.012, ahead);
+    if p.x.abs() < 0.03 || wide <= 0.0 { f32::MAX } else { (r - 1.0).abs() * 0.024 / wide }
+}
+
+/// Distance to the nearest panel line of the mask, measured on its front.
+fn mask_seam(p: Vec3) -> f32 {
+    let x = p.x.abs();
+    // Under the eye, over the cheek and down to the jaw.
+    let cheek = if (0.1..0.176).contains(&p.y) {
+        let t = (0.176 - p.y) / 0.076;
+        (x - 0.0385 - 0.012 * (t * PI * 0.9).sin() + 0.012 * t * t).abs()
+    } else { 1.0 };
+    // From the corners of the mouth to the chin.
+    let chin = if (0.09..0.134).contains(&p.y) { (x - 0.0195 + 0.13 * (0.134 - p.y)).abs() } else { 1.0 };
+    // Down the forehead, parting above the brows.
+    let forehead = if p.y > 0.2265 { x } else if x < 0.07 { (p.y - 0.2265 + 0.32 * x - 3.2 * x * x).abs() } else { 1.0 };
+    // From the temple to the edge of the mask.
+    let temple = if x > 0.0535 && p.z < 0.0 { (p.y - 0.187 - 0.5 * (x - 0.0535)).abs() } else { 1.0 };
+    cheek.min(chin).min(forehead).min(temple)
 }
 
 fn face_paint(p: Vec3, normal: Vec3) -> ([f32; 3], Material, f32) {
@@ -440,7 +615,28 @@ fn face_paint(p: Vec3, normal: Vec3) -> ([f32; 3], Material, f32) {
         return ([0.86, 0.87, 0.9].map(|c| c * shade), Material::Solid, 0.0);
     }
     let mut color = SHELL;
-    let mut material = Material::Metal;
+    let material = Material::Metal;
+    if p.z < 0.0 && p.y > 0.095 {
+        let seam = mask_seam(p);
+        // Two short slits of light on each cheekbone and one on the brow.
+        let slit = |y: f32, from: f32, to: f32| (p.y - y - 0.25 * (mirrored.x - from)).abs().max(from - mirrored.x).max(mirrored.x - to);
+        let slits = slit(0.1655, 0.0525, 0.0605).min(slit(0.1605, 0.0535, 0.059)).min((p.y - 0.2325).abs().max(mirrored.x - 0.0035));
+        if slits < 0.0007 {
+            return (GLOW, Material::Plasma, 0.0);
+        }
+        if slits < 0.0014 || seam < 0.0005 {
+            return (GRAPHITE, Material::Metal, 0.0);
+        }
+        if seam < 0.0011 {
+            return (CHROME, Material::Metal, 0.0);
+        }
+        // Countersunk pins where the panels meet.
+        let pin = [(0.0445, 0.152), (0.036, 0.1165), (0.0585, 0.1965)].into_iter()
+            .map(|(x, y)| ((mirrored.x - x).powi(2) + (p.y - y).powi(2)).sqrt()).fold(1.0, f32::min);
+        if pin < 0.0016 {
+            return (if pin < 0.0007 { GRAPHITE } else { CHROME }, Material::Metal, 0.0);
+        }
+    }
     if front {
         // Lashes along the upper lid, winged at the outer corner; a fine
         // line below; smoky silver above.
@@ -454,15 +650,10 @@ fn face_paint(p: Vec3, normal: Vec3) -> ([f32; 3], Material, f32) {
         let glow = (-((mirrored.x - 0.041) / 0.014).powi(2) - ((p.y - 0.164) / 0.011).powi(2)).exp()
             + 0.5 * (-(p.x / 0.006).powi(2) - ((p.y - 0.166) / 0.006).powi(2)).exp();
         color = mix(color, [0.88, 0.52, 0.6], 0.3 * glow);
-        let arch = 0.2098 + 0.0022 * smoothstep(-0.016, 0.004, x) - 0.0058 * smoothstep(0.002, 0.023, x);
-        let thick = 0.0011 * smoothstep(0.022, -0.004, x) + 0.0002;
-        let brow = smoothstep(thick + 0.0006, thick, (p.y - arch).abs()) * smoothstep(-0.0175, -0.015, x) * smoothstep(0.022, 0.019, x);
-        color = mix(color, [0.24, 0.23, 0.26], brow);
-        let (_, rouge, crease) = lips(p);
-        color = mix(color, [0.62, 0.2, 0.31], rouge * 0.85);
-        color = mix(color, [0.1, 0.03, 0.05], rouge * crease);
-        if rouge > 0.5 {
-            material = Material::Silk;
+        // The mouth itself is a separate piece; behind it, darkness.
+        let inside = (p.x / 0.0145).powi(2) + ((p.y - 0.1368) / 0.0028).powi(2);
+        if inside < 1.0 {
+            color = [0.03, 0.012, 0.018];
         }
         let nostril = ((mirrored.x - 0.0042) / 0.0021).powi(2) + ((p.z + 0.0885) / 0.003).powi(2);
         if normal.y < -0.35 && p.y < 0.1635 && p.y > 0.155 {
@@ -473,48 +664,49 @@ fn face_paint(p: Vec3, normal: Vec3) -> ([f32; 3], Material, f32) {
 }
 
 /// Middle of an ear, on either side of the head.
-const EAR: Vec3 = Vec3::new(0.0705, 0.178, 0.016);
+const EAR: Vec3 = Vec3::new(0.0675, 0.178, 0.018);
 const HAIR_LENGTH: f32 = 0.98;
 /// Where the cables leave the back of the skull.
 const PORT: Vec3 = Vec3::new(0.0, 0.245, 0.1);
 
 fn head() -> Vec<SourceSurfel> {
-    // A small ear: a shell leaning back, hollowed towards the front.
+    // Ears are smooth low shells, swept back to a soft point.
     let ear = |p: Vec3| {
         let q = Vec3::new(p.x.abs(), p.y, p.z) - EAR;
-        let q = Vec3::new(q.x - 0.25 * q.z, q.y, q.z + 0.22 * q.y);
-        let lobe = 0.0145 + 0.12 * q.y.max(-0.03);
-        let shell = ellipsoid(q, Vec3::ZERO, Vec3::new(0.0085, 0.027, lobe.max(0.008)));
-        shell.max(-ellipsoid(q, Vec3::new(0.0075, 0.003, -0.001), Vec3::new(0.0055, 0.0175, lobe.max(0.008) * 0.64)))
+        let q = Vec3::new(q.x - 0.22 * q.z, q.y, q.z + 0.3 * q.y);
+        let shell = ellipsoid(q, Vec3::ZERO, Vec3::new(0.0085, 0.0245, 0.0125));
+        let point = ellipsoid(q, Vec3::new(0.001, 0.017, 0.009), Vec3::new(0.0045, 0.0165, 0.0065));
+        blend(shell, point, 0.01)
     };
-    let throat = |p: Vec3| p.y - 0.089 - 0.42 * p.z;
-    // A plate down the front of the throat; cables carry on either side.
-    let plate = |p: Vec3| (p.x.abs() - 0.0135 - 0.2 * (0.07 - p.y)).max(p.y - 0.069).max(p.z);
-    let gap = |p: Vec3| (-throat(p)).min(plate(p));
-    let frame = |p: Vec3| {
-        let cable = 0.0045 * (p.z.atan2(p.x) * 6.0 + p.y * 9.0).sin().abs() * smoothstep(0.11, 0.08, p.y);
-        face(p) + 0.0075 - cable
-    };
-    let shape = |p: Vec3| blend(armoured(face(p), frame(p), gap(p)), ear(p), 0.004);
+    let shape = |p: Vec3| armoured(face(p), face(p) + 0.0062, neck_gap(p)).min(ear(p));
     let paint = |p: Vec3, normal: Vec3| {
         let flesh = face(p);
+        if ear(p) < 0.0008 {
+            // One fine line follows its rim.
+            let q = p - EAR;
+            let r = ((q.y / 0.0245).powi(2) + ((q.z + 0.3 * q.y) / 0.0125).powi(2)).sqrt();
+            return (if (r - 0.66).abs() < 0.035 && q.z + 0.3 * q.y < 0.004 { CHROME.map(|c| c * 0.6) } else { SHELL }, Material::Metal, 0.0);
+        }
+        let inlay = crescent_inlay(p);
+        if inlay < 1.0 {
+            return if inlay < 0.42 { (GLOW, Material::Plasma, 0.0) } else { (GRAPHITE, Material::Metal, 0.0) };
+        }
         if flesh < -0.0015 && p.y < 0.12 {
-            if (p.x.abs() - 0.0215 - 0.2 * (0.07 - p.y)).abs() < 0.0013 && p.z < 0.0 && p.y < 0.066 {
-                return (GLOW, Material::Plasma, 0.0);
-            }
             if flesh > -0.0032 {
                 return (CHROME, Material::Metal, 0.0);
             }
-            // Every third cable is bright.
-            let lane = ((p.z.atan2(p.x) * 6.0 + p.y * 9.0) / PI).floor() as i32;
-            return (if lane.rem_euclid(3) == 0 { CHROME.map(|c| c * 0.8) } else { GRAPHITE }, Material::Metal, 0.0);
+            return neck_paint(p);
+        }
+        // Where the jaw ends and the neck begins.
+        if (p.y - 0.0925 - 0.42 * p.z.min(0.03)).abs() < 0.0012 {
+            return (GRAPHITE, Material::Metal, -0.0004);
         }
         face_paint(p, normal)
     };
     // Features need finer surfels than the back of the head.
-    let mut surfels = sculpt(shape, Vec3::new(0.0, 0.15, 0.0), 0.17, 0.0024, paint);
+    let mut surfels = sculpt(shape, Vec3::new(0.0, 0.15, 0.0), 0.17, 0.0032, paint);
     surfels.retain(|surfel| surfel.position.z > -0.032 || surfel.position.y < 0.085);
-    let mut mask = sculpt(shape, Vec3::new(0.0, 0.165, -0.065), 0.084, 0.00125, paint);
+    let mut mask = sculpt(shape, Vec3::new(0.0, 0.165, -0.065), 0.084, 0.0016, paint);
     mask.retain(|surfel| surfel.position.z <= -0.032 && surfel.position.y >= 0.085);
     surfels.extend(mask);
     // Nobody sees the scalp.
@@ -582,6 +774,141 @@ fn head() -> Vec<SourceSurfel> {
             let u = 1.0 - t;
             start * (u * u * u) + leave * (3.0 * u * u * t) + arrive * (3.0 * u * t * t) + end * (t * t * t)
         });
+    }
+    surfels
+}
+
+/// The skin of the face straight ahead of a point.
+fn on_face(x: f32, y: f32) -> Vec3 {
+    let mut p = Vec3::new(x, y, -0.13);
+    for _ in 0..40 {
+        p.z += face(p) * 0.8;
+    }
+    p
+}
+
+/// Turns a feature so that it hangs along -y from where it is anchored, the
+/// way panels of cloth do; the bend of a panel then curls it up or down.
+fn feature_frame(side: f32) -> [f32; 4] {
+    from_frame(UP * side, RIGHT * -side, BACK)
+}
+
+fn anchored(mut surfels: Vec<SourceSurfel>, anchor: Vec3, side: f32) -> Vec<SourceSurfel> {
+    let frame = feature_frame(side);
+    for surfel in &mut surfels {
+        surfel.position = unrotate(frame, surfel.position - anchor) * MAGNIFIED;
+        surfel.normal = unrotate(frame, surfel.normal);
+        surfel.tangent = surfel.normal.any_perpendicular();
+        surfel.radius *= MAGNIFIED;
+    }
+    surfels
+}
+
+/// Middle of the line where the lips meet.
+fn mouth() -> Vec3 {
+    on_face(0.0, 0.1373)
+}
+
+fn half_lip(index: usize) -> Vec<SourceSurfel> {
+    let (upper, side) = (index < MOUTH + 2, [-1.0f32, 1.0][(index - MOUTH) % 2]);
+    let mut surfels = Vec::new();
+    for column in 0..46 {
+        for row in 0..22 {
+            let u = (column as f32 + 0.5) / 46.0;
+            let v = (row as f32 + 0.5) / 22.0;
+            let line = 0.1373 + 0.0027 * u * u;
+            let full = (1.0 - u * u).powf(0.75);
+            let bow = 1.0 - 0.2 * (-(u * 0.0175 / 0.0028).powi(2)).exp();
+            let tall = if upper { 0.0058 * full * bow } else { -0.0072 * full };
+            let at = |u: f32, v: f32| {
+                let p = Vec3::new(side * u * 0.0175, line + tall * v, 0.0);
+                on_face(p.x, p.y) - BACK * (lips(p + BACK * -0.1).0.max(0.0) + 0.0003)
+            };
+            let p = at(u, v);
+            let across = at(u + 0.02, v) - at(u - 0.02, v);
+            let up = at(u, (v + 0.03).min(0.99)) - at(u, (v - 0.03).max(0.01));
+            let normal = across.cross(up).normalized_or(-BACK);
+            let normal = if normal.z > 0.0 { -normal } else { normal };
+            // Darker where the lips meet, brightest at the fullest part.
+            let color = mix([0.36, 0.07, 0.15], [0.74, 0.2, 0.36], smoothstep(0.0, 0.35, v) * smoothstep(1.25, 0.7, v));
+            surfels.push(SourceSurfel::disc(p, normal, 0.00042, color, Material::Silk));
+        }
+    }
+    anchored(surfels, mouth(), side)
+}
+
+/// Inner end of an eyebrow.
+fn brow_root(side: f32) -> Vec3 {
+    on_face(side * (EYE.x - 0.017), 0.2076)
+}
+
+fn eyebrow(side: f32) -> Vec<SourceSurfel> {
+    let mut surfels = Vec::new();
+    for column in 0..84 {
+        for row in 0..7 {
+            let x = -0.017 + 0.04 * (column as f32 + 0.5) / 84.0;
+            let arch = 0.2098 + 0.0022 * smoothstep(-0.016, 0.004, x) - 0.0058 * smoothstep(0.002, 0.023, x);
+            let thick = 0.00135 * smoothstep(0.025, -0.004, x) * smoothstep(-0.0185, -0.012, x) + 0.0002;
+            let v = (row as f32 + 0.5) / 7.0 * 2.0 - 1.0;
+            let p = on_face(side * (EYE.x + x), arch + thick * v);
+            // Fine strokes, combed outwards.
+            let stroke = ((x + 0.25 * v * thick) * 5200.0).sin();
+            let color = mix([0.1, 0.095, 0.12], [0.3, 0.29, 0.33], 0.5 + 0.5 * stroke);
+            surfels.push(SourceSurfel::disc(p - BACK * 0.0005, Vec3::new(side * 0.3, 0.2, -1.0).normalized_or(-BACK), 0.00036, color, Material::Silk));
+        }
+    }
+    anchored(surfels, brow_root(side), side)
+}
+
+/// What her face is doing. All in [-1, 1] around a calm face.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+struct Mood {
+    /// Corners of the mouth, up or down.
+    smile: f32,
+    /// How far the lips are apart.
+    parted: f32,
+    /// Both brows up or down, and one more than the other.
+    raise: f32,
+    quirk: f32,
+    /// Inner ends of the brows: down in anger, up in worry.
+    worry: f32,
+    /// How far the upper lids are lowered while the eyes are open.
+    squint: f32,
+}
+
+impl Mood {
+    fn toward(&mut self, goal: Self, k: f32) {
+        let pairs = [
+            (&mut self.smile, goal.smile), (&mut self.parted, goal.parted), (&mut self.raise, goal.raise),
+            (&mut self.quirk, goal.quirk), (&mut self.worry, goal.worry), (&mut self.squint, goal.squint),
+        ];
+        for (value, goal) in pairs {
+            *value += (goal - *value) * k;
+        }
+    }
+}
+
+/// Both upper lids, closed, about the middle between the eyes.
+fn lids() -> Vec<SourceSurfel> {
+    let mut surfels = Vec::new();
+    for side in [-1.0f32, 1.0] {
+        for row in 0..46 {
+            for column in 0..44 {
+                let x = ((column as f32 + 0.5) / 44.0 * 2.0 - 1.0) * 0.0168;
+                let up = (-26.0 + (row as f32 + 0.5) / 46.0 * 74.0).to_radians();
+                // The edge follows the curve of the lower lid.
+                let edge = (-25.0 + 15.0 * (x / 0.0168).powi(2)).to_radians();
+                if up < edge {
+                    continue;
+                }
+                let bulge = (1.0 - (x / 0.0205).powi(2)).max(0.05).sqrt();
+                let out = Vec3::new(x * 0.6 / 0.0205, up.sin() * bulge, -up.cos() * bulge);
+                let p = Vec3::new(side * (EYE.x + x), up.sin() * bulge * 0.0151, -up.cos() * bulge * 0.0151);
+                let normal = Vec3::new(side * out.x, out.y, out.z).normalized_or(-BACK);
+                let color = if up < edge + 0.11 { [0.02, 0.018, 0.025] } else if (up - edge - 0.55).abs() < 0.03 { GRAPHITE } else { mix(SHELL, [0.42, 0.32, 0.42], 0.3) };
+                surfels.push(SourceSurfel::disc(p, normal, 0.00062, color, Material::Metal));
+            }
+        }
     }
     surfels
 }
@@ -668,39 +995,90 @@ fn arm() -> Vec<SourceSurfel> {
     // Pauldron over the shoulder joint, which shows from the side.
     let joint = |p: Vec3| disc_joint(p, 0.037, 0.05);
     let pauldron = |p: Vec3| {
-        let shell = ellipsoid(p, Vec3::new(0.0, 0.004, 0.0), Vec3::new(0.056, 0.058, 0.06));
+        let shell = ellipsoid(p, Vec3::new(0.0, -0.002, 0.0), Vec3::new(0.05, 0.053, 0.054));
         shell.max(-shell - 0.007).max(0.02 - 0.35 * p.x.abs() - p.y + 0.0).max(0.0)
             .max(if shell < -0.007 { -shell - 0.007 } else { shell })
     };
-    let gap = |p: Vec3| (p.y + 0.075 + 0.35 * p.z.abs()).max(-0.215 - p.y).max(0.007 - (p.z - 0.012).abs());
+    let gap = |p: Vec3| notched(p.y + 0.075 + 0.35 * p.z.abs(), p.z, -0.022, 0.008, 0.016).max(notched(-0.215 - p.y, p.z, -0.012, 0.009, 0.014)).max(0.007 - (p.z - 0.012).abs());
     let shape = |p: Vec3| armoured(flesh(p), flesh(p) + 0.011, gap(p)).min(joint(p)).min(pauldron(p));
     let mut surfels = sculpt(shape, Vec3::new(0.0, -0.11, 0.0), 0.19, 0.0042, |p, _| {
         if pauldron(p) < 0.0012 {
-            return (if p.y < 0.027 - 0.35 * p.x.abs() { CHROME } else { SHELL }, Material::Metal, 0.0);
+            let edge = p.y - 0.02 + 0.35 * p.x.abs();
+            let line = (p.z.abs() - 0.021).abs().min((edge - 0.013).abs());
+            return (if edge < 0.005 { CHROME } else if line < 0.0012 { GRAPHITE } else { SHELL }, Material::Metal, 0.0);
         }
         if joint(p) < 0.0012 {
             return joint_paint(p, 0.037);
         }
         let slit = (p.z - 0.012).abs() < 0.0035 && (-0.2..-0.09).contains(&p.y);
-        chassis(p, flesh(p), slit || (p.y + 0.235).abs() < 0.003, (p.y + 0.15 + 0.4 * p.x).abs())
+        chassis(p, flesh(p), slit || (p.y + 0.235).abs() < 0.003, (p.y + 0.15 + 0.4 * p.x).abs().min((p.y + 0.185 - 0.5 * p.z).abs().max(p.z)))
     });
     // The robe hangs from below the shoulder: a wide gauze tube.
-    surfels.extend(sheet(0.36, 0.235, 0.007, |u, v| {
+    surfels.extend(sheet(0.42, 0.268, 0.007, |u, v| {
         let angle = u * TAU;
-        let wide = 0.054 + 0.12 * v;
-        Vec3::new(angle.cos() * wide, -0.03 - v, angle.sin() * wide * 1.05)
+        let wide = 0.056 + 0.1 * v + 0.004 * (angle * 5.0).sin() * smoothstep(0.03, 0.15, v);
+        Vec3::new(angle.cos() * wide, -0.022 - v, angle.sin() * wide * 1.05)
     }, |u, v| {
-        let hem = 0.235 - v;
-        Some(if !(0.008..=0.227).contains(&v) { (PEARL, 1.0) } else if hem < 0.018 { (PINK, 1.0) } else { woven(u * 0.36, v, hem, 0.36) })
+        let hem = 0.268 - v;
+        Some(if v < 0.008 { (INDIGO, 1.0) } else if hem < 0.007 { (PINK, 1.0) } else { woven(u * 0.42, v, hem + 0.06, 0.3) })
     }));
     surfels
 }
 
-/// Indigo gauze whose pattern is woven thicker towards the hem.
+/// Summer silk: sheer, with a denser thread every few rows, flooded with
+/// blossom and dye towards the hem.
 fn woven(u: f32, v: f32, hem: f32, opacity: f32) -> ([f32; 3], f32) {
-    let dye = mix([0.05, 0.09, 0.2], INDIGO, smoothstep(0.02, 0.4, hem));
-    let thread = brocade(u, v, [0.0; 3], [1.0; 3], 1.0)[0] * smoothstep(0.34, 0.08, hem);
-    (mix(dye, PEARL, 0.9 * thread), opacity + (0.9 - opacity) * thread)
+    let depth = smoothstep(0.5, 0.03, hem);
+    let dye = mix([0.16, 0.19, 0.34], INDIGO, smoothstep(0.42, 0.1, hem));
+    let (color, inked) = yuzen(u, v, hem, dye, 7);
+    let thread = if (v * 75.0).fract() < 0.36 { 0.2 } else { 0.0 };
+    let ground = (opacity + thread + 0.38 * depth * depth).min(0.93);
+    (color, ground + (1.0 - ground) * inked)
+}
+
+/// Hand-painted silk: cherry blossom drifting over combed water. Flowers
+/// crowd together near the hem. Returns colour and how much paint there is.
+fn yuzen(u: f32, v: f32, hem: f32, ground: [f32; 3], seed: i32) -> ([f32; 3], f32) {
+    let crowd = smoothstep(0.42, 0.04, hem);
+    // Water: bundles of parallel lines that swell and thin out.
+    let flow = v + 0.02 * (u * 21.0 + 1.3).sin() + 0.009 * (u * 47.0 + v * 9.0).sin();
+    let bundle = smoothstep(0.45, 0.95, (flow * 23.0).sin()) * crowd;
+    let line = if (flow * 118.0).fract() < 0.42 { bundle } else { 0.0 };
+    let mut color = mix(ground, [0.62, 0.7, 0.86], 0.75 * line);
+    let mut inked = 0.75 * line;
+    for (layer, size) in [(0, 0.085f32), (1, 0.052)] {
+        let (column, row) = ((u / size).floor() as i32, (v / size).floor() as i32);
+        for (dx, dy) in [(0, 0), (1, 0), (-1, 0), (0, 1), (0, -1), (1, 1), (-1, -1), (1, -1), (-1, 1)] {
+            let cell = (column + dx, row + dy);
+            let random = |salt: i32| super::noise::hash3(cell.0, cell.1, seed * 16 + layer * 8 + salt, 77) as f32 / u32::MAX as f32;
+            if random(0) > 0.06 + 0.86 * crowd {
+                continue;
+            }
+            let (x, y) = (u - (cell.0 as f32 + 0.15 + 0.7 * random(1)) * size, v - (cell.1 as f32 + 0.15 + 0.7 * random(2)) * size);
+            let r = (x * x + y * y).sqrt() / (size * (0.3 + 0.16 * random(3)));
+            if r >= 1.0 {
+                continue;
+            }
+            // Five notched petals.
+            let angle = (y.atan2(x) / TAU * 5.0 + random(4)).rem_euclid(1.0) - 0.5;
+            let petal = 1.0 - 1.5 * angle * angle - 0.2 * (-(angle / 0.07).powi(2)).exp();
+            if r > petal {
+                continue;
+            }
+            let hue = random(5);
+            let bloom = if hue < 0.45 { [0.93, 0.9, 0.92] } else if hue < 0.85 { [0.95, 0.42, 0.6] } else { [0.8, 0.6, 0.24] };
+            let shade = smoothstep(petal, petal - 0.55, r);
+            color = mix(bloom, mix(bloom, PINK, 0.55), shade);
+            if r > petal - 0.1 {
+                color = mix(color, PEARL, 0.7);
+            }
+            if r < 0.2 {
+                color = [0.9, 0.72, 0.25];
+            }
+            inked = 1.0;
+        }
+    }
+    (color, inked)
 }
 
 fn forearm() -> Vec<SourceSurfel> {
@@ -719,7 +1097,7 @@ fn forearm() -> Vec<SourceSurfel> {
     let flesh = limb(FOREARM, 0.034, 0.036, 0.024, hand);
     let elbow = |p: Vec3| disc_joint(p, 0.03, 0.036);
     let gap = |p: Vec3| {
-        let gauntlet = (p.y + 0.045 + 0.5 * p.z).max(-FOREARM + 0.022 - p.y).max(0.0075 * smoothstep(-0.2, -0.12, p.y) - (p.z - 0.008).abs());
+        let gauntlet = notched(p.y + 0.045 + 0.5 * p.z, p.z, -0.012, 0.007, 0.018).max(-FOREARM + 0.022 - p.y).max(0.0075 * smoothstep(-0.2, -0.12, p.y) - (p.z - 0.008).abs());
         // Below the wrist everything is hand.
         gauntlet.min(p.y + FOREARM + 0.012)
     };
@@ -734,22 +1112,25 @@ fn forearm() -> Vec<SourceSurfel> {
             return if joint { (GRAPHITE, Material::Metal, -0.001) } else { (SHELL, Material::Metal, 0.0) };
         }
         let slit = (p.z - 0.008).abs() < 0.0035 && (-0.17..-0.05).contains(&p.y);
-        chassis(p, flesh(p) * 1.25, slit || (p.y + FOREARM - 0.004).abs() < 0.0024, (p.y + 0.17).abs())
+        chassis(p, flesh(p) * 1.25, slit || (p.y + FOREARM - 0.004).abs() < 0.0024, (p.y + 0.17 + 0.3 * p.z).abs().min((p.y + 0.11 - 0.6 * p.z).abs().max(p.z)))
     })
 }
 
 fn leg(index: usize) -> Vec<SourceSurfel> {
     if index < SHINS {
-        let flesh = limb(THIGH, 0.07, 0.065, 0.045, |_| f32::INFINITY);
+        let flesh = limb(THIGH, 0.08, 0.071, 0.042, |p| ellipsoid(p, Vec3::new(0.0, -0.1, -0.008), Vec3::new(0.071, 0.16, 0.076)));
         // One long plate, split down the outside and cut away behind the knee.
         let gap = |p: Vec3| {
             let split = 0.011 * smoothstep(-0.02, -0.12, p.y) - (p.z - 0.015).abs();
-            (p.y + 0.035 + 0.45 * p.z.abs()).max(-0.352 - 0.6 * p.z - p.y).max(split)
+            notched(p.y + 0.035 + 0.45 * p.z.abs(), p.z, -0.034, 0.011, 0.024)
+                .max(notched(-0.352 - 0.6 * p.z - p.y, p.x, 0.0, 0.012, 0.02)).max(split)
         };
         let shape = |p: Vec3| armoured(flesh(p), flesh(p) + DEPTH, gap(p));
-        return sculpt(shape, Vec3::new(0.0, -0.21, 0.0), 0.3, 0.0055, |p, _| {
+        return sculpt(shape, Vec3::new(0.0, -0.21, 0.0), 0.3, 0.0054, |p, _| {
             let slit = (p.z - 0.015).abs() < 0.004 && (-0.33..-0.1).contains(&p.y);
-            let seam = (p.y + 0.13 - 0.9 * p.z).abs().max(p.z);
+            let seam = (p.y + 0.13 - 0.9 * p.z).abs().max(p.z)
+                .min((p.y + 0.27 + 0.8 * p.x.abs()).abs().max(p.z))
+                .min((p.x.abs() - 0.03).abs().max(p.z).max(p.y + 0.27).max(-0.33 - p.y));
             chassis(p, flesh(p), slit || (p.y + 0.385).abs() < 0.0032, seam)
         });
     }
@@ -758,18 +1139,18 @@ fn leg(index: usize) -> Vec<SourceSurfel> {
         let arch = capsule(p, Vec3::new(0.0, -SHIN + 0.004, -0.02), Vec3::new(0.0, -SHIN - 0.028, -0.128), 0.029, 0.017);
         blend(heel, arch, 0.03).max(-SHIN - 0.044 - p.y)
     };
-    let flesh = limb(SHIN, 0.043, 0.051, 0.026, foot);
+    let flesh = limb(SHIN, 0.042, 0.043, 0.0245, |p| blend(foot(p), ellipsoid(p, Vec3::new(0.0, -0.125, 0.016), Vec3::new(0.043, 0.105, 0.043)), 0.02));
     let knee = |p: Vec3| disc_joint(p, 0.036, 0.047);
     let cap = |p: Vec3| ellipsoid(p, Vec3::new(0.0, 0.006, -0.026), Vec3::new(0.031, 0.047, 0.031));
     let gap = |p: Vec3| {
         // Greave in front, calf plate behind, light between them.
         let side = 0.012 * smoothstep(-0.33, -0.2, p.y) - (p.z - 0.004 - 0.12 * (p.y + 0.2)).abs();
-        let greave = (p.y + 0.05 + 0.5 * p.z).max(-SHIN + 0.052 - 0.5 * p.z - p.y).max(side);
+        let greave = notched(p.y + 0.05 + 0.5 * p.z, p.x.abs(), 0.021, 0.006, 0.022).max(-SHIN + 0.052 - 0.5 * p.z - p.y).max(side);
         let boot = (p.y + SHIN - 0.018 + 0.35 * p.z).max(0.0025 - (p.z + 0.072).abs());
         greave.min(boot)
     };
     let shape = |p: Vec3| armoured(flesh(p), flesh(p) + 0.0105, gap(p)).min(knee(p)).min(cap(p));
-    let mut surfels = sculpt(shape, Vec3::new(0.0, -0.21, -0.02), 0.31, 0.005, |p, _| {
+    let mut surfels = sculpt(shape, Vec3::new(0.0, -0.21, -0.02), 0.31, 0.0048, |p, _| {
         if cap(p) < 0.0012 {
             return (if (p.y - 0.006).abs() < 0.002 { GRAPHITE } else { SHELL }, Material::Metal, 0.0);
         }
@@ -777,7 +1158,7 @@ fn leg(index: usize) -> Vec<SourceSurfel> {
             return joint_paint(p, 0.036);
         }
         let slit = (p.z - 0.004 - 0.12 * (p.y + 0.2)).abs() < 0.0045 && (-0.3..-0.08).contains(&p.y);
-        chassis(p, flesh(p) * 1.1, slit || (p.y + SHIN - 0.036).abs() < 0.0028, (p.x.abs() - 0.02 - 0.1 * (p.y + 0.3)).abs().max(p.z + 0.01))
+        chassis(p, flesh(p) * 1.1, slit || (p.y + SHIN - 0.036).abs() < 0.0028, (p.x.abs() - 0.016 - 0.09 * (p.y + 0.3)).abs().max(p.z + 0.01).max(-0.33 - p.y).min((p.y + 0.2 - 0.7 * p.z).abs().max(-p.z)))
     });
     let sole = |p: Vec3| {
         let q = Vec3::new(p.x.abs() - 0.02, (p.y + SHIN + 0.047).abs() - 0.006, (p.z + 0.05).abs() - 0.088);
@@ -797,26 +1178,38 @@ fn skirt(index: usize) -> Vec<SourceSurfel> {
         _ => (0.44 * PI, 1.03 * PI, false),
     };
     let mut surfels = Vec::new();
-    // Three tiers of gauze: a long pale one, a hot pink one, and indigo above.
-    for (tier, length) in [(0, 0.8), (1, 0.72), (2, 0.6)] {
-        let lift = 0.006 * tier as f32;
-        surfels.extend(sheet(0.42, length, 0.0078, |u, v| {
+    // Two under-robes and the kimono itself. Each parts a little wider than
+    // the one beneath, so all three show along the opening.
+    for (tier, length, opening) in [(0, 0.8, 0.5), (1, 0.805, 0.66), (2, 0.8, 0.86)] {
+        let lift = 0.007 * tier as f32;
+        surfels.extend(sheet(0.44, length, 0.0078, |u, v| {
             let mut angle = from + (to - from) * u;
             if front {
                 // Angle -PI/2 is straight ahead.
-                let part = 0.75 * smoothstep(0.04, 0.7, v);
+                let part = opening * smoothstep(0.06, 0.72, v);
                 angle += if index == 0 { part * (1.0 - u) } else { -part * u };
             }
-            let pleat = 0.006 * (angle * 14.0).sin() * smoothstep(0.05, 0.5, v);
-            let r = 0.02 + lift + pleat + 0.12 * v + 0.012 * (index % 2) as f32;
-            Vec3::new(angle.cos() * (0.136 + r), 0.07 - v, angle.sin() * (0.1 + r))
+            // Broad soft folds that open downwards; the padded hem kicks out.
+            let fold = (0.013 * (angle * 5.0 + tier as f32 * 0.5).sin() + 0.006 * (angle * 11.0 + 1.0).sin()) * smoothstep(0.08, 0.7, v);
+            let r = 0.012 + lift + fold + 0.07 * v + 0.014 * smoothstep(length - 0.05, length, v) + 0.012 * (index % 2) as f32;
+            // Close at the waist, out over the hips, then straight down.
+            let hip = smoothstep(-0.01, 0.12, v);
+            Vec3::new(angle.cos() * (0.112 + 0.05 * hip + r), 0.07 - v, angle.sin() * (0.09 + 0.032 * hip + r))
         }, |u, v| {
             let hem = length - v;
+            // The front edges are lined, like the hem.
+            let edge = match index {
+                0 => u * 0.44,
+                1 => (1.0 - u) * 0.44,
+                _ => 1.0,
+            };
+            let rim = hem.min(edge);
             Some(match tier {
-                _ if hem < 0.01 => (PEARL, 1.0),
-                0 => (PEARL, 0.2),
-                1 => (PINK, if hem < 0.03 { 1.0 } else { 0.26 }),
-                _ => woven(u * 0.42, v, hem, 0.36),
+                0 => (PEARL, if rim < 0.012 { 1.0 } else { 0.16 + 0.3 * smoothstep(0.2, 0.0, hem) }),
+                1 => (PINK, if rim < 0.014 { 1.0 } else { 0.18 + 0.4 * smoothstep(0.3, 0.0, hem) }),
+                _ if hem < 0.013 => (PINK, 1.0),
+                _ if edge < 0.011 => (INDIGO, 1.0),
+                _ => woven(u * 0.44 + index as f32 * 0.44, v, hem, 0.3),
             })
         }));
     }
@@ -838,7 +1231,7 @@ fn sleeve(side: f32) -> Vec<SourceSurfel> {
             }
             let hem = 0.46 - v;
             let lining = face * side < 0.0;
-            Some(if hem < 0.01 { (PEARL, 1.0) } else if lining { (PINK, 0.4) } else { woven(u * 0.25, v, hem, 0.42) })
+            Some(if hem < 0.01 { (PEARL, 1.0) } else if lining { (PINK, 0.34) } else { woven(u * 0.25 + side, v, hem, 0.36) })
         }));
     }
     surfels
@@ -846,19 +1239,20 @@ fn sleeve(side: f32) -> Vec<SourceSurfel> {
 
 fn cape(side: f32) -> Vec<SourceSurfel> {
     let length = 1.18;
-    sheet(0.36, length, 0.0088, |u, v| {
-        let wide = 0.16 + 0.2 * v;
-        let fold = 0.013 * (u * 23.0 + side).sin() * smoothstep(0.0, 0.5, v);
+    sheet(0.38, length, 0.0072, |u, v| {
+        let wide = 0.15 + 0.2 * v;
+        // Deep folds that run together at the shoulder.
+        let fold = (0.019 * (u * 17.0 + side).sin() + 0.007 * (u * 39.0 + 2.0 * v).sin()) * smoothstep(0.0, 0.6, v);
         Vec3::new(side * (u - 0.03) * wide, -v, 0.02 + fold - 0.05 * u * u)
     }, |u, v| {
         let hem = length - v;
         let edge = ((1.0 - u) * 0.3).min(hem);
         // Sheer night-blue, scattered with stars that thicken towards the hem.
         let star = super::noise::hash3((u * 52.0) as i32, (v * 150.0) as i32, side as i32, 3) as f32 / u32::MAX as f32;
-        if edge < 0.012 {
-            return Some((PEARL, 1.0));
+        if edge < 0.0065 {
+            return Some(([0.62, 0.64, 0.7], 1.0));
         }
-        if star > 0.994 - 0.02 * smoothstep(0.7, 0.0, hem) {
+        if star > 0.9985 - 0.006 * smoothstep(0.5, 0.0, hem) {
             return Some(([0.85, 0.95, 1.0], 1.0));
         }
         Some((mix([0.3, 0.03, 0.06], [0.04, 0.05, 0.15], smoothstep(0.05, 0.8, hem)), 0.34))
@@ -889,11 +1283,12 @@ fn long_hair() -> Vec<SourceSurfel> {
 
 fn sash_tails() -> Vec<SourceSurfel> {
     let mut surfels = Vec::new();
-    for (side, length) in [(-1.0f32, 0.52), (1.0, 0.44)] {
-        surfels.extend(sheet(0.055, length, 0.007, |u, v| {
-            Vec3::new(side * (0.026 + 0.05 * v) + (u - 0.5) * 0.055, -v, 0.004 * side)
+    for (side, length) in [(-1.0f32, 0.56), (1.0, 0.5)] {
+        surfels.extend(sheet(0.085, length, 0.006, |u, v| {
+            Vec3::new(side * (0.034 + 0.05 * v) + (u - 0.5) * 0.085, -v, 0.005 * side + 0.004 * (u * 9.0).sin())
         }, |u, v| {
-            Some((if length - v < 0.012 { PEARL } else { brocade(u * 0.055, v, PINK, PEARL, 0.4) }, 1.0))
+            let edge = (length - v).min(u * 0.085).min((1.0 - u) * 0.085);
+            Some((if edge < 0.005 { [0.8, 0.6, 0.24] } else { yuzen(u * 0.085 + side, v, 0.03 + 0.4 * (length - v), PINK, 9).0 }, 1.0))
         }));
     }
     surfels
@@ -1054,6 +1449,9 @@ pub fn build_part(index: usize) -> (&'static str, Vec<SourceSurfel>) {
         CUP => tea_bowl(),
         STREAM => stream(),
         ARC => crescent(),
+        LIDS => lids(),
+        27..=30 => half_lip(index),
+        31 | 32 => eyebrow([-1.0, 1.0][index - BROWS]),
         _ => Vec::new(),
     };
     (NAMES[index], surfels)
@@ -1077,27 +1475,46 @@ struct Pose {
     head: [f32; 2],
     /// Spread 0..1, flap angle.
     wings: [f32; 2],
+    /// Hips: sideways shift over the standing leg, and tilt towards the free one.
+    sway: [f32; 2],
 }
 
 impl Pose {
+    fn channels(&mut self) -> [&mut f32; 25] {
+        let Self { body: [b0, b1, b2, b3], feet: [f0, f1], toes: [t0, t1], planted, arms: [[a0, a1, a2], [a3, a4, a5]], head: [h0, h1], wings: [w0, w1], sway: [s0, s1] } = self;
+        [
+            // Loose ones first.
+            a0, a1, a2, a3, a4, a5, b3, h0, h1, w0, w1, s0, s1,
+            b0, b1, b2, planted, t0, t1,
+            &mut f0.x, &mut f0.y, &mut f0.z, &mut f1.x, &mut f1.y, &mut f1.z,
+        ]
+    }
+
     fn toward(&mut self, target: &Self, k: f32) {
-        let mix = |a: &mut f32, b: f32| *a += (b - *a) * k;
-        for (a, b) in self.body.iter_mut().zip(target.body) {
-            mix(a, b);
+        let mut target = *target;
+        for (value, goal) in self.channels().into_iter().zip(target.channels()) {
+            *value += (*goal - *value) * k;
         }
-        for side in 0..2 {
-            self.feet[side] = self.feet[side].lerp(target.feet[side], k);
-            mix(&mut self.toes[side], target.toes[side]);
-            for (a, b) in self.arms[side].iter_mut().zip(target.arms[side]) {
-                mix(a, b);
+    }
+
+    /// Follows `target`. Arms, head and hips are sprung: they lag a little,
+    /// overshoot and settle, so that no movement starts or stops all at once.
+    /// Legs, whose steps must meet the ground, follow directly.
+    fn settle(&mut self, drift: &mut Self, target: &Self, rate: f32, damping: f32, dt: f32) {
+        let mut target = *target;
+        let direct = 1.0 - (-rate * dt).exp();
+        let stiff = rate * 0.8;
+        let steps = (dt * stiff * 4.0).ceil().clamp(1.0, 16.0);
+        let step = dt / steps;
+        for (index, ((value, speed), goal)) in self.channels().into_iter().zip(drift.channels()).zip(target.channels()).enumerate() {
+            if index >= 13 {
+                *value += (*goal - *value) * direct;
+                continue;
             }
-        }
-        mix(&mut self.planted, target.planted);
-        for (a, b) in self.head.iter_mut().zip(target.head) {
-            mix(a, b);
-        }
-        for (a, b) in self.wings.iter_mut().zip(target.wings) {
-            mix(a, b);
+            for _ in 0..steps as usize {
+                *speed += ((*goal - *value) * stiff * stiff - *speed * 2.0 * damping * stiff) * step;
+                *value += *speed * step;
+            }
         }
     }
 }
@@ -1171,6 +1588,23 @@ pub struct Hero {
     last_speed: f32,
     /// Smoothed acceleration along the heading; leans the body.
     push: f32,
+    /// How the pose is moving; loose joints overshoot and settle.
+    drift: Pose,
+    /// Somersault, as an angle, and whether one is under way.
+    flip: f32,
+    tumbling: bool,
+    /// One somersault per leap.
+    tumbled: bool,
+    /// Seconds without anything to do.
+    idle: f32,
+    /// Time left until the next blink; negative during one.
+    blink: f32,
+    /// How far the lids are down, in [0, 1].
+    lids: f32,
+    mood: Mood,
+    /// Where the mouth and the brows are attached.
+    mouth: Vec3,
+    brows: [Vec3; 2],
     hems: [Hem; PANELS],
     settled: bool,
     /// Seconds until the blade goes back into its scabbard.
@@ -1187,6 +1621,16 @@ impl Hero {
             clock: 0.0,
             last_speed: 0.0,
             push: 0.0,
+            drift: Pose::default(),
+            flip: 0.0,
+            tumbling: false,
+            tumbled: false,
+            idle: 0.0,
+            blink: 1.6,
+            lids: 0.0,
+            mood: Mood::default(),
+            mouth: mouth(),
+            brows: [brow_root(-1.0), brow_root(1.0)],
             hems: [Hem::default(); PANELS],
             settled: false,
             drawn: 0.0,
@@ -1232,7 +1676,19 @@ impl Hero {
             // The hips lead the shoulders into the cut.
             target.body[3] += keyed(t, &[(0.0, 0.0), (0.09, -0.55), (0.22, 0.6), (0.36, 0.55), (0.55, 0.0)]) * -1.0;
             target.body[1] += keyed(t, &[(0.05, 0.0), (0.2, 0.22), (0.35, 0.18), (0.55, 0.0)]);
-            target.body[0] -= keyed(t, &[(0.0, 0.0), (0.18, 0.07), (0.55, 0.0)]);
+            // A lunge carries the weight through; standing cuts step into it.
+            let lunge = keyed(t, &[(0.0, 0.0), (0.16, 1.0), (0.36, 0.9), (STRIKE_LENGTH, 0.25)]);
+            if speed < 1.0 && player.gait == Gait::Ground {
+                target.feet = [
+                    target.feet[0].lerp(Vec3::new(-0.11, ANKLE, -0.36), lunge),
+                    target.feet[1].lerp(Vec3::new(0.13, ANKLE + 0.02, 0.34), lunge),
+                ];
+                target.toes[1] = -0.5 * lunge;
+                target.body[0] -= 0.12 * lunge;
+                target.sway = [0.0; 2];
+            } else {
+                target.body[0] -= 0.05 * lunge;
+            }
         } else {
             self.drawn = if act == Act::None { (self.drawn - dt).max(0.0) } else { 0.0 };
         }
@@ -1243,22 +1699,129 @@ impl Hero {
             Act::None if player.gait == Gait::Ground && speed > 0.25 => 22.0,
             Act::None => 9.0,
         };
-        self.pose.toward(&target, 1.0 - (-rate * dt).exp());
+        self.idle = if speed < 0.25 && player.gait == Gait::Ground && act == Act::None && player.charge <= 0.0 { self.idle + dt } else { 0.0 };
+        self.tumble(dt, player);
+        self.blink -= dt;
+        if self.blink < -0.17 {
+            // Every few seconds, now and then twice in a row.
+            let chance = (self.clock * 91.7).sin().abs();
+            self.blink = if chance < 0.18 { 0.12 } else { 1.4 + 4.2 * chance };
+        }
+        // Down fast, up slower. Lids also sink over a sip and against the wind.
+        let shut = keyed(-self.blink, &[(0.0, 0.0), (0.055, 1.0), (0.075, 1.0), (0.17, 0.0)]);
+        let savour = if let Act::Tea { t } = act { keyed(t, &[(1.5, 0.0), (2.0, 0.9), (2.7, 0.9), (3.0, 0.0), (9.0, 0.0), (9.5, 1.0), (10.6, 1.0), (11.2, 0.0)]) } else { 0.0 };
+        let feeling = self.feeling(player, act);
+        self.mood.toward(feeling, 1.0 - (-dt * if act == Act::None { 6.0 } else { 14.0 }).exp());
+        self.lids = shut.max(savour).max(self.mood.squint);
+        let striking = matches!(act, Act::Strike { .. });
+        self.pose.settle(&mut self.drift, &target, rate, if striking { 1.0 } else { 0.62 }, dt);
         self.assemble(dt, player, act, tea, terrain);
     }
 
+    /// How she feels about what is going on.
+    fn feeling(&self, player: &Player, act: Act) -> Mood {
+        let fast = smoothstep(9.0, 30.0, player.velocity.length());
+        match act {
+            // Set jaw, brows drawn together; a sharp breath as the blade lands.
+            Act::Strike { t, .. } => Mood {
+                smile: -0.25, parted: keyed(t, &[(0.08, 0.0), (0.18, 0.8), (0.4, 0.0)]), raise: -0.7, quirk: 0.0, worry: -0.9, squint: 0.2,
+            },
+            Act::Tea { t } => {
+                let blow = keyed(t, &[(7.9, 0.0), (8.3, 1.0), (8.8, 0.3), (10.2, 0.0)]);
+                let pleased = keyed(t, &[(0.0, 0.3), (7.5, 0.35), (9.6, 0.1), (10.6, 1.0), (13.5, 0.8)]);
+                Mood { smile: pleased, parted: 0.5 * blow, raise: 0.35 * pleased - 0.2 * blow, quirk: 0.0, worry: 0.3 * pleased, squint: 0.18 * pleased }
+            }
+            Act::None => match player.gait {
+                Gait::Air if player.velocity.y < -12.0 => Mood { smile: 0.1, parted: 0.45, raise: 0.8, worry: 0.3, ..Mood::default() },
+                Gait::Air | Gait::Glide | Gait::Fly => Mood { smile: 0.45 + 0.4 * fast, parted: 0.25 * fast, raise: 0.2 - 0.4 * fast, worry: -0.3 * fast, squint: 0.25 * fast, quirk: 0.0 },
+                Gait::Swim => Mood { smile: 0.1, parted: 0.3, raise: 0.4, worry: 0.2, ..Mood::default() },
+                _ if player.charge > 0.05 => Mood { smile: 0.35, raise: -0.6, worry: -0.7, squint: 0.25, ..Mood::default() },
+                Gait::Ground if fast > 0.05 => Mood { smile: 0.2, parted: 0.35 * fast, raise: -0.45 * fast, worry: -0.6 * fast, squint: 0.3 * fast, quirk: 0.0 },
+                _ => {
+                    // At rest her thoughts wander: calm, amused, curious, wistful.
+                    let calm = Mood { smile: 0.18, ..Mood::default() };
+                    match (self.idle / 3.7) as u32 % 6 {
+                        1 => Mood { smile: 0.85, raise: 0.25, squint: 0.12, ..calm },
+                        3 => Mood { smile: 0.3, raise: 0.3, quirk: 0.9, ..calm },
+                        4 => Mood { smile: -0.12, worry: 0.6, raise: 0.1, parted: 0.2, ..calm },
+                        _ => calm,
+                    }
+                }
+            },
+        }
+    }
+
+    /// Poses lips and brows on a head at `neck` turned by `skull`.
+    fn express(&self, neck: Vec3, skull: [f32; 4], parts: &mut [Instance; PARTS]) {
+        let mood = self.mood;
+        let mut place = |index: usize, at: Vec3, turn: f32, side: f32, lift: f32, reach: f32| {
+            let at = neck + rotate(skull, at);
+            // The far end rises by `lift`, `reach` away from the anchor.
+            let bend = (side * lift / (reach * reach * MAGNIFIED) / 4.0).clamp(-1.0, 1.0);
+            parts[index] = Instance {
+                position: [at.x, at.y, at.z],
+                scale: 1.0 / MAGNIFIED,
+                rotation: compose(skull, compose(quaternion(BACK, turn * side), feature_frame(side))),
+                root: self.roots[index],
+                seed: (bend * 32767.0) as i32 as u32 & 0xffff,
+                flags: Instance::MOVING | Instance::CLOTH,
+                cuts: 0,
+            };
+        };
+        let mouth = self.mouth;
+        for (half, side) in [(0, -1.0), (1, 1.0)] {
+            let lift = 0.0034 * mood.smile;
+            place(MOUTH + half, mouth + UP * (0.0007 * mood.parted - 0.0006 * mood.smile), 0.0, side, lift, 0.0175);
+            place(MOUTH + 2 + half, mouth - UP * (0.0026 * mood.parted + 0.0006 * mood.smile), 0.0, side, lift + 0.0019 * mood.parted, 0.0175);
+            let raise = 0.0032 * mood.raise + 0.0034 * mood.quirk * (0.35 + 0.65 * side);
+            place(BROWS + half, self.brows[half] + UP * (raise + 0.0022 * mood.worry), -0.11 * mood.worry, side, 0.0012 * mood.raise, 0.04);
+        }
+    }
+
+    /// Great leaps turn over once on the way up.
+    fn tumble(&mut self, dt: f32, player: &Player) {
+        let airborne = matches!(player.gait, Gait::Air | Gait::Glide);
+        if airborne && player.velocity.y > 15.0 && !self.tumbled {
+            (self.tumbling, self.tumbled) = (true, true);
+        }
+        self.tumbled &= airborne;
+        if self.tumbling {
+            // Slow at both ends, a blur in the middle.
+            let t = self.flip / TAU;
+            self.flip += dt * (2.2 + 34.0 * t * (1.0 - t));
+            if self.flip >= TAU || !airborne {
+                (self.flip, self.tumbling) = (0.0, false);
+            }
+        }
+    }
+
+    /// Weight on one leg, hip out, shoulders level against it. Left alone for a
+    /// while she changes legs, looks around, and rests a hand on the hilt.
     fn standing(&self) -> Pose {
         let breath = (self.clock * 1.5).sin();
-        let shift = (self.clock * 0.43).sin();
-        Pose {
-            body: [-0.012 + 0.003 * breath, 0.01, 0.015 * shift, 0.03 * shift],
-            feet: [Vec3::new(-0.075, ANKLE, 0.03), Vec3::new(0.08, ANKLE, -0.045)],
+        let slow = |rate: f32, sharp: f32| ((self.clock * rate).sin() * sharp).clamp(-1.0, 1.0);
+        let weight = slow(0.23, 4.0);
+        let glance = slow(0.37, 2.5) * smoothstep(1.0, 3.0, self.idle);
+        let rest = smoothstep(3.0, 4.2, self.idle) * (0.5 - 0.5 * slow(0.19, 6.0));
+        let (left, right) = (0.5 - 0.5 * weight, 0.5 + 0.5 * weight);
+        let mut pose = Pose {
+            body: [-0.014 + 0.003 * breath, 0.012 - 0.008 * breath, 0.02 * weight, 0.05 * weight],
+            feet: [
+                Vec3::new(-0.07 - 0.035 * right, ANKLE, 0.02 - 0.075 * right),
+                Vec3::new(0.07 + 0.035 * left, ANKLE, 0.02 - 0.075 * left),
+            ],
             toes: [0.0; 2],
             planted: 1.0,
-            arms: [[0.05 + 0.015 * breath, 0.13, 0.22], [0.04 - 0.015 * breath, 0.15, 0.3]],
-            head: [0.02 * breath, 0.1 * (self.clock * 0.31).sin()],
+            arms: [[0.04 + 0.02 * breath, 0.14 + 0.03 * right, 0.24], [0.03 + 0.02 * breath, 0.14 + 0.03 * left, 0.3]],
+            head: [0.02 * breath - 0.04 * glance.abs(), 0.42 * glance],
             wings: [0.0, 0.0],
+            sway: [0.03 * weight, 0.085 * weight],
+        };
+        let hilt = [0.1, 0.3, 0.95];
+        for (value, to) in pose.arms[0].iter_mut().zip(hilt) {
+            *value += (to - *value) * rest;
         }
+        pose
     }
 
     fn kneeling(&self, act: Act) -> Pose {
@@ -1277,6 +1840,7 @@ impl Hero {
             arms: [[0.5, 0.05, 0.75]; 2],
             head: [-0.3 * bow - 0.38 * watch + 0.24 * sip, -0.08 * watch],
             wings: [0.0; 2],
+            sway: [0.0; 2],
         };
         let kneel = pose;
         pose = stand;
@@ -1315,14 +1879,21 @@ impl Hero {
                 (0.4 + 0.4 * run) * -swing - 0.15 * run, 0.13 + 0.1 * run, 0.25 + 0.95 * run + 0.25 * swing * run,
             ];
         }
+        // The pelvis rides over the standing leg and drops towards the other;
+        // the shoulders turn the opposite way.
+        let over = (TAU * (self.stride - stance * 0.5)).cos();
+        let grace = 1.0 - 0.55 * run;
+        pose.sway = [-0.034 * over * grace, -0.11 * over * grace];
         let bounce = (TAU * 2.0 * (self.stride - stance * 0.5)).cos();
         pose.body = [
             -0.03 - 0.04 * run - bounce * (0.013 + 0.032 * run),
             0.04 + 0.15 * run + 0.17 * sprint + 0.3 * player.surge + (self.push * 0.01).clamp(-0.2, 0.2),
             (player.turning * speed * -0.012).clamp(-0.35, 0.35),
-            0.1 * (TAU * self.stride).cos() * (1.0 + 0.6 * run),
+            0.17 * (TAU * (self.stride - 0.02)).cos() * (1.0 + 0.7 * run - 0.6 * sprint),
         ];
-        pose.head[0] = 0.1 * run + 0.12 * sprint + 0.26 * player.surge;
+        // Eyes stay on the horizon while everything else moves.
+        pose.head[1] = -0.5 * pose.body[3];
+        pose.head[0] = 0.1 * run + 0.12 * sprint + 0.26 * player.surge - 0.03 * bounce;
         // At a full sprint the arms trail behind.
         for arm in &mut pose.arms {
             arm[0] += (-0.85 - arm[0]) * sprint * 0.75;
@@ -1334,17 +1905,24 @@ impl Hero {
     fn leaping(&self, player: &Player) -> Pose {
         let rising = smoothstep(-4.0, 5.0, player.velocity.y);
         let falling = 1.0 - rising;
+        let tuck = (self.flip * 0.5).sin();
+        let gather = |a: f32, b: f32| a + (b - a) * tuck;
+        let paddle = 0.12 * (self.clock * 7.0).sin() * falling;
         Pose {
-            body: [0.0, 0.14 * rising + 0.05, 0.0, 0.1],
+            body: [0.0, 0.16 * rising + 0.03 + 0.35 * tuck, 0.04 * paddle, 0.22 * rising - 0.1 * falling],
             feet: [
-                Vec3::new(-0.08, 0.1 + 0.3 * rising, -0.22 * rising - 0.05),
-                Vec3::new(0.08, 0.08 + 0.05 * rising, 0.36 * rising + 0.06),
+                Vec3::new(-0.075, gather(0.1 + 0.34 * rising, 0.46), gather(-0.24 * rising - 0.07 + 0.5 * paddle, -0.2)),
+                Vec3::new(0.075, gather(0.08 + 0.05 * rising, 0.42), gather(0.38 * rising + 0.08 - 0.5 * paddle, -0.12)),
             ],
-            toes: [-0.5, -0.9],
+            toes: [-0.6, -1.0],
             planted: 0.0,
-            arms: [[-0.4 * rising + 0.1, 0.4 + 0.55 * falling, 0.5], [0.5 * rising + 0.1, 0.4 + 0.55 * falling, 0.5]],
-            head: [0.12 * rising - 0.2 * falling, 0.0],
-            wings: [0.35 * falling, 0.0],
+            arms: [
+                [gather(-0.5 * rising + 0.15 - paddle, 0.9), 0.35 + 0.75 * falling * (1.0 - tuck), gather(0.4, 1.7)],
+                [gather(0.8 * rising + 0.15 + paddle, 0.9), 0.35 + 0.75 * falling * (1.0 - tuck), gather(0.35, 1.7)],
+            ],
+            head: [0.12 * rising - 0.28 * falling + 0.3 * tuck, 0.0],
+            wings: [0.45 * falling, 0.0],
+            sway: [0.0; 2],
         }
     }
 
@@ -1368,6 +1946,7 @@ impl Hero {
             arms: [[-0.12 - 0.3 * rush, 0.42 - 0.2 * rush, 0.25 - 0.1 * rush], [-0.12 - 0.3 * rush, 0.42 - 0.2 * rush, 0.25 - 0.1 * rush]],
             head: [0.85 * rush * (1.0 - 0.3 * climb), 0.0],
             wings: [0.75 - 0.35 * rush, 0.1 * drift],
+            sway: [0.0; 2],
         }
     }
 
@@ -1386,6 +1965,7 @@ impl Hero {
             ],
             head: [0.55 * smoothstep(0.3, 2.8, speed), 0.0],
             wings: [0.2, 0.0],
+            sway: [0.0; 2],
         }
     }
 
@@ -1407,10 +1987,13 @@ impl Hero {
             foot.y += offset;
             sink = sink.min(offset);
         }
-        let hips = player.position + UP * (HIP + pose.body[0] + sink * 0.85);
+        let hips = player.position + UP * (HIP + pose.body[0] + sink * 0.85) + rotate(yaw, RIGHT * pose.sway[0]);
+        let yaw_only = yaw;
+        // Turning over in the air happens about the hips.
+        let yaw = compose(yaw, quaternion(RIGHT, -self.flip));
         let lean = compose(yaw, compose(quaternion(BACK, pose.body[2]), quaternion(RIGHT, -pose.body[1])));
-        let spine = compose(lean, quaternion(UP, pose.body[3]));
-        let pelvis = compose(lean, quaternion(UP, -pose.body[3] * 0.5));
+        let spine = compose(lean, compose(quaternion(UP, pose.body[3]), quaternion(BACK, -0.35 * pose.sway[1])));
+        let pelvis = compose(lean, compose(quaternion(UP, -pose.body[3] * 0.5), quaternion(BACK, pose.sway[1])));
         let part = |index: usize, position: Vec3, rotation: [f32; 4], scale: f32| Instance {
             position: [position.x, position.y, position.z],
             scale,
@@ -1429,6 +2012,9 @@ impl Hero {
         let neck = hips + rotate(spine, NECK);
         let skull = compose(spine, compose(steady, gaze));
         parts[HEAD] = part(HEAD, neck, skull, 1.0);
+        let raised = quaternion(RIGHT, 1.0 * (1.0 - self.lids));
+        parts[LIDS] = part(LIDS, neck + rotate(skull, Vec3::new(0.0, EYE.y, EYE.z)), compose(skull, raised), 1.0);
+        self.express(neck, skull, &mut parts);
 
         // What the hands hold decides where they are.
         let mut held: [Option<(Vec3, Vec3)>; 2] = [None; 2];
@@ -1522,8 +2108,8 @@ impl Hero {
             parts[ARMS + side] = part(ARMS + side, shoulder, upper, 1.0);
             parts[FOREARMS + side] = part(FOREARMS + side, elbow, lower, 1.0);
 
-            let hip = hips + rotate(pelvis, Vec3::new(0.068 * mirror, -0.03, 0.0));
-            let placed = player.position + rotate(yaw, ankles[side]);
+            let hip = hips + rotate(pelvis, Vec3::new(0.078 * mirror, -0.03, 0.002));
+            let placed = player.position + rotate(yaw_only, ankles[side]);
             let hanging = hips + rotate(pelvis, pose.feet[side] - UP * HIP);
             let front = rotate(if pose.planted > 0.5 { yaw } else { pelvis }, -BACK);
             let (knee, ankle) = reach(hip, hanging.lerp(placed, pose.planted), THIGH, SHIN, front);
@@ -1612,7 +2198,7 @@ impl Hero {
                 }
                 _ => {
                     let back = rotate(pelvis, BACK);
-                    (hips + rotate(pelvis, Vec3::new(0.0, 0.075, 0.165)), 0.5, (back * 0.12 - UP).normalized_or(-UP), back, 60.0)
+                    (hips + rotate(pelvis, Vec3::new(0.0, 0.062, 0.158)), 0.55, (back * 0.12 - UP).normalized_or(-UP), back, 60.0)
                 }
             };
             let hem = &mut self.hems[panel];
@@ -1748,10 +2334,10 @@ mod tests {
             let (name, surfels) = build_part(index);
             println!("{name} {}", surfels.len());
             total += surfels.len();
-            assert!((1_000..200_000).contains(&surfels.len()), "{name} has {}", surfels.len());
+            assert!((500..350_000).contains(&surfels.len()), "{name} has {}", surfels.len());
             assert!(surfels.iter().all(|s| (s.normal.length() - 1.0).abs() < 1.0e-3 && s.position.length() < 1.3), "{name}");
         }
-        assert!(total < 650_000, "{total}");
+        assert!(total < 1_800_000, "{total}");
     }
 
     /// The point of deriving cadence from speed: planted feet do not slide.

@@ -151,7 +151,25 @@ fn bloom_up(@builtin(global_invocation_id) id: vec3<u32>) {
         }
     }
     let own = textureLoad(secondary, vec2<i32>(id.xy), 0).rgb;
-    textureStore(output, id.xy, vec4<f32>(mix(own, sum, 0.62), 1.0));
+    var glow = mix(own, sum, 0.62);
+    // Dazzle: at quarter size, whatever outshines the scene throws a star.
+    let ratio = view.size.x / f32(size.x);
+    if (ratio > 3.0 && ratio < 6.0) {
+        let level = 2.2 / ambient[6].x;
+        var star = vec3<f32>(0.0);
+        for (var arm = 0; arm < 6; arm++) {
+            let angle = 0.35 + f32(arm) * 1.0471976;
+            let along = vec2<f32>(cos(angle), sin(angle)) / vec2<f32>(size);
+            for (var i = 1; i <= 6; i++) {
+                let c = textureSampleLevel(secondary, linear_clamp, uv + along * f32(i) * 1.6, 0.0).rgb;
+                // Each arm splits into colours towards its end.
+                let hue = mix(vec3<f32>(1.0), vec3<f32>(1.15, 0.95, 0.8), f32(i) / 6.0);
+                star += min(max(c - level, vec3<f32>(0.0)), vec3<f32>(12.0) / ambient[6].x) * hue * exp(-0.42 * f32(i));
+            }
+        }
+        glow += star * 0.55;
+    }
+    textureStore(output, id.xy, vec4<f32>(glow, 1.0));
 }
 
 // AgX tone curve (Troy Sobotka), polynomial fit by Benjamin Wrensch.

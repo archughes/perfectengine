@@ -35,6 +35,8 @@ Camera
   at=x,y,z  look=x,y,z  fov=62  orbit=a..b (degrees around the look point)
 Character
   hero=on|off       show the character in headless images (always there in the window)
+  study=walk|run|sprint|jump|slash   film her moving, up close: with frames=N movie=DIR;
+                    view it from orbit=degrees
   tour=a..b         film the scripted tour between two moments (seconds):
                     tea, sword practice, a giant leap, a surge
                     and a flight
@@ -96,6 +98,7 @@ pub struct Options {
     frames: u32,
     bench: Option<u32>,
     hero: bool,
+    study: Option<String>,
     tour: Option<Sweep>,
     quality: Quality,
     debug: DebugView,
@@ -126,6 +129,7 @@ impl Default for Options {
             frames: 1,
             bench: None,
             hero: false,
+            study: None,
             tour: None,
             quality: Quality::default(),
             debug: DebugView::None,
@@ -203,6 +207,10 @@ impl Options {
             "frames" => self.frames = integer(value, 1, 100_000)?,
             "bench" => self.bench = Some(integer(value, 1, 100_000)?),
             "hero" => self.hero = switch(value)?,
+            "study" => match value {
+                "walk" | "run" | "sprint" | "jump" | "slash" => (self.study, self.hero) = (Some(value.to_owned()), true),
+                _ => return Err(format!("unknown movement '{value}'")),
+            },
             "tour" => {
                 let sweep = Sweep::parse(value)?;
                 if sweep.0 < 0.0 || sweep.1 < sweep.0 || sweep.1 > 600.0 {
@@ -343,6 +351,9 @@ async fn headless(options: &Options, world: &World) -> Result<(), String> {
     if let Some(span) = options.tour {
         return film_tour(options, world, &mut renderer, span);
     }
+    if let Some(motion) = &options.study {
+        return film_study(options, world, &mut renderer, motion);
+    }
     let mut bystander = options.hero.then(|| Play::new(world));
     if let Some(play) = &mut bystander {
         for _ in 0..60 {
@@ -389,6 +400,50 @@ async fn headless(options: &Options, world: &World) -> Result<(), String> {
 /// What a frame without the character needs.
 fn scenery(world: &World, camera: &Camera, time: f32) -> Live {
     Live { lights: world.lights(camera, time, None, None), ..Live::default() }
+}
+
+/// Films one movement from a camera that keeps pace, for judging animation.
+fn film_study(options: &Options, world: &World, renderer: &mut WorldRenderer, motion: &str) -> Result<(), String> {
+    let directory = options.movie.as_ref().ok_or("study needs movie=DIR")?;
+    std::fs::create_dir_all(directory).map_err(|error| format!("{}: {error}", directory.display()))?;
+    let mut play = Play::new(world);
+    let moving = |walk: bool, sprint: bool| Controls { forward: 1.0, stroll: walk, sprint, ..Controls::default() };
+    const LEAD: u32 = 90;
+    for step in 0..LEAD + options.frames * 2 {
+        let shown = step.checked_sub(LEAD);
+        let mut controls = match motion {
+            "walk" => moving(true, false),
+            "run" => moving(false, false),
+            "sprint" => moving(false, true),
+            _ => Controls::default(),
+        };
+        if motion == "jump" {
+            controls.stroll = shown.is_none();
+            controls.jump = shown.is_some_and(|step| step < 4);
+        }
+        if motion == "slash" && shown.is_some_and(|step| step % 36 == 0) {
+            play.slash(false);
+        }
+        play.update(1.0 / 60.0, &controls, world);
+        if step + 16 < LEAD {
+            continue;
+        }
+        let t = shown.unwrap_or(0) as f32 / (options.frames * 2) as f32;
+        let angle = play.player.heading + options.orbit.at(t).to_radians();
+        let middle = play.player.position + Vec3::new(0.0, 0.95, 0.0);
+        let away = Vec3::new(angle.sin(), 0.12, -angle.cos()) * 3.4;
+        let camera = Camera::looking_at(middle + away, middle, options.fov.unwrap_or(42.0));
+        let time = 10.0 + step as f32 / 60.0;
+        renderer.apply(&play.edits());
+        let encoder = renderer.render(&camera, &options.environment(t, time), &play.live(world, &camera, time, true), false);
+        renderer.submit(encoder);
+        renderer.wait();
+        if let Some(step) = shown.filter(|step| step % 2 == 1) {
+            save(&directory.join(format!("{:05}.png", step / 2)), renderer)?;
+        }
+    }
+    println!("SAVED {} frames to {}", options.frames, directory.display());
+    Ok(())
 }
 
 /// Plays the scripted tour, rendering every simulation step from shortly

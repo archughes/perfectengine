@@ -529,6 +529,36 @@ mod tests {
 
     /// However long it goes on, records and cross-sections are recycled.
     #[test]
+    fn a_cut_branch_falls_to_the_ground_and_the_tree_stands() {
+        let world = World::build(&Scene::Specimen(Species::Oak), 7).unwrap();
+        let mut play = Play::new(&world);
+        let tree = world.instances[0];
+        let foot = Vec3::new(tree.position[0], tree.position[1], tree.position[2]);
+        let crate::world::collide::Shape::Limbs(limbs) = play.sunder.colliders.shape(tree.root).clone() else { panic!("not a tree") };
+        let limb = limbs.iter()
+            .filter(|limb| (0.01..0.2).contains(&limb.share) && limb.from.y > 2.0 && limb.radii.0 > 0.03)
+            .max_by(|a, b| a.share.total_cmp(&b.share))
+            .expect("an oak has branches");
+        let along = (limb.to - limb.from).normalized_or(UP);
+        let forward = along.any_perpendicular();
+        let middle = foot + rotate(tree.rotation, limb.from.lerp(limb.to, 0.5)) * tree.scale;
+        let turn = |v: Vec3| rotate(tree.rotation, v);
+        let blow = Blow { origin: middle - turn(forward), forward: turn(forward), side: turn(along.cross(forward)), reach: 1.6, start: 0.0, spread: 0.5 };
+        assert!(!play.sunder.strike(&world, &blow).is_empty(), "the blade missed");
+        assert_eq!(play.sunder.pieces(), 1);
+        let before = play.sunder.instances().next().unwrap();
+        run(&mut play, &world, 8.0);
+        let after = play.sunder.instances().next().unwrap();
+        // Asset origins move with the piece, so this is how far it dropped.
+        let travelled = Vec3::new(after.position[0] - before.position[0], after.position[1] - before.position[1], after.position[2] - before.position[2]);
+        let turned: f32 = before.rotation.iter().zip(after.rotation).map(|(a, b)| a * b).sum::<f32>().abs();
+        assert!(travelled.length() > 1.0 || turned < 0.95, "the branch hung in the air: {travelled:?}");
+        // What is left is still rooted where it grew.
+        assert!(play.sunder.is_cut(0));
+        assert!(play.edits().iter().any(|edit| matches!(edit, Edit::Instance(0, rest) if rest.position == tree.position && rest.rotation == tree.rotation)));
+    }
+
+    #[test]
     fn cutting_never_runs_out() {
         let world = World::build(&Scene::Stress(60), 5).unwrap();
         let mut sunder = Sunder::new(&world);

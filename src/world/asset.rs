@@ -396,6 +396,7 @@ impl SurfelAsset {
             let mut pool: Vec<SourceSurfel> =
                 children.iter().flat_map(|child| child.surfels.iter().copied()).collect();
             for child in &mut children {
+                Self::spread_out(&mut child.surfels, child.node.lod_radius);
                 self.emit(child);
             }
             let child_offset = self.nodes.len() as u32;
@@ -436,6 +437,30 @@ impl SurfelAsset {
                 lod_radius: (square_sum / surfels.len() as f32).sqrt(),
             },
             surfels,
+        }
+    }
+
+    /// Orders surfels so that every prefix covers the whole cluster evenly:
+    /// each is the one farthest from all before it, larger ones first. Clusters
+    /// finer than the screen needs can then be drawn in part.
+    fn spread_out(surfels: &mut [SourceSurfel], radius: f32) {
+        let mut gaps = [f32::MAX; CLUSTER_SIZE];
+        let crease = radius * radius * 2.0;
+        for placed in 0..surfels.len().saturating_sub(1) {
+            let next = (placed..surfels.len())
+                .max_by(|&a, &b| {
+                    let score = |index: usize| gaps[index].min(1.0e12) * surfels[index].radius;
+                    score(a).total_cmp(&score(b))
+                })
+                .unwrap_or(placed);
+            surfels.swap(placed, next);
+            gaps.swap(placed, next);
+            let chosen = surfels[placed];
+            for index in placed + 1..surfels.len() {
+                let d = surfels[index].position - chosen.position;
+                let gap = d.dot(d) + crease * (1.0 - surfels[index].normal.dot(chosen.normal));
+                gaps[index] = gaps[index].min(gap);
+            }
         }
     }
 

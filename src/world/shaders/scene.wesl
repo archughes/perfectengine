@@ -2,7 +2,7 @@
 // quadtree terrain, and grass. All of them answer the same question, "what is
 // surfel i of cluster entry e?", so the splatter never cares which it draws.
 
-import super::common::{
+import super::common::{ NEAR,
     View, Globals, ClusterNode, Instance, TAU, VIEW_ORTHO,
     MAT_LEAF, MAT_PETAL, MAT_TERRAIN, MAT_GRASS, MAT_BARK, MAT_NEEDLE, MAT_ROCK,
     hash_u32, hash_cell, unit, unit2, unit4, noise2, fbm2, oct_decode, rotate,
@@ -184,6 +184,16 @@ fn root_need(entry: vec2<u32>, footprint: f32) -> f32 {
     return f32(node.counts & 0xffu) * min(ratio * ratio, 1.0);
 }
 
+// World-space radius that projects to the LOD target at a cluster.
+fn cluster_footprint(node: ClusterNode, instance: Instance) -> f32 {
+    if ((view.flags.x & VIEW_ORTHO) != 0u) {
+        return view.lod.x / view.size.z;
+    }
+    let center = instance.position + rotate(instance.rotation, node.center) * instance.scale;
+    let distance = max(length(center - view.position.xyz) - node.bound_radius * instance.scale, NEAR);
+    return view.lod.x * distance / view.size.z;
+}
+
 fn stored_surfel(slot: u32) -> vec4<u32> {
     let bank = arrayLength(&surfels);
     if (slot < bank) {
@@ -210,6 +220,16 @@ fn asset_surfel(entry: vec2<u32>, index: u32, footprint: f32) -> Surfel {
         // Below the minimum the traversal thins out whole instances, so the
         // survivors also stand in for their missing neighbours.
         grow = sqrt(f32(count) / max(need, 1.0e-3));
+    } else {
+        // Between two levels of the tree there is a factor of four. Surfels are
+        // stored so that any prefix covers the cluster; draw as many as the
+        // screen can show, each enlarged to make up for the rest.
+        let ratio = node.lod_radius * instance.scale / max(cluster_footprint(node, instance), 1.0e-6);
+        let need = max(ceil(f32(count) * min(ratio * ratio, 1.0)), min(f32(count), 16.0));
+        if (f32(index) >= need) {
+            return empty_surfel();
+        }
+        grow = sqrt(f32(count) / need);
     }
     let slot = node.surfel_offset + index;
     let word = stored_surfel(slot);

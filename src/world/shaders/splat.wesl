@@ -35,16 +35,24 @@ const WRITE_SHADOW = 3u;
 
 @if(atomic64)
 fn write_pixel(index: u32, depth: f32, identity: u32, mode: u32) {
-    atomicMax(&pixels[index], (u64(bitcast<u32>(depth)) << 32u) | u64(identity));
+    let key = (u64(bitcast<u32>(depth)) << 32u) | u64(identity);
+    // Most surfels lose: a plain read spares them the exclusive access.
+    if (atomicLoad(&pixels[index]) < key) {
+        atomicMax(&pixels[index], key);
+    }
 }
 
 @if(!atomic64)
 fn write_pixel(index: u32, depth: f32, identity: u32, mode: u32) {
     let key = bitcast<u32>(depth);
     if (mode == WRITE_SHADOW) {
-        atomicMax(&pixels[index], key);
+        if (atomicLoad(&pixels[index]) < key) {
+            atomicMax(&pixels[index], key);
+        }
     } else if (mode == WRITE_DEPTH) {
-        atomicMax(&pixels[index * 2u + 1u], key);
+        if (atomicLoad(&pixels[index * 2u + 1u]) < key) {
+            atomicMax(&pixels[index * 2u + 1u], key);
+        }
     } else if (key + 1u >= atomicLoad(&pixels[index * 2u + 1u])) {
         // One ulp of slack: the two passes are separately optimised pipelines.
         atomicMax(&pixels[index * 2u], identity);

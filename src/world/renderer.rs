@@ -705,10 +705,13 @@ impl WorldRenderer {
             lights: std::array::from_fn(|index| live.lights.get(index).copied().unwrap_or([0.0; 4])),
         };
         for cascade in 0..CASCADES {
-            self.cascade_dirty[cascade] = cascade < CASCADES - 1
-                || self.previous.is_none()
-                || self.cascade_stale
-                || self.frame % FAR_CASCADE_INTERVAL == 0;
+            // The nearest is always fresh; the others take turns.
+            let due = match cascade {
+                0 => true,
+                1 => self.frame % 2 == 0,
+                _ => self.frame % FAR_CASCADE_INTERVAL == 1,
+            };
+            self.cascade_dirty[cascade] = due || self.previous.is_none() || self.cascade_stale;
             if self.cascade_dirty[cascade] {
                 self.cascade_views[cascade] = self.cascade_view(cascade, &view, forward, light);
             }
@@ -1136,7 +1139,7 @@ fn create_layouts(gpu: &Gpu) -> Layouts {
             Unused, Uniform, Sampler, Texture, Texture, HdrTarget, Read, Unused, Unused, Unused, Uniform,
         ]),
         bloom_down: gpu.layout("Bloom Down", &[Unused, Unused, Sampler, Texture, Unused, HdrTarget, Unused, Read]),
-        bloom_up: gpu.layout("Bloom Up", &[Unused, Unused, Sampler, Texture, Texture, HdrTarget]),
+        bloom_up: gpu.layout("Bloom Up", &[Unused, Uniform, Sampler, Texture, Texture, HdrTarget, Unused, Read]),
         present: gpu.layout("Present", &[
             Uniform, Uniform, Sampler, Texture, Texture, Unused, Unused, Read, ReadWrite, Texture, Uniform,
         ]),
@@ -1404,6 +1407,8 @@ fn create_targets(
         .map(|level| {
             let coarser = if level == BLOOM_LEVELS - 2 { &down[level + 1] } else { &up[level + 1] };
             gpu.bind("Bloom Up", &layouts.bloom_up, &[
+                (1, main_view.clone()),
+                (7, shared.ambient.as_entire_binding()),
                 (2, Sampler(shared.linear_clamp)),
                 (3, TextureView(coarser)),
                 (4, TextureView(&down[level])),
