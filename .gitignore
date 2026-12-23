@@ -1,5 +1,8 @@
 /target
 
+# Settings of this machine; see .env.example.
+/.env
+
 # Generated result captures and machine-readable measurements are local.
 # Keep concise, human-readable reports under results/ in version control.
 /results/**
