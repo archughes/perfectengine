@@ -45,7 +45,8 @@ def film(place, extra):
         folder.mkdir(parents=True, exist_ok=True)
         for old in folder.glob("*.png"):
             old.unlink()
-        run([*extra, *arguments, f"movie={folder}"])
+        # GPUs fill their queues in any order, which decides ties between surfels.
+        run([*extra, *arguments, "stable=on", f"movie={folder}"])
         print(f"filmed {name}")
 
 

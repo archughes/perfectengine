@@ -3,6 +3,7 @@
 //! explain. All surfels, placed from the seed by searching the height field.
 
 use std::collections::HashMap;
+use std::hash::{Hash, Hasher};
 
 use crate::geometry::implicit::Vec3;
 use super::asset::{Material, Shape as Mask, SourceSurfel, SurfelAsset};
@@ -1539,6 +1540,36 @@ fn footprint(name: &str) -> f32 {
     }
 }
 
+fn make(terrain: &Terrain, taken: &[(f32, f32, f32)], keep: &[(Vec3, f32)], seed: u64, start: Vec3, downhill: f32) -> Furnishing {
+    let plan = plan(terrain, taken, keep, seed, start, downhill);
+    // Seen as it will be once the grass is mown; that moves no ground.
+    let mut notes = String::new();
+    let mut shown = std::collections::HashSet::new();
+    for site in &plan.sites {
+        let name = plan.models[site.model].name;
+        if shown.insert((name, site.model)) {
+            let (eye, look) = view(terrain, taken, site, &plan.models[site.model]);
+            notes += &format!(
+                "  doodad {name:<10} at={:.1},{:.1},{:.1} look={:.1},{:.1},{:.1}\n",
+                eye.x, eye.y, eye.z, look.x, look.y, look.z
+            );
+        }
+    }
+    let assets = parallel_map(&plan.models, |model| SurfelAsset::build(model.name, model.surfels.clone()));
+    let models = assets.into_iter().zip(plan.models).map(|(asset, model)| (asset, model.shape)).collect();
+    Furnishing { models, sites: plan.sites, lanterns: plan.lanterns, mown: plan.mown, notes }
+}
+
+/// What is left of a plan once its models are built.
+pub struct Furnishing {
+    pub models: Vec<(SurfelAsset, Option<Shape>)>,
+    pub sites: Vec<Site>,
+    pub lanterns: Vec<(Vec3, f32)>,
+    pub mown: Vec<(f32, f32, f32)>,
+    /// Where to see one of each, for the log.
+    pub notes: String,
+}
+
 /// Adds everything to the island.
 pub fn furnish(world: &mut World, seed: u64, downhill: f32) {
     let names: HashMap<u32, &str> = world.assets.iter().map(|asset| (asset.root, asset.name.as_str())).collect();
@@ -1554,37 +1585,33 @@ pub fn furnish(world: &mut World, seed: u64, downhill: f32) {
     let start = world.start.0;
     let mut keep = vec![(start, 2.5)];
     keep.extend(world.tea.map(|tea| (tea.seat, 4.0)));
-    let plan = plan(&world.terrain, &taken, &keep, seed, start, downhill);
+    // The ground follows from the seed; the rest is told apart by its bits.
+    let mut inputs = std::hash::DefaultHasher::new();
+    format!("{taken:?} {keep:?} {start:?} {downhill:?}").hash(&mut inputs);
+    let done = super::cache::keep(&format!("doodads-{seed}-{:016x}", inputs.finish()), || {
+        make(&world.terrain, &taken, &keep, seed, start, downhill)
+    });
+    print!("{}", done.notes);
 
-    for &(x, z, radius) in &plan.mown {
+    for &(x, z, radius) in &done.mown {
         world.terrain.mow(x, z, radius);
     }
-    let built = parallel_map(&plan.models, |model| SurfelAsset::build(model.name, model.surfels.clone()));
-    let roots: Vec<u32> = built
-        .iter()
-        .zip(&plan.models)
-        .map(|(asset, model)| {
-            let root = world.add_asset(asset);
-            if let Some(shape) = &model.shape {
-                world.colliders.set_shape(root, shape.clone());
+    let roots: Vec<u32> = done
+        .models
+        .into_iter()
+        .map(|(asset, shape)| {
+            let root = world.add_asset(&asset);
+            if let Some(shape) = shape {
+                world.colliders.set_shape(root, shape);
             }
             root
         })
         .collect();
-    let mut shown = std::collections::HashSet::new();
-    for (index, site) in plan.sites.iter().enumerate() {
+    for (index, site) in done.sites.iter().enumerate() {
         world.instances.push(site.instance(roots[site.model], 2000 + index as u32));
-        let name = plan.models[site.model].name;
-        if shown.insert((name, site.model)) {
-            let (eye, look) = view(&world.terrain, &taken, site, &plan.models[site.model]);
-            println!(
-                "  doodad {name:<10} at={:.1},{:.1},{:.1} look={:.1},{:.1},{:.1}",
-                eye.x, eye.y, eye.z, look.x, look.y, look.z
-            );
-        }
     }
     if let Some(root) = lantern {
-        for &(at, yaw) in &plan.lanterns {
+        for &(at, yaw) in &done.lanterns {
             world.instances.push(Instance::new(at, yaw * std::f32::consts::FRAC_PI_3, 1.0, root, 2900));
             world.lanterns.push((at + UP * 0.9, world.instances.len() as u32 - 1));
         }

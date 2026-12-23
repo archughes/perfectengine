@@ -125,11 +125,11 @@ pub fn assets(seed: u64) -> Vec<(usize, SurfelAsset)> {
     let jobs: Vec<(usize, u64)> = [6, 2, 2].iter().enumerate().flat_map(|(sheet, &count)| (0..count).map(move |index| (sheet, index))).collect();
     parallel_map(&jobs, |&(sheet, index)| {
         let seed = seed * 53 + index;
-        (sheet, match sheet {
+        (sheet, super::cache::keep(&format!("cloud-{sheet}-{seed}"), || match sheet {
             0 => SurfelAsset::build("cumulus", cumulus(seed, index as f32 / 5.0)),
             1 => SurfelAsset::build("mackerel", mackerel(seed)),
             _ => SurfelAsset::build("cirrus", cirrus(seed)),
-        })
+        }))
     })
 }
 

@@ -55,6 +55,7 @@ Quality and debugging
   debug=clusters|surfels|normals|albedo|occlusion
   occlusion=off shadows=off grass=off temporal=off atomic64=off vsync=off
   split=off         hand the GPU whole frames instead of one stage at a time
+  stable=on         the same picture every time, slowly; for comparing pixels
 Any option can be kept in a .env file as WORLD_NAME, e.g. WORLD_PRESET=low";
 
 /// A constant, or a value swept across a frame sequence.
@@ -114,6 +115,7 @@ pub struct Options {
     vsync: bool,
     /// Each stage of a frame is submitted on its own.
     split: bool,
+    stable: bool,
     /// Size or quality were asked for, so they are not ours to choose.
     tuned: bool,
 }
@@ -151,6 +153,7 @@ impl Default for Options {
             atomic64: true,
             vsync: true,
             split: true,
+            stable: false,
             tuned: false,
         }
     }
@@ -281,6 +284,7 @@ impl Options {
             "atomic64" => self.atomic64 = switch(value)?,
             "vsync" => self.vsync = switch(value)?,
             "split" => self.split = switch(value)?,
+            "stable" => self.stable = switch(value)?,
             "debug" => {
                 self.debug = match value {
                     "clusters" => DebugView::Clusters,
@@ -429,6 +433,7 @@ async fn headless(options: &Options, world: &World) -> Result<(), String> {
     println!("ADAPTER: {}", describe(&gpu));
     let mut renderer = WorldRenderer::new(gpu, world, options.size.0, options.size.1, options.quality)?;
     renderer.split = options.split;
+    renderer.stable = options.stable;
     renderer.debug = options.debug;
     if let Some(frames) = options.bench {
         return benchmark(options, world, &mut renderer, frames);

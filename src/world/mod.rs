@@ -8,6 +8,7 @@
 
 pub mod app;
 pub mod asset;
+pub mod cache;
 pub mod camera;
 pub mod clouds;
 pub mod collide;

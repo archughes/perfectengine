@@ -385,6 +385,10 @@ pub struct WorldRenderer {
     /// Hands each stage to the GPU on its own. The picture is the same, but a
     /// slow GPU is never busy for so long that the system resets it.
     pub split: bool,
+    /// Sorts what is visible before it is drawn. Where two surfels are equally
+    /// near, the later one in the queue wins, and GPUs fill queues in any
+    /// order; so only sorted frames can be compared pixel by pixel. Slow.
+    pub stable: bool,
     /// Also waits for each stage and times it.
     pub careful: bool,
     /// The stages of the last careful frame and what each took, in seconds.
@@ -509,7 +513,7 @@ impl WorldRenderer {
         };
         let targets = create_targets(&gpu, &layouts, &queues, &shared, width, height, quality.shadow_resolution)?;
         Ok(Self {
-            gpu, quality, debug: DebugView::None, split: true, careful: false, timings: Vec::new(), layouts, kernels, queues, scene, targets,
+            gpu, quality, debug: DebugView::None, split: true, stable: false, careful: false, timings: Vec::new(), layouts, kernels, queues, scene, targets,
             globals, views, cascades, stages, ambient, sky_lut_group, sky_ambient_group,
             sky, overlay, linear_clamp,
             previous: None,
@@ -904,6 +908,7 @@ impl WorldRenderer {
         self.reset_queue(&mut encoder, &self.queues.deferred);
         let occlusion = self.quality.occlusion_culling && had_history;
         self.traverse(&mut encoder, 0, u64::from(occlusion), &self.targets.traverse_groups.first, None);
+        encoder = self.sorted(encoder, &self.queues.visible[0]);
         encoder = self.hand_over(encoder, "cull", &mut timings);
         self.splat(&mut encoder, 0, 0, &self.targets.splat_main[0], &self.kernels.splat, &self.queues.visible[0]);
         encoder = self.hand_over(encoder, "draw", &mut timings);
@@ -916,6 +921,7 @@ impl WorldRenderer {
         if occlusion {
             self.traverse(&mut encoder, 0, 2, &self.targets.traverse_groups.second,
                 Some((&self.targets.traverse_groups.retry, &self.queues.deferred)));
+            encoder = self.sorted(encoder, &self.queues.visible[1]);
             self.splat(&mut encoder, 0, 1, &self.targets.splat_main[1], &self.kernels.splat, &self.queues.visible[1]);
             self.build_hzb(&mut encoder);
             encoder = self.hand_over(encoder, "draw what was hidden", &mut timings);
@@ -926,6 +932,7 @@ impl WorldRenderer {
             self.reset_visible(&mut encoder, &self.queues.visible_shadow);
             let test = if self.quality.occlusion_culling { 2 } else { 0 };
             self.traverse(&mut encoder, SEA_VIEW, test, &self.targets.traverse_groups.shadow, None);
+            encoder = self.sorted(encoder, &self.queues.visible_shadow);
             self.splat(&mut encoder, SEA_VIEW, 0, &self.targets.splat_sea, &self.kernels.splat, &self.queues.visible_shadow);
         }
 
@@ -985,6 +992,32 @@ impl WorldRenderer {
             timings.push((name, begun.elapsed().as_secs_f32()));
         }
         self.gpu.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("Surfel World Frame") })
+    }
+
+    /// Puts a queue in order by way of the CPU, if frames are to be stable.
+    fn sorted(&self, encoder: wgpu::CommandEncoder, queue: &wgpu::Buffer) -> wgpu::CommandEncoder {
+        if !self.stable {
+            return encoder;
+        }
+        let begin = || self.gpu.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("Surfel World Frame") });
+        self.gpu.queue.submit(Some(encoder.finish()));
+        let read = |size: u64| -> Vec<u32> {
+            let staging = self.gpu.buffer("Queue Readback", size, wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST);
+            let mut encoder = begin();
+            encoder.copy_buffer_to_buffer(queue, 0, &staging, 0, size);
+            self.gpu.queue.submit(Some(encoder.finish()));
+            staging.slice(..).map_async(wgpu::MapMode::Read, |_| {});
+            self.wait();
+            bytemuck::cast_slice(&staging.slice(..).get_mapped_range()).to_vec()
+        };
+        let count = u64::from(read(16)[3]).min(QUEUE_CAPACITY);
+        if count > 1 {
+            let words = read(16 + count * 8);
+            let mut entries: Vec<[u32; 2]> = words[4..].chunks_exact(2).map(|entry| [entry[0], entry[1]]).collect();
+            entries.sort_unstable();
+            self.gpu.queue.write_buffer(queue, 16, bytemuck::cast_slice(&entries));
+        }
+        begin()
     }
 
     /// Submits a frame and starts the asynchronous statistics readback.
