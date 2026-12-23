@@ -614,4 +614,51 @@ mod tests {
             }).collect();
         }
     }
+
+    /// A flat 8x8 patch of equal discs one unit apart, in row order.
+    fn patch() -> Vec<SourceSurfel> {
+        (0..64)
+            .map(|i| {
+                let position = Vec3::new((i % 8) as f32, 0.0, (i / 8) as f32);
+                SourceSurfel::disc(position, Vec3::new(0.0, 1.0, 0.0), 0.5, [0.5; 3], Material::Rock)
+            })
+            .collect()
+    }
+
+    fn cells(surfels: &[SourceSurfel]) -> Vec<(i32, i32)> {
+        surfels.iter().map(|s| (s.position.x as i32, s.position.z as i32)).collect()
+    }
+
+    #[test]
+    fn spreading_out_reorders_without_losing_surfels() {
+        let mut spread = patch();
+        SurfelAsset::spread_out(&mut spread, 0.5);
+        let (mut before, mut after) = (cells(&patch()), cells(&spread));
+        before.sort_unstable();
+        after.sort_unstable();
+        assert_eq!(before, after);
+    }
+
+    #[test]
+    fn spreading_out_is_deterministic() {
+        let (mut first, mut second) = (patch(), patch());
+        SurfelAsset::spread_out(&mut first, 0.5);
+        SurfelAsset::spread_out(&mut second, 0.5);
+        assert_eq!(cells(&first), cells(&second));
+    }
+
+    #[test]
+    fn spread_prefixes_cover_the_patch_evenly() {
+        let widest_hole = |surfels: &[SourceSurfel]| {
+            patch()
+                .iter()
+                .map(|p| surfels[..16].iter().map(|s| (s.position - p.position).length()).fold(f32::MAX, f32::min))
+                .fold(0.0, f32::max)
+        };
+        let mut spread = patch();
+        SurfelAsset::spread_out(&mut spread, 0.5);
+        let (even, rows) = (widest_hole(&spread), widest_hole(&patch()));
+        assert!(even <= 2.0, "{even}");
+        assert!(rows >= 6.0, "{rows}");
+    }
 }

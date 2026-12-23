@@ -2453,4 +2453,161 @@ mod tests {
             }
         }
     }
+
+    #[test]
+    fn sprung_pose_settles_at_any_frame_rate() {
+        let mut target = Pose::default();
+        for (index, goal) in target.channels().into_iter().enumerate() {
+            *goal = if index % 2 == 0 { 1.0 } else { -0.7 };
+        }
+        let mut goals = target;
+        let goals = goals.channels().map(|goal| *goal);
+        // The rates and dampings `animate` uses.
+        for (rate, damping) in [(4.0, 0.62), (9.0, 0.62), (22.0, 0.62), (26.0, 1.0)] {
+            for dt in [1.0 / 240.0, 1.0 / 60.0, 1.0 / 20.0, 0.1] {
+                let (mut pose, mut drift) = (Pose::default(), Pose::default());
+                for _ in 0..(2.0f32 / dt).round() as usize {
+                    pose.settle(&mut drift, &target, rate, damping, dt);
+                    for (index, (value, goal)) in pose.channels().into_iter().zip(goals).enumerate() {
+                        // Progress towards the goal: 0 at the start, 1 on it.
+                        let progress = *value / goal;
+                        let limit = if index >= 13 { 1.0 + 1.0e-5 } else { 1.2 };
+                        assert!((0.0..=limit).contains(&progress), "rate {rate} dt {dt} channel {index}: {progress}");
+                    }
+                }
+                for (index, (value, goal)) in pose.channels().into_iter().zip(goals).enumerate() {
+                    assert!((*value / goal - 1.0).abs() < 0.05, "rate {rate} dt {dt} channel {index}: {value} for {goal}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn she_blinks_now_and_then_while_standing() {
+        let terrain = Terrain::flat(64, 256.0, 5.0);
+        let player = Player::new(Vec3::new(0.0, 5.0, 0.0), 0.0);
+        let mut hero = Hero::new([0; PARTS]);
+        let (mut blinks, mut open, mut shut) = (0, 0, false);
+        for _ in 0..3600 {
+            hero.animate(1.0 / 60.0, &player, (0.0, 0.0), Act::None, None, &terrain);
+            let closed = hero.lids > 0.99;
+            blinks += usize::from(closed && !shut);
+            shut = closed;
+            open += usize::from(hero.lids < 0.5);
+        }
+        assert!((8..=45).contains(&blinks), "{blinks} blinks");
+        assert!(open > 3600 * 85 / 100, "open for {open} frames");
+    }
+
+    #[test]
+    fn a_great_leap_turns_her_over_once() {
+        let mut player = Player::new(Vec3::ZERO, 0.0);
+        let mut hero = Hero::new([0; PARTS]);
+        for _leap in 0..2 {
+            (player.gait, player.velocity.y) = (Gait::Air, 20.0);
+            let (mut turns, mut furthest, mut before) = (0, 0.0f32, 0.0);
+            for frame in 0..300 {
+                // Still rising fast, then gliding: neither earns a second turn.
+                if frame == 200 {
+                    player.gait = Gait::Glide;
+                }
+                hero.tumble(1.0 / 60.0, &player);
+                assert!((0.0..TAU).contains(&hero.flip), "{}", hero.flip);
+                turns += usize::from(hero.flip < before);
+                furthest = furthest.max(hero.flip);
+                before = hero.flip;
+            }
+            assert_eq!(turns, 1);
+            assert!(furthest > 0.9 * TAU, "{furthest}");
+            assert_eq!(hero.flip, 0.0);
+            (player.gait, player.velocity.y) = (Gait::Ground, 0.0);
+            hero.tumble(1.0 / 60.0, &player);
+            assert!(!hero.tumbled && !hero.tumbling);
+        }
+    }
+
+    #[test]
+    fn landing_cuts_a_somersault_short() {
+        let mut player = Player::new(Vec3::ZERO, 0.0);
+        let mut hero = Hero::new([0; PARTS]);
+        (player.gait, player.velocity.y) = (Gait::Air, 20.0);
+        for _ in 0..20 {
+            hero.tumble(1.0 / 60.0, &player);
+        }
+        assert!(hero.flip > 0.0 && hero.tumbling);
+        player.gait = Gait::Ground;
+        hero.tumble(1.0 / 60.0, &player);
+        assert_eq!(hero.flip, 0.0);
+        assert!(!hero.tumbled && !hero.tumbling);
+    }
+
+    /// Every lip and brow is somewhere sensible, with a readable bend.
+    fn assert_features_are_sound(hero: &Hero) {
+        for index in (MOUTH..MOUTH + 4).chain(BROWS..BROWS + 2) {
+            let part = &hero.parts()[index];
+            assert!(part.position.iter().all(|v| v.is_finite()), "{index}: {:?}", part.position);
+            let length: f32 = part.rotation.iter().map(|v| v * v).sum();
+            assert!((length - 1.0).abs() < 1.0e-3, "{index}: {:?}", part.rotation);
+            assert!(part.seed <= 0xffff && part.seed as u16 as i16 >= -32767, "{index}: {:#x}", part.seed);
+        }
+    }
+
+    /// Height of the left brow in the head's own frame.
+    fn brow_height(hero: &Hero) -> f32 {
+        let at = |index: usize| {
+            let [x, y, z] = hero.parts()[index].position;
+            Vec3::new(x, y, z)
+        };
+        unrotate(hero.parts()[HEAD].rotation, at(BROWS) - at(HEAD)).y
+    }
+
+    #[test]
+    fn a_strike_lowers_her_brows() {
+        let terrain = Terrain::flat(64, 256.0, 5.0);
+        let player = Player::new(Vec3::new(0.0, 5.0, 0.0), 0.0);
+        let mut hero = Hero::new([0; PARTS]);
+        for _ in 0..60 {
+            hero.animate(1.0 / 60.0, &player, (0.0, 0.0), Act::None, None, &terrain);
+        }
+        let calm = brow_height(&hero);
+        for frame in 0..(STRIKE_LENGTH * 60.0) as usize {
+            let act = Act::Strike { t: frame as f32 / 60.0, forward: -BACK, side: RIGHT };
+            hero.animate(1.0 / 60.0, &player, (0.0, 0.0), act, None, &terrain);
+            assert_features_are_sound(&hero);
+        }
+        let fierce = brow_height(&hero);
+        assert!(fierce < calm - 0.002, "calm {calm}, striking {fierce}");
+    }
+
+    #[test]
+    fn her_smile_wanders_while_idle() {
+        let terrain = Terrain::flat(64, 256.0, 5.0);
+        let player = Player::new(Vec3::new(0.0, 5.0, 0.0), 0.0);
+        let mut hero = Hero::new([0; PARTS]);
+        let (mut low, mut high) = (f32::MAX, f32::MIN);
+        let mut lips = std::collections::HashSet::new();
+        for frame in 0..25 * 60 {
+            hero.animate(1.0 / 60.0, &player, (0.0, 0.0), Act::None, None, &terrain);
+            assert_features_are_sound(&hero);
+            // Give the first expression a moment to arrive.
+            if frame >= 60 {
+                (low, high) = (low.min(hero.mood.smile), high.max(hero.mood.smile));
+                lips.insert(hero.parts()[MOUTH].seed);
+            }
+        }
+        assert!(high - low > 0.4, "smile only went from {low} to {high}");
+        assert!(lips.len() > 1);
+    }
+
+    #[test]
+    fn extreme_moods_still_pack_into_range() {
+        let mut hero = Hero::new([0; PARTS]);
+        for value in [-1.0, 1.0] {
+            hero.mood = Mood { smile: value, parted: value.max(0.0), raise: value, quirk: value, worry: value, squint: 0.0 };
+            let mut parts = hero.parts;
+            hero.express(Vec3::ZERO, quaternion(UP, 0.0), &mut parts);
+            hero.parts = parts;
+            assert_features_are_sound(&hero);
+        }
+    }
 }
