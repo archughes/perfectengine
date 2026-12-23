@@ -959,6 +959,22 @@ mod tests {
     }
 
     #[test]
+    fn nothing_else_stands_in_a_pool() {
+        use crate::world::scenes::Scene;
+        let world = World::build(&Scene::Island, 7).unwrap();
+        for instance in &world.instances {
+            let name = world.assets.iter().find(|a| a.root == instance.root).map_or("", |a| a.name.as_str());
+            if name.starts_with("pool ") {
+                continue;
+            }
+            let [x, _, z] = instance.position;
+            for pool in &world.terrain.pools {
+                assert!(pool.distance(x, z) > pool.radius, "{name} in {pool:?}");
+            }
+        }
+    }
+
+    #[test]
     fn only_sea_stars_stand_out() {
         for kind in Kind::ALL.into_iter().filter(|&kind| kind != Kind::Star) {
             for variant in 0..Kind::VARIANTS {
