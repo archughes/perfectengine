@@ -1,0 +1,758 @@
+//! Front end of the surfel world: an interactive window, plus headless
+//! screenshots, frame sequences and benchmarks.
+
+use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
+
+use sdl2::event::{Event, WindowEvent};
+use sdl2::keyboard::{Keycode, Mod, Scancode};
+use sdl2::mouse::MouseButton;
+
+use crate::geometry::implicit::Vec3;
+use crate::graphics::hud::glyph;
+use super::asset::SurfelAsset;
+use super::camera::Camera;
+use super::gpu::Gpu;
+use super::renderer::{DebugView, Environment, FrameStats, Quality, WorldRenderer, OVERLAY_SIZE, STAGES};
+use super::scenes::{Scene, World};
+
+pub const USAGE: &str = "\
+Surfel world: a GPU-driven, triangle-free landscape.
+
+  cargo run --release --bin world -- [key=value ...]
+
+Scene
+  scene=island|grow|stress:N|oak|birch|spruce|willow|cherry|snag|bush
+  seed=7            procedural seed
+Environment (each accepts a..b, animated across frames=N)
+  hour=16.4  season=0..4 (0 summer, 1 autumn, 2 winter, 3 spring)
+  wind=0.45  clouds=0.55  fog=0.0022  age=1 (scene=grow)
+Camera
+  at=x,y,z  look=x,y,z  fov=62  orbit=a..b (degrees around the look point)
+Output
+  size=1280x720
+  shot=out.png      render headlessly and save one image
+  frames=N movie=DIR   save N numbered images
+  bench=N           time N headless frames
+Quality and debugging
+  lod=1.0           target surfel radius in pixels
+  shadow=2048       shadow cascade resolution
+  debug=clusters|surfels|normals|albedo|occlusion
+  occlusion=off shadows=off grass=off temporal=off atomic64=off vsync=off";
+
+/// A constant, or a value swept across a frame sequence.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Sweep(f32, f32);
+
+impl Sweep {
+    fn parse(text: &str) -> Result<Self, String> {
+        let number = |part: &str| {
+            part.parse::<f32>()
+                .ok()
+                .filter(|value| value.is_finite())
+                .ok_or_else(|| format!("'{text}' is not a number or a..b range"))
+        };
+        Ok(match text.split_once("..") {
+            Some((from, to)) => Self(number(from)?, number(to)?),
+            None => {
+                let value = number(text)?;
+                Self(value, value)
+            }
+        })
+    }
+
+    fn at(self, t: f32) -> f32 {
+        self.0 + (self.1 - self.0) * t
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Options {
+    scene: Scene,
+    seed: u64,
+    size: (u32, u32),
+    hour: Sweep,
+    season: Sweep,
+    wind: Sweep,
+    clouds: Sweep,
+    fog: Sweep,
+    age: Sweep,
+    orbit: Sweep,
+    position: Option<Vec3>,
+    look: Option<Vec3>,
+    fov: Option<f32>,
+    shot: Option<PathBuf>,
+    movie: Option<PathBuf>,
+    frames: u32,
+    bench: Option<u32>,
+    quality: Quality,
+    debug: DebugView,
+    atomic64: bool,
+    vsync: bool,
+}
+
+impl Default for Options {
+    fn default() -> Self {
+        let environment = Environment::default();
+        let fixed = |value| Sweep(value, value);
+        Self {
+            scene: Scene::Island,
+            seed: 7,
+            size: (1280, 720),
+            hour: fixed(environment.hour),
+            season: fixed(environment.season),
+            wind: fixed(environment.wind),
+            clouds: fixed(environment.cloudiness),
+            fog: fixed(environment.fog),
+            age: fixed(1.0),
+            orbit: fixed(0.0),
+            position: None,
+            look: None,
+            fov: None,
+            shot: None,
+            movie: None,
+            frames: 1,
+            bench: None,
+            quality: Quality::default(),
+            debug: DebugView::None,
+            atomic64: true,
+            vsync: true,
+        }
+    }
+}
+
+impl Options {
+    /// Parses `key=value` arguments. `Ok(None)` means the user asked for help.
+    pub fn parse(arguments: impl IntoIterator<Item = String>) -> Result<Option<Self>, String> {
+        let mut options = Self::default();
+        for argument in arguments {
+            if ["help", "-h", "--help"].contains(&argument.as_str()) {
+                return Ok(None);
+            }
+            let (key, value) = argument
+                .split_once('=')
+                .ok_or_else(|| format!("Expected key=value, got '{argument}'."))?;
+            options.set(key, value).map_err(|error| format!("{key}: {error}"))?;
+        }
+        if options.movie.is_some() && options.frames < 2 {
+            return Err("movie=DIR also needs frames=N with N of at least 2.".to_owned());
+        }
+        Ok(Some(options))
+    }
+
+    fn set(&mut self, key: &str, value: &str) -> Result<(), String> {
+        fn integer<T: std::str::FromStr + PartialOrd>(text: &str, low: T, high: T) -> Result<T, String> {
+            text.parse()
+                .ok()
+                .filter(|number| *number >= low && *number <= high)
+                .ok_or_else(|| format!("'{text}' is out of range"))
+        }
+        fn switch(text: &str) -> Result<bool, String> {
+            match text {
+                "on" | "true" | "1" => Ok(true),
+                "off" | "false" | "0" => Ok(false),
+                _ => Err(format!("expected on or off, got '{text}'")),
+            }
+        }
+        fn point(text: &str) -> Result<Vec3, String> {
+            let parts: Option<Vec<f32>> = text.split(',').map(|part| part.parse().ok()).collect();
+            match parts.as_deref() {
+                Some(&[x, y, z]) if x.is_finite() && y.is_finite() && z.is_finite() => Ok(Vec3::new(x, y, z)),
+                _ => Err(format!("expected x,y,z, got '{text}'")),
+            }
+        }
+        let positive = |text: &str, low: f32, high: f32| {
+            text.parse::<f32>()
+                .ok()
+                .filter(|number| (low..=high).contains(number))
+                .ok_or_else(|| format!("expected a number from {low} to {high}, got '{text}'"))
+        };
+        match key {
+            "scene" => self.scene = Scene::parse(value)?,
+            "seed" => self.seed = integer(value, 0, u32::MAX as u64)?,
+            "size" => {
+                let (width, height) = value.split_once('x').ok_or("expected WIDTHxHEIGHT")?;
+                self.size = (integer(width, 16, 16_384)?, integer(height, 16, 16_384)?);
+            }
+            "hour" => self.hour = Sweep::parse(value)?,
+            "season" => self.season = Sweep::parse(value)?,
+            "wind" => self.wind = Sweep::parse(value)?,
+            "clouds" => self.clouds = Sweep::parse(value)?,
+            "fog" => self.fog = Sweep::parse(value)?,
+            "age" => self.age = Sweep::parse(value)?,
+            "orbit" => self.orbit = Sweep::parse(value)?,
+            "at" => self.position = Some(point(value)?),
+            "look" => self.look = Some(point(value)?),
+            "fov" => self.fov = Some(positive(value, 5.0, 140.0)?),
+            "shot" => self.shot = Some(value.into()),
+            "movie" => self.movie = Some(value.into()),
+            "frames" => self.frames = integer(value, 1, 100_000)?,
+            "bench" => self.bench = Some(integer(value, 1, 100_000)?),
+            "lod" => self.quality.lod_pixels = positive(value, 0.1, 64.0)?,
+            "shadow" => self.quality.shadow_resolution = integer(value, 64, 8192)?,
+            "occlusion" => self.quality.occlusion_culling = switch(value)?,
+            "shadows" => self.quality.shadows = switch(value)?,
+            "grass" => self.quality.grass = switch(value)?,
+            "temporal" => self.quality.temporal = switch(value)?,
+            "atomic64" => self.atomic64 = switch(value)?,
+            "vsync" => self.vsync = switch(value)?,
+            "debug" => {
+                self.debug = match value {
+                    "clusters" => DebugView::Clusters,
+                    "surfels" => DebugView::Surfels,
+                    "normals" => DebugView::Normals,
+                    "albedo" => DebugView::Albedo,
+                    "occlusion" => DebugView::Occlusion,
+                    _ => return Err(format!("unknown view '{value}'")),
+                }
+            }
+            _ => return Err("unknown option; run with 'help' for the list".to_owned()),
+        }
+        Ok(())
+    }
+
+    fn headless(&self) -> bool {
+        self.shot.is_some() || self.movie.is_some() || self.bench.is_some()
+    }
+
+    fn environment(&self, t: f32, time: f32) -> Environment {
+        Environment {
+            hour: self.hour.at(t),
+            season: self.season.at(t),
+            wind: self.wind.at(t),
+            cloudiness: self.clouds.at(t),
+            fog: self.fog.at(t),
+            time,
+            ..Environment::default()
+        }
+    }
+
+    fn camera(&self, world: &World) -> Camera {
+        let mut camera = world.camera;
+        if let Some(position) = self.position {
+            camera.position = position;
+        }
+        if let Some(target) = self.look {
+            camera = Camera::looking_at(camera.position, target, 60.0);
+            camera.fov = world.camera.fov;
+        }
+        if let Some(fov) = self.fov {
+            camera.fov = fov.to_radians();
+        }
+        camera
+    }
+
+    /// Point the orbit turns around: `look`, or whatever stands at the origin
+    /// of single-tree scenes, or a spot ahead of the camera.
+    fn pivot(&self, world: &World, camera: &Camera) -> Vec3 {
+        self.look.unwrap_or_else(|| {
+            let (_, _, forward) = camera.basis();
+            let distance = match world.instances.as_slice() {
+                [only] => (Vec3::new(only.position[0], only.position[1], only.position[2]) - camera.position).length(),
+                _ => 24.0,
+            };
+            camera.position + forward * distance
+        })
+    }
+
+    fn orbit(&self, world: &World, t: f32) -> Camera {
+        let camera = self.camera(world);
+        let angle = self.orbit.at(t).to_radians();
+        if angle == 0.0 {
+            return camera;
+        }
+        let pivot = self.pivot(world, &camera);
+        let arm = camera.position - pivot;
+        let (sin, cos) = angle.sin_cos();
+        let swung = Vec3::new(arm.x * cos - arm.z * sin, arm.y, arm.x * sin + arm.z * cos);
+        let mut turned = Camera::looking_at(pivot + swung, pivot, 60.0);
+        turned.fov = camera.fov;
+        turned.collide(&world.terrain, false);
+        turned
+    }
+}
+
+pub async fn run(options: Options) -> Result<(), String> {
+    let world = World::build(&options.scene, options.seed)?;
+    if options.headless() {
+        headless(&options, &world).await
+    } else {
+        interactive(&options, &world).await
+    }
+}
+
+fn describe(gpu: &Gpu) -> String {
+    let info = gpu.adapter.get_info();
+    format!(
+        "{} ({:?}), {} visibility atomics",
+        info.name,
+        info.device_type,
+        if gpu.atomic64 { "64-bit" } else { "two-pass 32-bit" },
+    )
+}
+
+async fn headless(options: &Options, world: &World) -> Result<(), String> {
+    let gpu = Gpu::new(&Gpu::instance(), None, options.atomic64).await?;
+    println!("ADAPTER: {}", describe(&gpu));
+    let mut renderer = WorldRenderer::new(gpu, world, options.size.0, options.size.1, options.quality)?;
+    renderer.debug = options.debug;
+    if let Some(frames) = options.bench {
+        return benchmark(options, world, &mut renderer, frames);
+    }
+    let frame = |renderer: &mut WorldRenderer, t: f32, time: f32| {
+        let encoder = renderer.render(&options.orbit(world, t), &options.environment(t, time), false);
+        renderer.submit(encoder);
+        renderer.wait();
+    };
+    // Enough frames for the temporal filter to gather its whole jitter pattern.
+    let warm_up = if options.quality.temporal && options.debug == DebugView::None { 24 } else { 2 };
+    set_age(&renderer, world, options.age.0);
+    for index in 0..warm_up {
+        frame(&mut renderer, 0.0, 10.0 + (index as f32 - warm_up as f32) / 60.0);
+    }
+    if let Some(path) = &options.shot {
+        save(path, &renderer)?;
+        println!("SAVED {}", path.display());
+    }
+    if let Some(directory) = &options.movie {
+        std::fs::create_dir_all(directory).map_err(|error| format!("{}: {error}", directory.display()))?;
+        for index in 0..options.frames {
+            let t = index as f32 / (options.frames - 1) as f32;
+            if options.age.0 != options.age.1 {
+                set_age(&renderer, world, options.age.at(t));
+            }
+            // Two sub-steps per saved frame feed the temporal filter.
+            frame(&mut renderer, t, 10.0 + (index as f32 - 0.5) / 30.0);
+            frame(&mut renderer, t, 10.0 + index as f32 / 30.0);
+            save(&directory.join(format!("{index:05}.png")), &renderer)?;
+        }
+        println!("SAVED {} frames to {}", options.frames, directory.display());
+    }
+    Ok(())
+}
+
+fn save(path: &Path, renderer: &WorldRenderer) -> Result<(), String> {
+    let (width, height) = renderer.size();
+    let pixels = renderer.read_image()?;
+    let rgb: Vec<u8> = pixels.chunks_exact(4).flat_map(|p| [p[0], p[1], p[2]]).collect();
+    image::save_buffer(path, &rgb, width, height, image::ExtendedColorType::Rgb8)
+        .map_err(|error| format!("{}: {error}", path.display()))
+}
+
+fn grow(world: &World, age: f32) -> Option<SurfelAsset> {
+    let (skeleton, _) = world.growth.as_ref()?;
+    Some(SurfelAsset::build("oak", skeleton.at_age(age.clamp(0.01, 1.0)).skin()))
+}
+
+fn set_age(renderer: &WorldRenderer, world: &World, age: f32) {
+    if let (Some(asset), Some((_, slot))) = (grow(world, age), &world.growth) {
+        renderer.update_asset(&world.assets[*slot], &asset);
+    }
+}
+
+fn benchmark(options: &Options, world: &World, renderer: &mut WorldRenderer, frames: u32) -> Result<(), String> {
+    set_age(renderer, world, options.age.0);
+    let mut samples = Vec::new();
+    let mut stages = Vec::new();
+    let mut last = FrameStats::default();
+    let warm_up = 3;
+    for index in 0..frames + warm_up {
+        let t = index.saturating_sub(warm_up) as f32 / (frames.max(2) - 1) as f32;
+        let started = Instant::now();
+        let encoder = renderer.render(&options.orbit(world, t), &options.environment(t, index as f32 / 30.0), false);
+        renderer.submit(encoder);
+        renderer.wait();
+        if index >= warm_up {
+            samples.push(started.elapsed().as_secs_f64() * 1000.0);
+            last = renderer.stats();
+            stages.extend(last.stage_ms);
+        }
+    }
+    samples.sort_by(f64::total_cmp);
+    let median = |values: &mut Vec<f32>| {
+        values.sort_by(f32::total_cmp);
+        values.get(values.len() / 2).copied().unwrap_or(0.0)
+    };
+    println!(
+        "BENCH {} {}x{}: median {:.2} ms, p95 {:.2} ms over {frames} frames",
+        world.name, options.size.0, options.size.1,
+        samples[samples.len() / 2],
+        samples[(samples.len() * 95 / 100).min(samples.len() - 1)],
+    );
+    println!(
+        "  {} instances, {:.3} billion virtual surfels; drew {} + {} clusters (up to {} surfels), {} deferred, shadows {:?}{}",
+        world.instances.len(),
+        world.virtual_surfels() as f64 / 1.0e9,
+        last.clusters[0], last.clusters[1], last.splats(), last.deferred, last.shadow_clusters,
+        if last.overflowed() { "; QUEUE OVERFLOW" } else { "" },
+    );
+    for (index, name) in STAGES.iter().enumerate().take_while(|_| !stages.is_empty()) {
+        println!("  {name:<14} {:>8.2} ms", median(&mut stages.iter().map(|stage| stage[index]).collect()));
+    }
+    Ok(())
+}
+
+/// Regrows a tree on a worker thread so the window never stalls.
+struct Gardener {
+    requests: flume::Sender<f32>,
+    results: flume::Receiver<SurfelAsset>,
+    busy: bool,
+}
+
+impl Gardener {
+    fn hire(world: &World) -> Option<Self> {
+        let (skeleton, _) = world.growth.clone()?;
+        let (requests, inbox) = flume::bounded::<f32>(1);
+        let (outbox, results) = flume::bounded(1);
+        std::thread::spawn(move || {
+            for age in inbox {
+                let asset = SurfelAsset::build("oak", skeleton.at_age(age.clamp(0.01, 1.0)).skin());
+                if outbox.send(asset).is_err() {
+                    break;
+                }
+            }
+        });
+        Some(Self { requests, results, busy: false })
+    }
+
+    fn request(&mut self, age: f32) {
+        self.busy = self.busy || self.requests.try_send(age).is_ok();
+    }
+
+    fn collect(&mut self) -> Option<SurfelAsset> {
+        let asset = self.results.try_recv().ok()?;
+        self.busy = false;
+        Some(asset)
+    }
+}
+
+struct Overlay {
+    pixels: Vec<u8>,
+}
+
+impl Overlay {
+    fn new() -> Self {
+        Self { pixels: vec![0; (OVERLAY_SIZE[0] * OVERLAY_SIZE[1] * 4) as usize] }
+    }
+
+    fn text(&mut self, lines: &[String]) -> &[u8] {
+        self.pixels.fill(0);
+        let widest = lines.iter().map(|line| line.chars().count()).max().unwrap_or(0) as u32;
+        let (width, height) = ((widest * 8 + 12).min(OVERLAY_SIZE[0]), (lines.len() as u32 * 14 + 10).min(OVERLAY_SIZE[1]));
+        if lines.is_empty() {
+            return &self.pixels;
+        }
+        for y in 0..height {
+            for x in 0..width {
+                self.put(x, y, [8, 12, 16, 150]);
+            }
+        }
+        for (row, line) in lines.iter().enumerate() {
+            for (column, character) in line.chars().enumerate() {
+                for (y, bits) in glyph(character).into_iter().enumerate() {
+                    for x in (0..3).filter(|x| bits & (1 << (2 - x)) != 0) {
+                        for (dx, dy) in [(0, 0), (1, 0), (0, 1), (1, 1)] {
+                            self.put(
+                                6 + column as u32 * 8 + x * 2 + dx,
+                                6 + row as u32 * 14 + y as u32 * 2 + dy,
+                                [236, 240, 228, 255],
+                            );
+                        }
+                    }
+                }
+            }
+        }
+        &self.pixels
+    }
+
+    fn put(&mut self, x: u32, y: u32, color: [u8; 4]) {
+        if x < OVERLAY_SIZE[0] && y < OVERLAY_SIZE[1] {
+            let at = ((y * OVERLAY_SIZE[0] + x) * 4) as usize;
+            self.pixels[at..at + 4].copy_from_slice(&color);
+        }
+    }
+}
+
+const HELP: [&str; 12] = [
+    "",
+    "CLICK: MOUSE LOOK   ESC: RELEASE, THEN QUIT",
+    "WASD: MOVE   SPACE/C: UP/DOWN   SHIFT: FAST",
+    "F: WALK/FLY   R: RESET VIEW",
+    "[ ]: TIME OF DAY   , .: SEASON   - =: WIND",
+    "; ': CLOUDS   T: TIME-LAPSE   P: PAUSE",
+    "V: DEBUG VIEW   1 2: DETAIL",
+    "O: OCCLUSION   L: SHADOWS   G: GRASS",
+    "N: REPLAY GROWTH (SCENE=GROW)",
+    "F2: SCREENSHOT",
+    "TAB: THIS PANEL",
+    "",
+];
+
+async fn interactive(options: &Options, world: &World) -> Result<(), String> {
+    let sdl = sdl2::init()?;
+    let window = sdl
+        .video()?
+        .window("Perfect Engine: Surfel World", options.size.0, options.size.1)
+        .position_centered()
+        .resizable()
+        .vulkan()
+        .build()
+        .map_err(|error| error.to_string())?;
+    let instance = Gpu::instance();
+    // SAFETY: the surface is dropped before the window at the end of this scope.
+    let surface = unsafe {
+        let target = wgpu::SurfaceTargetUnsafe::from_window(&window).map_err(|error| error.to_string())?;
+        instance.create_surface_unsafe(target).map_err(|error| error.to_string())?
+    };
+    let gpu = Gpu::new(&instance, Some(&surface), options.atomic64).await?;
+    println!("ADAPTER: {}", describe(&gpu));
+    let capabilities = surface.get_capabilities(&gpu.adapter);
+    if !capabilities.usages.contains(wgpu::TextureUsages::COPY_DST) {
+        return Err("This window system cannot receive buffer copies; use shot= or movie= instead.".to_owned());
+    }
+    use wgpu::TextureFormat::{Bgra8Unorm, Bgra8UnormSrgb, Rgba8Unorm, Rgba8UnormSrgb};
+    // The image is already sRGB-encoded and copied as raw bytes, so the plain
+    // and sRGB variants of a format behave identically.
+    let format = [Bgra8Unorm, Rgba8Unorm, Bgra8UnormSrgb, Rgba8UnormSrgb]
+        .into_iter()
+        .find(|format| capabilities.formats.contains(format))
+        .ok_or("The window offers no 8-bit colour format.")?;
+    let bgra = matches!(format, Bgra8Unorm | Bgra8UnormSrgb);
+    let mut configuration = wgpu::SurfaceConfiguration {
+        usage: wgpu::TextureUsages::COPY_DST,
+        format,
+        width: options.size.0,
+        height: options.size.1,
+        present_mode: if options.vsync { wgpu::PresentMode::AutoVsync } else { wgpu::PresentMode::AutoNoVsync },
+        desired_maximum_frame_latency: 2,
+        alpha_mode: capabilities.alpha_modes[0],
+        view_formats: vec![],
+    };
+    let mut renderer = WorldRenderer::new(gpu, world, options.size.0, options.size.1, options.quality)?;
+    renderer.debug = options.debug;
+    surface.configure(&renderer.gpu.device, &configuration);
+
+    let mut events = sdl.event_pump()?;
+    let mouse = sdl.mouse();
+    let mut camera = options.orbit(world, 0.0);
+    let mut environment = options.environment(0.0, 0.0);
+    let mut velocity = Vec3::ZERO;
+    let (mut walking, mut paused, mut lapse, mut captured, mut help) = (false, false, false, false, true);
+    let mut gardener = Gardener::hire(world);
+    let mut age = if gardener.is_some() { 0.02 } else { 1.0 };
+    let mut full_grown = false;
+    let mut overlay = Overlay::new();
+    let mut previous = Instant::now();
+    let mut overlay_due = Duration::ZERO;
+    let mut smoothed = 1.0 / 60.0;
+    let mut screenshots = 0;
+
+    'running: loop {
+        let now = Instant::now();
+        let elapsed = now - previous;
+        previous = now;
+        let step = elapsed.as_secs_f32().min(0.1);
+        smoothed += (elapsed.as_secs_f32() - smoothed) * 0.08;
+
+        let mut resized = false;
+        let mut capture = false;
+        for event in events.poll_iter() {
+            match event {
+                Event::Quit { .. } => break 'running,
+                Event::Window { win_event: WindowEvent::SizeChanged(..), .. } => resized = true,
+                Event::MouseButtonDown { mouse_btn: MouseButton::Left, .. } => {
+                    captured = true;
+                    mouse.set_relative_mouse_mode(true);
+                }
+                Event::MouseMotion { xrel, yrel, .. } if captured => {
+                    let sensitivity = camera.fov * 0.0022;
+                    camera.turn(xrel as f32 * sensitivity, -yrel as f32 * sensitivity);
+                }
+                Event::KeyDown { keycode: Some(key), repeat: false, .. } => {
+                    let mut quality = renderer.quality;
+                    match key {
+                        Keycode::Escape if captured => {
+                            captured = false;
+                            mouse.set_relative_mouse_mode(false);
+                        }
+                        Keycode::Escape => break 'running,
+                        Keycode::Tab => help = !help,
+                        Keycode::F => walking = !walking,
+                        Keycode::P => paused = !paused,
+                        Keycode::T => lapse = !lapse,
+                        Keycode::R => {
+                            camera = options.orbit(world, 0.0);
+                            renderer.cut();
+                        }
+                        Keycode::V => renderer.debug = renderer.debug.next(),
+                        Keycode::O => quality.occlusion_culling = !quality.occlusion_culling,
+                        Keycode::L => quality.shadows = !quality.shadows,
+                        Keycode::G => quality.grass = !quality.grass,
+                        Keycode::NUM_1 => quality.lod_pixels = (quality.lod_pixels * 1.25).min(16.0),
+                        Keycode::NUM_2 => quality.lod_pixels = (quality.lod_pixels / 1.25).max(0.4),
+                        Keycode::N => (age, full_grown) = (0.02, false),
+                        Keycode::F2 => capture = true,
+                        _ => {}
+                    }
+                    renderer.set_quality(quality)?;
+                }
+                _ => {}
+            }
+        }
+
+        let keys = events.keyboard_state();
+        let axis = |positive, negative| {
+            keys.is_scancode_pressed(positive) as i32 as f32 - keys.is_scancode_pressed(negative) as i32 as f32
+        };
+        let fast = sdl.keyboard().mod_state().intersects(Mod::LSHIFTMOD | Mod::RSHIFTMOD);
+        let speed = match (walking, fast) {
+            (true, false) => 2.4,
+            (true, true) => 6.0,
+            (false, false) => 9.0,
+            (false, true) => 60.0,
+        };
+        let wish = Vec3::new(
+            axis(Scancode::D, Scancode::A),
+            if walking { 0.0 } else { axis(Scancode::Space, Scancode::C) },
+            axis(Scancode::W, Scancode::S),
+        ) * speed;
+        velocity = velocity + (wish - velocity) * (1.0 - (-step * 9.0).exp());
+        camera.travel(velocity * step);
+        camera.collide(&world.terrain, walking);
+
+        environment.hour = (environment.hour
+            + axis(Scancode::RightBracket, Scancode::LeftBracket) * step * 1.5
+            + if lapse { step * 0.6 } else { 0.0 }).rem_euclid(24.0);
+        environment.season = (environment.season
+            + axis(Scancode::Period, Scancode::Comma) * step * 0.35
+            + if lapse { step * 0.05 } else { 0.0 }).rem_euclid(4.0);
+        environment.wind = (environment.wind + axis(Scancode::Equals, Scancode::Minus) * step * 0.6).clamp(0.0, 2.0);
+        environment.cloudiness =
+            (environment.cloudiness + axis(Scancode::Apostrophe, Scancode::Semicolon) * step * 0.4).clamp(0.0, 1.0);
+        if !paused {
+            environment.time += step;
+        }
+
+        if let (Some(gardener), Some((_, slot))) = (&mut gardener, &world.growth) {
+            if let Some(asset) = gardener.collect() {
+                renderer.update_asset(&world.assets[*slot], &asset);
+            }
+            if !full_grown && !gardener.busy {
+                gardener.request(age);
+                full_grown = age >= 1.0;
+                age = (age + step * 0.09).min(1.0);
+            }
+        }
+
+        if resized {
+            let (width, height) = window.vulkan_drawable_size();
+            if width >= 16 && height >= 16 {
+                renderer.resize(width, height)?;
+                (configuration.width, configuration.height) = (width, height);
+                surface.configure(&renderer.gpu.device, &configuration);
+            }
+        }
+        overlay_due = overlay_due.saturating_sub(elapsed);
+        if overlay_due.is_zero() {
+            overlay_due = Duration::from_millis(250);
+            let lines = if help {
+                status(&renderer, world, &environment, smoothed, walking)
+            } else {
+                Vec::new()
+            };
+            renderer.set_overlay(overlay.text(&lines));
+        }
+
+        let frame = match surface.get_current_texture() {
+            Ok(frame) => frame,
+            Err(wgpu::SurfaceError::Outdated | wgpu::SurfaceError::Lost) => {
+                surface.configure(&renderer.gpu.device, &configuration);
+                continue;
+            }
+            Err(wgpu::SurfaceError::Timeout) => continue,
+            Err(error) => return Err(format!("The window surface failed: {error}")),
+        };
+        let mut encoder = renderer.render(&camera, &environment, bgra);
+        renderer.copy_to_texture(&mut encoder, &frame.texture);
+        renderer.submit(encoder);
+        frame.present();
+        if capture {
+            screenshots += 1;
+            let path = PathBuf::from(format!("surfel-world-{screenshots:03}.png"));
+            let encoder = renderer.render(&camera, &environment, false);
+            renderer.submit(encoder);
+            save(&path, &renderer)?;
+            println!("SAVED {}", path.display());
+        }
+    }
+    renderer.wait();
+    drop(surface);
+    drop(window);
+    Ok(())
+}
+
+fn status(renderer: &WorldRenderer, world: &World, environment: &Environment, seconds: f32, walking: bool) -> Vec<String> {
+    let stats = renderer.stats();
+    let (width, height) = renderer.size();
+    let season = ["SUMMER", "AUTUMN", "WINTER", "SPRING"][(environment.season + 0.5).rem_euclid(4.0) as usize % 4];
+    let mut lines = vec![
+        format!("{:.1} FPS  {:.1} MS  {width}X{height}", 1.0 / seconds.max(1.0e-4), seconds * 1000.0),
+        format!("{:.2} BILLION VIRTUAL SURFELS", world.virtual_surfels() as f64 / 1.0e9),
+        format!("{:.2} M SPLATTED  {} + {} CLUSTERS", stats.splats() as f64 / 1.0e6, stats.clusters[0], stats.clusters[1]),
+    ];
+    if let Some(stages) = stats.stage_ms {
+        lines.push(format!("GPU {:.1} MS: SHADOW {:.1} SPLAT {:.1} LIGHT {:.1}",
+            stages.iter().sum::<f32>(), stages[1], stages[2] + stages[4], stages[6]));
+    }
+    if stats.overflowed() {
+        lines.push("CLUSTER QUEUE FULL: PRESS 1 TO LOWER DETAIL".to_owned());
+    }
+    lines.push(format!(
+        "{:02}:{:02}  {season}  WIND {:.1}  CLOUDS {:.1}  {}",
+        environment.hour as u32, (environment.hour.fract() * 60.0) as u32,
+        environment.wind, environment.cloudiness, if walking { "WALK" } else { "FLY" },
+    ));
+    lines.extend(HELP.iter().map(|line| line.to_string()));
+    lines
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn parse(text: &str) -> Result<Option<Options>, String> {
+        Options::parse(text.split_whitespace().map(str::to_owned))
+    }
+
+    #[test]
+    fn options_accept_constants_and_sweeps() {
+        let options = parse("scene=stress:5000 hour=5..21 season=1 size=640x360 occlusion=off frames=10 movie=x")
+            .unwrap()
+            .unwrap();
+        assert_eq!(options.scene, Scene::Stress(5000));
+        assert_eq!(options.hour, Sweep(5.0, 21.0));
+        assert_eq!(options.hour.at(0.5), 13.0);
+        assert_eq!(options.season, Sweep(1.0, 1.0));
+        assert_eq!(options.size, (640, 360));
+        assert!(!options.quality.occlusion_culling && options.headless());
+    }
+
+    #[test]
+    fn bad_options_are_rejected_with_the_key_name() {
+        for text in ["hour=noon", "size=640", "size=0x9", "lod=0", "occlusion=maybe", "warp=9", "at=1,2", "scene=moon"] {
+            let key = text.split('=').next().unwrap();
+            assert!(parse(text).unwrap_err().starts_with(key), "{text}");
+        }
+        assert!(parse("island").is_err());
+        assert!(parse("movie=x").is_err());
+        assert_eq!(parse("help"), Ok(None));
+    }
+
+    #[test]
+    fn overlay_text_stays_inside_its_texture() {
+        let mut overlay = Overlay::new();
+        let lines = vec!["W".repeat(200); 60];
+        assert_eq!(overlay.text(&lines).len(), (OVERLAY_SIZE[0] * OVERLAY_SIZE[1] * 4) as usize);
+        assert!(overlay.text(&[]).iter().all(|&byte| byte == 0));
+    }
+}

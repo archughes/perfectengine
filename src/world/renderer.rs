@@ -1,0 +1,1392 @@
+//! GPU-driven surfel world renderer.
+//!
+//! Frame outline, all of it compute:
+//!
+//! 1. Three sun-shadow cascades: LOD traversal, then depth splats.
+//! 2. Main view phase 1: traverse, testing clusters against last frame's
+//!    hierarchical depth; splat survivors; rebuild the depth hierarchy.
+//! 3. Main view phase 2: re-test only what phase 1 rejected, now against this
+//!    frame's depth; splat whatever was wrongly rejected.
+//! 4. Resolve surfel identities to a G-buffer, light it, resolve temporally,
+//!    add bloom, tone-map, and pack the image for copy or readback.
+
+use std::sync::{Arc, Mutex};
+
+use wesl_core::include_wesl;
+
+use crate::geometry::implicit::Vec3;
+use super::asset::SurfelAsset;
+use super::camera::Camera;
+use super::gpu::{Gpu, Slot};
+use super::noise::cloud_volume;
+use super::scenes::{AssetSlot, World};
+
+const CASCADES: usize = 3;
+const CASCADE_RADII: [f32; CASCADES] = [17.0, 75.0, 520.0];
+const HZB_LEVELS: usize = 12;
+const VIEW_ORTHO: u32 = 1;
+const VIEW_GRASS: u32 = 2;
+const VIEW_SWEEP: u32 = 4;
+/// The widest cascade is redrawn this often; its casters are hundreds of
+/// metres away and the sun moves slowly.
+const FAR_CASCADE_INTERVAL: u32 = 8;
+const QUEUE_CAPACITY: u64 = 1 << 20;
+const QUEUE_BYTES: u64 = 16 + QUEUE_CAPACITY * 8;
+/// Uniform slots are spaced by the largest alignment Vulkan may demand.
+const UNIFORM_STRIDE: u64 = 256;
+pub const OVERLAY_SIZE: [u32; 2] = [560, 300];
+const BLOOM_LEVELS: usize = 5;
+
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default)]
+struct ViewUniform {
+    right: [f32; 4],
+    up: [f32; 4],
+    forward: [f32; 4],
+    position: [f32; 4],
+    prev_right: [f32; 4],
+    prev_up: [f32; 4],
+    prev_forward: [f32; 4],
+    prev_position: [f32; 4],
+    size: [f32; 4],
+    jitter: [f32; 4],
+    lod: [f32; 4],
+    cull: [f32; 4],
+    flags: [u32; 4],
+}
+
+unsafe impl bytemuck::Zeroable for ViewUniform {}
+unsafe impl bytemuck::Pod for ViewUniform {}
+
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default)]
+struct GlobalUniform {
+    light_direction: [f32; 4],
+    light_color: [f32; 4],
+    sun_direction: [f32; 4],
+    wind: [f32; 4],
+    terrain: [f32; 4],
+    ground: [f32; 4],
+    season: [f32; 4],
+    counts: [u32; 4],
+    bound_levels: [[u32; 4]; 3],
+    hzb_levels: [[u32; 4]; HZB_LEVELS],
+}
+
+unsafe impl bytemuck::Zeroable for GlobalUniform {}
+unsafe impl bytemuck::Pod for GlobalUniform {}
+
+/// Sun, sky, weather and season. Everything is animatable.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Environment {
+    /// Local solar time in hours; 6 is sunrise, 12 noon, 18 sunset.
+    pub hour: f32,
+    /// 0 midsummer, 1 autumn, 2 midwinter, 3 spring, wrapping at 4.
+    pub season: f32,
+    pub wind: f32,
+    pub wind_heading: f32,
+    pub cloudiness: f32,
+    pub fog: f32,
+    pub time: f32,
+}
+
+impl Default for Environment {
+    fn default() -> Self {
+        Self {
+            hour: 16.4,
+            season: 0.0,
+            wind: 0.45,
+            wind_heading: 0.7,
+            cloudiness: 0.55,
+            fog: 0.0022,
+            time: 0.0,
+        }
+    }
+}
+
+struct SeasonLook {
+    autumn: f32,
+    spring: f32,
+    snow: f32,
+    leaves: f32,
+}
+
+impl Environment {
+    fn sun_direction(&self) -> Vec3 {
+        let angle = (self.hour - 6.0) / 12.0 * std::f32::consts::PI;
+        // A mid-latitude arc: the sun never passes straight overhead.
+        Vec3::new(angle.cos(), angle.sin() * 0.82, angle.sin() * 0.57 + 0.12).normalized_or(Vec3::new(0.0, 1.0, 0.0))
+    }
+
+    fn season_look(&self) -> SeasonLook {
+        let s = self.season.rem_euclid(4.0);
+        let ramp = |low: f32, high: f32| super::noise::smoothstep(low, high, s);
+        SeasonLook {
+            autumn: ramp(0.35, 1.15) * (1.0 - ramp(2.4, 2.6)),
+            spring: ramp(2.55, 2.9) * (1.0 - ramp(3.5, 4.0)),
+            snow: ramp(1.55, 2.0) * (1.0 - ramp(2.3, 2.7)),
+            leaves: 1.0 - 0.94 * ramp(1.05, 1.75) * (1.0 - ramp(2.55, 3.1)),
+        }
+    }
+}
+
+/// Knobs that trade image quality for speed.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Quality {
+    /// Clusters refine until their surfels project below this many pixels.
+    pub lod_pixels: f32,
+    pub shadow_resolution: u32,
+    pub shadow_lod_pixels: f32,
+    pub occlusion_culling: bool,
+    pub shadows: bool,
+    pub grass: bool,
+    pub temporal: bool,
+}
+
+impl Default for Quality {
+    fn default() -> Self {
+        Self {
+            lod_pixels: 1.0,
+            shadow_resolution: 2048,
+            shadow_lod_pixels: 3.5,
+            occlusion_culling: true,
+            shadows: true,
+            grass: true,
+            temporal: true,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum DebugView {
+    #[default]
+    None,
+    Clusters,
+    Surfels,
+    Normals,
+    Albedo,
+    Occlusion,
+}
+
+impl DebugView {
+    pub fn next(self) -> Self {
+        match self {
+            Self::None => Self::Clusters,
+            Self::Clusters => Self::Surfels,
+            Self::Surfels => Self::Normals,
+            Self::Normals => Self::Albedo,
+            Self::Albedo => Self::Occlusion,
+            Self::Occlusion => Self::None,
+        }
+    }
+}
+
+pub const STAGES: [&str; 8] = [
+    "sky", "shadows", "cull+splat", "depth pyramid", "disocclusion", "resolve", "lighting", "post",
+];
+
+/// Counters from a recently completed frame.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct FrameStats {
+    pub clusters: [u32; 2],
+    pub deferred: u32,
+    pub shadow_clusters: [u32; CASCADES],
+    /// Milliseconds per entry of [`STAGES`]; None without timestamp queries.
+    pub stage_ms: Option<[f32; STAGES.len()]>,
+}
+
+impl FrameStats {
+    /// Upper bound: clusters are up to 64 surfels, most of them exactly 64.
+    pub fn splats(&self) -> u64 {
+        (self.clusters[0] as u64 + self.clusters[1] as u64) * 64
+    }
+
+    pub fn overflowed(&self) -> bool {
+        let limit = QUEUE_CAPACITY as u32;
+        self.clusters.iter().chain(&self.shadow_clusters).chain([&self.deferred]).any(|&count| count > limit)
+    }
+}
+
+struct Queues {
+    ping: wgpu::Buffer,
+    pong: wgpu::Buffer,
+    visible: [wgpu::Buffer; 2],
+    visible_shadow: wgpu::Buffer,
+    deferred: wgpu::Buffer,
+    scratch: wgpu::Buffer,
+    /// Pristine headers: 16 bytes for traversal queues, 16 for visible lists.
+    templates: wgpu::Buffer,
+}
+
+struct SceneBuffers {
+    nodes: wgpu::Buffer,
+    surfels: wgpu::Buffer,
+    bind_group: wgpu::BindGroup,
+    instance_count: u32,
+    root_tiles: u32,
+    terrain: [f32; 4],
+    smallest_cell: f32,
+    bound_levels: [[u32; 4]; 3],
+    grass_distance: f32,
+    traversal_levels: usize,
+}
+
+struct Layouts {
+    scene: wgpu::BindGroupLayout,
+    traverse: wgpu::BindGroupLayout,
+    splat: wgpu::BindGroupLayout,
+    hzb: wgpu::BindGroupLayout,
+    resolve: wgpu::BindGroupLayout,
+    sky_lut: wgpu::BindGroupLayout,
+    sky_ambient: wgpu::BindGroupLayout,
+    shade: wgpu::BindGroupLayout,
+    temporal: wgpu::BindGroupLayout,
+    bloom_down: wgpu::BindGroupLayout,
+    bloom_up: wgpu::BindGroupLayout,
+    present: wgpu::BindGroupLayout,
+}
+
+struct Kernels {
+    seed: wgpu::ComputePipeline,
+    expand: wgpu::ComputePipeline,
+    /// One pipeline with 64-bit atomics, otherwise depth then identity.
+    splat: Vec<wgpu::ComputePipeline>,
+    splat_shadow: wgpu::ComputePipeline,
+    hzb: wgpu::ComputePipeline,
+    resolve: wgpu::ComputePipeline,
+    sky_lut: wgpu::ComputePipeline,
+    sky_ambient: wgpu::ComputePipeline,
+    shade: wgpu::ComputePipeline,
+    temporal: wgpu::ComputePipeline,
+    bloom_down: wgpu::ComputePipeline,
+    bloom_up: wgpu::ComputePipeline,
+    present: wgpu::ComputePipeline,
+}
+
+/// Resources that depend on the output resolution or shadow resolution.
+struct Targets {
+    width: u32,
+    height: u32,
+    /// Row length of the packed image in pixels, padded for texture copies.
+    stride: u32,
+    pixels: wgpu::Buffer,
+    shadows: wgpu::Buffer,
+    packed: wgpu::Buffer,
+    hzb_levels: [[u32; 4]; HZB_LEVELS],
+    hzb_count: usize,
+    traverse_groups: TraverseGroups,
+    splat_main: [wgpu::BindGroup; 2],
+    splat_shadow: wgpu::BindGroup,
+    hzb_group: wgpu::BindGroup,
+    resolve_group: wgpu::BindGroup,
+    /// Indexed by which history texture receives this frame.
+    shade_groups: [wgpu::BindGroup; 2],
+    temporal_groups: [wgpu::BindGroup; 2],
+    present_groups: [wgpu::BindGroup; 2],
+    bloom_down_groups: [Vec<wgpu::BindGroup>; 2],
+    bloom_up_groups: Vec<wgpu::BindGroup>,
+    bloom_sizes: Vec<[u32; 2]>,
+}
+
+/// Bind groups for one traversal: seed/pong-to-ping and ping-to-pong.
+struct TraversePair {
+    to_ping: wgpu::BindGroup,
+    to_pong: wgpu::BindGroup,
+}
+
+struct TraverseGroups {
+    shadow: TraversePair,
+    first: TraversePair,
+    second: TraversePair,
+    /// Consumes the deferred queue at the start of phase 2.
+    retry: wgpu::BindGroup,
+}
+
+const QUERY_COUNT: u32 = STAGES.len() as u32 + 1;
+const STATS_WORDS: u64 = 4 * 6;
+
+struct StatsReadback {
+    staging: wgpu::Buffer,
+    queries: Option<(wgpu::QuerySet, wgpu::Buffer)>,
+    period: f32,
+    state: Arc<Mutex<ReadbackState>>,
+    latest: FrameStats,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ReadbackState {
+    Idle,
+    Pending,
+    Ready,
+}
+
+pub struct WorldRenderer {
+    pub gpu: Gpu,
+    pub quality: Quality,
+    pub debug: DebugView,
+    layouts: Layouts,
+    kernels: Kernels,
+    queues: Queues,
+    scene: SceneBuffers,
+    targets: Targets,
+    globals: wgpu::Buffer,
+    views: wgpu::Buffer,
+    cascades: wgpu::Buffer,
+    stages: wgpu::Buffer,
+    ambient: wgpu::Buffer,
+    sky_lut_group: wgpu::BindGroup,
+    sky_ambient_group: wgpu::BindGroup,
+    sky: wgpu::TextureView,
+    clouds: wgpu::TextureView,
+    overlay: wgpu::TextureView,
+    linear_clamp: wgpu::Sampler,
+    linear_repeat: wgpu::Sampler,
+    previous: Option<ViewUniform>,
+    cascade_views: [ViewUniform; CASCADES],
+    cascade_dirty: [bool; CASCADES],
+    frame: u32,
+    stats: StatsReadback,
+}
+
+/// Slots inside the `stages` uniform buffer. They never change after creation
+/// except for the last two, which depend on the output size and history.
+const STAGE_OCCLUSION: u64 = 0; // 0, 1, 2
+const STAGE_PHASE: u64 = 3; // 0, 1
+const STAGE_HZB: u64 = 5; // 0..HZB_LEVELS
+const STAGE_TEMPORAL: u64 = STAGE_HZB + HZB_LEVELS as u64;
+const STAGE_PRESENT: u64 = STAGE_TEMPORAL + 1;
+const STAGE_COUNT: u64 = STAGE_PRESENT + 1;
+
+const SKY_SIZE: [u32; 2] = [192, 128];
+const HDR: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
+
+impl WorldRenderer {
+    pub fn new(gpu: Gpu, world: &World, width: u32, height: u32, quality: Quality) -> Result<Self, String> {
+        let layouts = create_layouts(&gpu);
+        let kernels = create_kernels(&gpu, &layouts);
+        let copyable = wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST;
+        let globals = gpu.buffer("World Globals", size_of::<GlobalUniform>() as u64, copyable);
+        let views = gpu.buffer("World Views", UNIFORM_STRIDE * (1 + CASCADES as u64), copyable);
+        let cascades = gpu.buffer("Shadow Cascades", (size_of::<ViewUniform>() * CASCADES) as u64, copyable);
+        let stages = gpu.buffer("Stage Parameters", UNIFORM_STRIDE * STAGE_COUNT, copyable);
+        let ambient = gpu.buffer("Ambient Cube", 8 * 16, wgpu::BufferUsages::STORAGE);
+        for value in 0..3u32 {
+            gpu.queue.write_buffer(&stages, (STAGE_OCCLUSION + value as u64) * UNIFORM_STRIDE, bytemuck::bytes_of(&[value, 0, 0, 0]));
+        }
+        for value in 0..2u32 {
+            gpu.queue.write_buffer(&stages, (STAGE_PHASE + value as u64) * UNIFORM_STRIDE, bytemuck::bytes_of(&[value, 0, 0, 0]));
+        }
+
+        let sampler = |mode| {
+            gpu.device.create_sampler(&wgpu::SamplerDescriptor {
+                address_mode_u: mode,
+                address_mode_v: mode,
+                address_mode_w: mode,
+                mag_filter: wgpu::FilterMode::Linear,
+                min_filter: wgpu::FilterMode::Linear,
+                ..Default::default()
+            })
+        };
+        let linear_clamp = sampler(wgpu::AddressMode::ClampToEdge);
+        let linear_repeat = sampler(wgpu::AddressMode::Repeat);
+        let sky = gpu.texture(
+            "Sky Radiance", [SKY_SIZE[0], SKY_SIZE[1], 1], HDR,
+            wgpu::TextureUsages::STORAGE_BINDING | wgpu::TextureUsages::TEXTURE_BINDING, None,
+        );
+        let clouds = gpu.texture(
+            "Cloud Volume", [64, 64, 64], wgpu::TextureFormat::Rgba8Unorm,
+            wgpu::TextureUsages::TEXTURE_BINDING, Some(&cloud_volume(64, 5)),
+        );
+        let overlay = gpu.texture(
+            "HUD Overlay", [OVERLAY_SIZE[0], OVERLAY_SIZE[1], 1], wgpu::TextureFormat::Rgba8Unorm,
+            wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+            Some(&vec![0; (OVERLAY_SIZE[0] * OVERLAY_SIZE[1] * 4) as usize]),
+        );
+        let sky_lut_group = gpu.bind("Sky LUT", &layouts.sky_lut, &[
+            (0, globals.as_entire_binding()),
+            (2, wgpu::BindingResource::TextureView(&sky)),
+        ]);
+        let sky_ambient_group = gpu.bind("Sky Ambient", &layouts.sky_ambient, &[
+            (0, globals.as_entire_binding()),
+            (1, ambient.as_entire_binding()),
+            (3, wgpu::BindingResource::TextureView(&sky)),
+            (4, wgpu::BindingResource::Sampler(&linear_clamp)),
+        ]);
+
+        let queues = create_queues(&gpu);
+        let scene = upload_scene(&gpu, &layouts, world, &globals, &views, &linear_clamp)?;
+        let stats = StatsReadback {
+            staging: gpu.buffer(
+                "Frame Statistics", STATS_WORDS * 4 + QUERY_COUNT as u64 * 8,
+                wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
+            ),
+            queries: gpu.timestamps.then(|| (
+                gpu.device.create_query_set(&wgpu::QuerySetDescriptor {
+                    label: Some("World Stage Timestamps"),
+                    count: QUERY_COUNT,
+                    ty: wgpu::QueryType::Timestamp,
+                }),
+                gpu.buffer(
+                    "Timestamp Resolve", QUERY_COUNT as u64 * 8,
+                    wgpu::BufferUsages::QUERY_RESOLVE | wgpu::BufferUsages::COPY_SRC,
+                ),
+            )),
+            period: gpu.queue.get_timestamp_period(),
+            state: Arc::new(Mutex::new(ReadbackState::Idle)),
+            latest: FrameStats::default(),
+        };
+        let shared = SharedBindings {
+            globals: &globals, views: &views, cascades: &cascades, stages: &stages, ambient: &ambient,
+            sky: &sky, clouds: &clouds, overlay: &overlay,
+            linear_clamp: &linear_clamp, linear_repeat: &linear_repeat,
+        };
+        let targets = create_targets(&gpu, &layouts, &queues, &shared, width, height, quality.shadow_resolution)?;
+        Ok(Self {
+            gpu, quality, debug: DebugView::None, layouts, kernels, queues, scene, targets,
+            globals, views, cascades, stages, ambient, sky_lut_group, sky_ambient_group,
+            sky, clouds, overlay, linear_clamp, linear_repeat,
+            previous: None,
+            cascade_views: [ViewUniform::default(); CASCADES],
+            cascade_dirty: [true; CASCADES],
+            frame: 0,
+            stats,
+        })
+    }
+
+    pub fn size(&self) -> (u32, u32) {
+        (self.targets.width, self.targets.height)
+    }
+
+    pub fn stats(&self) -> FrameStats {
+        self.stats.latest
+    }
+
+    pub fn resize(&mut self, width: u32, height: u32) -> Result<(), String> {
+        if (width, height) == self.size() {
+            return Ok(());
+        }
+        self.rebuild_targets(width, height)
+    }
+
+    pub fn set_quality(&mut self, quality: Quality) -> Result<(), String> {
+        let rebuild = quality.shadow_resolution != self.quality.shadow_resolution;
+        if quality.shadows != self.quality.shadows {
+            self.cut();
+        }
+        self.quality = quality;
+        if rebuild {
+            let (width, height) = self.size();
+            self.rebuild_targets(width, height)?;
+        }
+        Ok(())
+    }
+
+    fn rebuild_targets(&mut self, width: u32, height: u32) -> Result<(), String> {
+        let shared = SharedBindings {
+            globals: &self.globals, views: &self.views, cascades: &self.cascades, stages: &self.stages,
+            ambient: &self.ambient, sky: &self.sky, clouds: &self.clouds, overlay: &self.overlay,
+            linear_clamp: &self.linear_clamp, linear_repeat: &self.linear_repeat,
+        };
+        self.targets = create_targets(
+            &self.gpu, &self.layouts, &self.queues, &shared, width, height, self.quality.shadow_resolution,
+        )?;
+        self.previous = None;
+        Ok(())
+    }
+
+    /// Forgets temporal history, e.g. after a camera cut.
+    pub fn cut(&mut self) {
+        self.previous = None;
+    }
+
+    pub fn load_world(&mut self, world: &World) -> Result<(), String> {
+        self.scene = upload_scene(&self.gpu, &self.layouts, world, &self.globals, &self.views, &self.linear_clamp)?;
+        self.cut();
+        Ok(())
+    }
+
+    /// Rewrites one asset in place. Returns false if it does not fit its slot.
+    pub fn update_asset(&self, slot: &AssetSlot, asset: &SurfelAsset) -> bool {
+        let Some((nodes, surfels)) = World::rebase_into(slot, asset) else {
+            return false;
+        };
+        self.gpu.queue.write_buffer(&self.scene.nodes, slot.root as u64 * 48, bytemuck::cast_slice(&nodes));
+        self.gpu.queue.write_buffer(&self.scene.surfels, slot.surfel_offset as u64 * 16, bytemuck::cast_slice(&surfels));
+        true
+    }
+
+    pub fn set_overlay(&self, rgba: &[u8]) {
+        self.gpu.queue.write_texture(
+            self.overlay.texture().as_image_copy(),
+            rgba,
+            wgpu::TexelCopyBufferLayout {
+                offset: 0,
+                bytes_per_row: Some(OVERLAY_SIZE[0] * 4),
+                rows_per_image: Some(OVERLAY_SIZE[1]),
+            },
+            wgpu::Extent3d { width: OVERLAY_SIZE[0], height: OVERLAY_SIZE[1], depth_or_array_layers: 1 },
+        );
+    }
+
+    fn write_uniforms(&mut self, camera: &Camera, environment: &Environment, bgra: bool) {
+        let (width, height) = (self.targets.width as f32, self.targets.height as f32);
+        let (right, up, forward) = camera.basis();
+        let focal = height * 0.5 / (camera.fov * 0.5).tan();
+        let jitter = if self.quality.temporal && self.debug == DebugView::None {
+            [halton(self.frame % 16 + 1, 2) - 0.5, halton(self.frame % 16 + 1, 3) - 0.5]
+        } else {
+            [0.0; 2]
+        };
+        let half_x = (width * 0.5 / focal).atan();
+        let half_y = camera.fov * 0.5;
+        let mut view = ViewUniform {
+            right: xyzw(right, 0.0),
+            up: xyzw(up, 0.0),
+            forward: xyzw(forward, 0.0),
+            position: xyzw(camera.position, 0.0),
+            size: [width, height, focal, focal],
+            jitter: [jitter[0], jitter[1], 0.0, 0.0],
+            lod: [self.quality.lod_pixels, self.scene.smallest_cell, 0.0, 0.0],
+            cull: [half_x.cos(), half_x.sin(), half_y.cos(), half_y.sin()],
+            flags: [if self.quality.grass { VIEW_GRASS } else { 0 }, 0, 0, 0],
+            ..ViewUniform::default()
+        };
+        let previous = self.previous.unwrap_or(view);
+        view.prev_right = previous.right;
+        view.prev_up = previous.up;
+        view.prev_forward = previous.forward;
+        view.prev_position = previous.position;
+        view.size[3] = previous.size[2];
+        view.jitter[2] = previous.jitter[0];
+        view.jitter[3] = previous.jitter[1];
+
+        let sun = environment.sun_direction();
+        let night = super::noise::smoothstep(0.02, -0.13, sun.y);
+        // One directional light: the sun, handing over to the moon after dusk.
+        let (light, color) = if sun.y > -0.06 {
+            let air = 1.0 / (sun.y.max(0.0) + 0.045);
+            let fade = super::noise::smoothstep(-0.05, 0.035, sun.y);
+            let channel = |k: f32| 21.0 * (-k * air).exp() * fade;
+            (sun, [channel(0.055), channel(0.105), channel(0.215)])
+        } else {
+            let moon = Vec3::new(-sun.x * 0.55 + 0.25, (-sun.y).max(0.0) + 0.42, -sun.z * 0.7).normalized_or(sun);
+            (moon, [0.075 * night, 0.1 * night, 0.15 * night])
+        };
+        let look = environment.season_look();
+        let (sin, cos) = environment.wind_heading.sin_cos();
+        let global = GlobalUniform {
+            light_direction: xyzw(light, 0.0),
+            light_color: [color[0], color[1], color[2], 0.0],
+            sun_direction: xyzw(sun, night),
+            wind: [cos, sin, environment.wind, environment.time],
+            terrain: self.scene.terrain,
+            ground: [0.0, self.scene.grass_distance, look.snow, look.leaves],
+            season: [look.autumn, look.spring, environment.cloudiness, environment.fog],
+            counts: [self.scene.instance_count, self.scene.root_tiles, self.frame, self.debug as u32],
+            bound_levels: self.scene.bound_levels,
+            hzb_levels: self.targets.hzb_levels,
+        };
+        for cascade in 0..CASCADES {
+            self.cascade_dirty[cascade] = cascade < CASCADES - 1
+                || self.previous.is_none()
+                || self.frame % FAR_CASCADE_INTERVAL == 0;
+            if self.cascade_dirty[cascade] {
+                self.cascade_views[cascade] = self.cascade_view(cascade, &view, forward, light);
+            }
+        }
+
+        let queue = &self.gpu.queue;
+        queue.write_buffer(&self.globals, 0, bytemuck::bytes_of(&global));
+        queue.write_buffer(&self.views, 0, bytemuck::bytes_of(&view));
+        for (index, cascade) in self.cascade_views.iter().enumerate() {
+            queue.write_buffer(&self.views, UNIFORM_STRIDE * (index as u64 + 1), bytemuck::bytes_of(cascade));
+        }
+        queue.write_buffer(&self.cascades, 0, bytemuck::cast_slice(&self.cascade_views));
+        for level in 0..HZB_LEVELS as u32 {
+            queue.write_buffer(
+                &self.stages, (STAGE_HZB + level as u64) * UNIFORM_STRIDE,
+                bytemuck::bytes_of(&[level, self.targets.width, self.targets.height, 0]),
+            );
+        }
+        let history_valid = self.previous.is_some() && self.quality.temporal && self.debug == DebugView::None;
+        queue.write_buffer(&self.stages, STAGE_TEMPORAL * UNIFORM_STRIDE, bytemuck::bytes_of(&[history_valid as u32, 0, 0, 0]));
+        queue.write_buffer(&self.stages, STAGE_PRESENT * UNIFORM_STRIDE, bytemuck::bytes_of(&[self.targets.stride, bgra as u32, 0, 0]));
+        self.previous = Some(view);
+    }
+
+    fn cascade_view(&self, index: usize, main: &ViewUniform, forward: Vec3, light: Vec3) -> ViewUniform {
+        let eye = Vec3::new(main.position[0], main.position[1], main.position[2]);
+        let radius = CASCADE_RADII[index];
+        let resolution = self.quality.shadow_resolution as f32;
+        let scale = resolution / (radius * 2.0);
+        let ahead = Vec3::new(forward.x, 0.0, forward.z).normalized_or(Vec3::ZERO);
+        let axis = -light;
+        let right = axis.cross(Vec3::new(0.0, 1.0, 0.0)).normalized_or(Vec3::new(1.0, 0.0, 0.0));
+        let up = right.cross(axis);
+        let center = eye + ahead * (radius * 0.62);
+        // Snapping to whole texels keeps shadow edges still while walking.
+        let snap = |v: f32| (v * scale).floor() / scale;
+        let (x, y) = (snap(center.dot(right)), snap(center.dot(up)));
+        // The near cascades only look far enough towards the sun to catch the
+        // tallest trees; mountains beyond that are the widest cascade's job.
+        let back = if index < CASCADES - 1 {
+            radius * 1.3 + 28.0 / light.y.max(0.14)
+        } else {
+            radius * 2.4
+        };
+        let range = back + radius * 1.6;
+        let z = center.dot(axis) - back;
+        ViewUniform {
+            right: xyzw(right, 0.0),
+            up: xyzw(up, 0.0),
+            forward: xyzw(axis, 0.0),
+            position: xyzw(right * x + up * y + axis * z, range),
+            prev_right: main.right,
+            prev_up: main.up,
+            prev_forward: main.forward,
+            prev_position: main.position,
+            cull: main.cull,
+            size: [resolution, resolution, scale, scale],
+            lod: [self.quality.shadow_lod_pixels, self.scene.smallest_cell, back, 0.0],
+            flags: [
+                VIEW_ORTHO
+                    | if index == 0 && self.quality.grass { VIEW_GRASS } else { 0 }
+                    // A cascade kept for several frames must survive turning around.
+                    | if index < CASCADES - 1 { VIEW_SWEEP } else { 0 },
+                index as u32 * self.quality.shadow_resolution * self.quality.shadow_resolution,
+                0, 0,
+            ],
+            ..ViewUniform::default()
+        }
+    }
+
+    /// Renders one frame into the packed image buffer.
+    pub fn render(&mut self, camera: &Camera, environment: &Environment, bgra: bool) -> wgpu::CommandEncoder {
+        self.collect_stats();
+        let had_history = self.previous.is_some();
+        self.write_uniforms(camera, environment, bgra);
+        let history = (self.frame & 1) as usize;
+        let mut encoder = self.gpu.device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
+            label: Some("Surfel World Frame"),
+        });
+        let sample = *self.stats.state.lock().unwrap() == ReadbackState::Idle;
+        let mut stage = 0;
+        let mut mark = |encoder: &mut wgpu::CommandEncoder| {
+            if let (true, Some((queries, _))) = (sample, &self.stats.queries) {
+                encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
+                    label: Some("Timestamp"),
+                    timestamp_writes: Some(wgpu::ComputePassTimestampWrites {
+                        query_set: queries,
+                        beginning_of_pass_write_index: Some(stage),
+                        end_of_pass_write_index: None,
+                    }),
+                });
+                stage += 1;
+            }
+        };
+
+        mark(&mut encoder);
+        dispatch(&mut encoder, "Sky", &self.kernels.sky_lut, &[(&self.sky_lut_group, &[])],
+            [SKY_SIZE[0].div_ceil(8), SKY_SIZE[1].div_ceil(8)]);
+        dispatch(&mut encoder, "Ambient", &self.kernels.sky_ambient, &[(&self.sky_ambient_group, &[])], [1, 1]);
+
+        mark(&mut encoder);
+        if !self.quality.shadows {
+            encoder.clear_buffer(&self.targets.shadows, 0, None);
+        } else {
+            for cascade in (0..CASCADES).filter(|&cascade| self.cascade_dirty[cascade]) {
+                let bytes = self.targets.shadows.size() / CASCADES as u64;
+                encoder.clear_buffer(&self.targets.shadows, bytes * cascade as u64, Some(bytes));
+                let view = UNIFORM_STRIDE as u32 * (cascade as u32 + 1);
+                self.reset_visible(&mut encoder, &self.queues.visible_shadow);
+                self.traverse(&mut encoder, view, 0, &self.targets.traverse_groups.shadow, None);
+                self.splat(&mut encoder, view, 0, &self.targets.splat_shadow,
+                    std::slice::from_ref(&self.kernels.splat_shadow), &self.queues.visible_shadow);
+                if sample {
+                    encoder.copy_buffer_to_buffer(
+                        &self.queues.visible_shadow, 0, &self.stats.staging, 16 * (3 + cascade as u64), 16,
+                    );
+                }
+            }
+        }
+
+        mark(&mut encoder);
+        encoder.clear_buffer(&self.targets.pixels, 0, None);
+        for queue in &self.queues.visible {
+            self.reset_visible(&mut encoder, queue);
+        }
+        self.reset_queue(&mut encoder, &self.queues.deferred);
+        let occlusion = self.quality.occlusion_culling && had_history;
+        self.traverse(&mut encoder, 0, u64::from(occlusion), &self.targets.traverse_groups.first, None);
+        self.splat(&mut encoder, 0, 0, &self.targets.splat_main[0], &self.kernels.splat, &self.queues.visible[0]);
+
+        mark(&mut encoder);
+        if self.quality.occlusion_culling {
+            self.build_hzb(&mut encoder);
+        }
+        mark(&mut encoder);
+        if occlusion {
+            self.traverse(&mut encoder, 0, 2, &self.targets.traverse_groups.second,
+                Some((&self.targets.traverse_groups.retry, &self.queues.deferred)));
+            self.splat(&mut encoder, 0, 1, &self.targets.splat_main[1], &self.kernels.splat, &self.queues.visible[1]);
+            self.build_hzb(&mut encoder);
+        }
+
+        let tiles = [self.targets.width.div_ceil(8), self.targets.height.div_ceil(8)];
+        mark(&mut encoder);
+        dispatch(&mut encoder, "Resolve", &self.kernels.resolve,
+            &[(&self.scene.bind_group, &[0]), (&self.targets.resolve_group, &[])], tiles);
+        mark(&mut encoder);
+        dispatch(&mut encoder, "Lighting", &self.kernels.shade, &[(&self.targets.shade_groups[history], &[])], tiles);
+        mark(&mut encoder);
+        dispatch(&mut encoder, "Temporal", &self.kernels.temporal, &[(&self.targets.temporal_groups[history], &[])], tiles);
+        let bloom_tiles = |level: usize| self.targets.bloom_sizes[level].map(|size| size.div_ceil(8));
+        for (level, group) in self.targets.bloom_down_groups[history].iter().enumerate() {
+            dispatch(&mut encoder, "Bloom Down", &self.kernels.bloom_down, &[(group, &[])], bloom_tiles(level));
+        }
+        for (step, group) in self.targets.bloom_up_groups.iter().enumerate() {
+            dispatch(&mut encoder, "Bloom Up", &self.kernels.bloom_up, &[(group, &[])], bloom_tiles(BLOOM_LEVELS - 2 - step));
+        }
+        dispatch(&mut encoder, "Present", &self.kernels.present, &[(&self.targets.present_groups[history], &[])], tiles);
+        mark(&mut encoder);
+
+        if sample {
+            let staging = &self.stats.staging;
+            encoder.copy_buffer_to_buffer(&self.queues.visible[0], 0, staging, 0, 16);
+            encoder.copy_buffer_to_buffer(&self.queues.visible[1], 0, staging, 16, 16);
+            encoder.copy_buffer_to_buffer(&self.queues.deferred, 0, staging, 32, 16);
+            if let Some((queries, resolve)) = &self.stats.queries {
+                encoder.resolve_query_set(queries, 0..QUERY_COUNT, resolve, 0);
+                encoder.copy_buffer_to_buffer(resolve, 0, staging, STATS_WORDS * 4, QUERY_COUNT as u64 * 8);
+            }
+            *self.stats.state.lock().unwrap() = ReadbackState::Pending;
+        }
+        self.frame = self.frame.wrapping_add(1);
+        encoder
+    }
+
+    /// Submits a frame and starts the asynchronous statistics readback.
+    pub fn submit(&self, encoder: wgpu::CommandEncoder) {
+        self.gpu.queue.submit(Some(encoder.finish()));
+        let mut state = self.stats.state.lock().unwrap();
+        if *state == ReadbackState::Pending && Arc::strong_count(&self.stats.state) == 1 {
+            let shared = Arc::clone(&self.stats.state);
+            drop(state);
+            self.stats.staging.slice(..).map_async(wgpu::MapMode::Read, move |result| {
+                *shared.lock().unwrap() = if result.is_ok() { ReadbackState::Ready } else { ReadbackState::Idle };
+            });
+            state = self.stats.state.lock().unwrap();
+        }
+        drop(state);
+    }
+
+    fn collect_stats(&mut self) {
+        let _ = self.gpu.device.poll(wgpu::PollType::Poll);
+        let mut state = self.stats.state.lock().unwrap();
+        if *state != ReadbackState::Ready {
+            return;
+        }
+        {
+            let mapped = self.stats.staging.slice(..).get_mapped_range();
+            let words: &[u32] = bytemuck::cast_slice(&mapped[..STATS_WORDS as usize * 4]);
+            let count = |slot: usize| words[slot * 4 + 3];
+            let stage_ms = self.stats.queries.as_ref().map(|_| {
+                let ticks: Vec<u64> = mapped[STATS_WORDS as usize * 4..]
+                    .chunks_exact(8)
+                    .map(|bytes| u64::from_le_bytes(bytes.try_into().unwrap()))
+                    .collect();
+                std::array::from_fn(|i| ticks[i + 1].wrapping_sub(ticks[i]) as f32 * self.stats.period * 1.0e-6)
+            });
+            self.stats.latest = FrameStats {
+                clusters: [count(0), count(1)],
+                deferred: count(2),
+                shadow_clusters: std::array::from_fn(|i| if self.quality.shadows { count(3 + i) } else { 0 }),
+                stage_ms,
+            };
+        }
+        self.stats.staging.unmap();
+        *state = ReadbackState::Idle;
+    }
+
+    fn reset_queue(&self, encoder: &mut wgpu::CommandEncoder, queue: &wgpu::Buffer) {
+        encoder.copy_buffer_to_buffer(&self.queues.templates, 0, queue, 0, 16);
+    }
+
+    fn reset_visible(&self, encoder: &mut wgpu::CommandEncoder, queue: &wgpu::Buffer) {
+        encoder.copy_buffer_to_buffer(&self.queues.templates, 16, queue, 0, 16);
+    }
+
+    /// Breadth-first LOD selection. Starts from every root, or from `retry`.
+    fn traverse(
+        &self,
+        encoder: &mut wgpu::CommandEncoder,
+        view: u32,
+        occlusion: u64,
+        groups: &TraversePair,
+        retry: Option<(&wgpu::BindGroup, &wgpu::Buffer)>,
+    ) {
+        let stage = ((STAGE_OCCLUSION + occlusion) * UNIFORM_STRIDE) as u32;
+        self.reset_queue(encoder, &self.queues.ping);
+        {
+            let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
+                label: Some("Traversal Roots"),
+                timestamp_writes: None,
+            });
+            pass.set_bind_group(0, &self.scene.bind_group, &[view]);
+            if let Some((group, deferred)) = retry {
+                pass.set_pipeline(&self.kernels.expand);
+                pass.set_bind_group(1, group, &[stage]);
+                pass.dispatch_workgroups_indirect(deferred, 0);
+            } else {
+                pass.set_pipeline(&self.kernels.seed);
+                pass.set_bind_group(1, &groups.to_ping, &[stage]);
+                // Rows of 1023 groups: the shader's row stride is 1023 * 64.
+                let workgroups = (self.scene.instance_count + self.scene.root_tiles).div_ceil(64);
+                pass.dispatch_workgroups(workgroups.min(1023), workgroups.div_ceil(1023), 1);
+            }
+        }
+        for level in 0..self.scene.traversal_levels {
+            let (input, output, group) = if level % 2 == 0 {
+                (&self.queues.ping, &self.queues.pong, &groups.to_pong)
+            } else {
+                (&self.queues.pong, &self.queues.ping, &groups.to_ping)
+            };
+            self.reset_queue(encoder, output);
+            let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
+                label: Some("Traversal Level"),
+                timestamp_writes: None,
+            });
+            pass.set_pipeline(&self.kernels.expand);
+            pass.set_bind_group(0, &self.scene.bind_group, &[view]);
+            pass.set_bind_group(1, group, &[stage]);
+            pass.dispatch_workgroups_indirect(input, 0);
+        }
+    }
+
+    fn splat(
+        &self,
+        encoder: &mut wgpu::CommandEncoder,
+        view: u32,
+        phase: u64,
+        group: &wgpu::BindGroup,
+        kernels: &[wgpu::ComputePipeline],
+        visible: &wgpu::Buffer,
+    ) {
+        for kernel in kernels {
+            let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
+                label: Some("Splat Clusters"),
+                timestamp_writes: None,
+            });
+            pass.set_pipeline(kernel);
+            pass.set_bind_group(0, &self.scene.bind_group, &[view]);
+            pass.set_bind_group(1, group, &[((STAGE_PHASE + phase) * UNIFORM_STRIDE) as u32]);
+            pass.dispatch_workgroups_indirect(visible, 0);
+        }
+    }
+
+    fn build_hzb(&self, encoder: &mut wgpu::CommandEncoder) {
+        let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
+            label: Some("Depth Pyramid"),
+            timestamp_writes: None,
+        });
+        pass.set_pipeline(&self.kernels.hzb);
+        for level in 0..self.targets.hzb_count {
+            let [_, width, height, _] = self.targets.hzb_levels[level];
+            pass.set_bind_group(0, &self.targets.hzb_group, &[((STAGE_HZB + level as u64) * UNIFORM_STRIDE) as u32]);
+            pass.dispatch_workgroups(width.div_ceil(8), height.div_ceil(8), 1);
+        }
+    }
+
+    /// Copies the packed image onto a swapchain texture. No draw call involved.
+    pub fn copy_to_texture(&self, encoder: &mut wgpu::CommandEncoder, texture: &wgpu::Texture) {
+        encoder.copy_buffer_to_texture(
+            wgpu::TexelCopyBufferInfo {
+                buffer: &self.targets.packed,
+                layout: wgpu::TexelCopyBufferLayout {
+                    offset: 0,
+                    bytes_per_row: Some(self.targets.stride * 4),
+                    rows_per_image: Some(self.targets.height),
+                },
+            },
+            texture.as_image_copy(),
+            wgpu::Extent3d {
+                width: self.targets.width.min(texture.width()),
+                height: self.targets.height.min(texture.height()),
+                depth_or_array_layers: 1,
+            },
+        );
+    }
+
+    /// Blocks until the last submitted frame is on the CPU as tight RGBA8.
+    pub fn read_image(&self) -> Result<Vec<u8>, String> {
+        let bytes = self.targets.stride as u64 * self.targets.height as u64 * 4;
+        let staging = self.gpu.buffer("Image Readback", bytes, wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST);
+        let mut encoder = self.gpu.device.create_command_encoder(&Default::default());
+        encoder.copy_buffer_to_buffer(&self.targets.packed, 0, &staging, 0, bytes);
+        self.gpu.queue.submit(Some(encoder.finish()));
+        let (sender, receiver) = flume::bounded(1);
+        staging.slice(..).map_async(wgpu::MapMode::Read, move |result| {
+            let _ = sender.send(result);
+        });
+        self.wait();
+        receiver
+            .recv()
+            .map_err(|error| format!("image readback was dropped: {error}"))?
+            .map_err(|error| format!("image readback failed: {error}"))?;
+        let mapped = staging.slice(..).get_mapped_range();
+        let row = self.targets.width as usize * 4;
+        Ok(mapped.chunks_exact(self.targets.stride as usize * 4).flat_map(|line| &line[..row]).copied().collect())
+    }
+
+    pub fn wait(&self) {
+        let _ = self.gpu.device.poll(wgpu::PollType::wait());
+    }
+}
+
+fn dispatch(
+    encoder: &mut wgpu::CommandEncoder,
+    label: &str,
+    kernel: &wgpu::ComputePipeline,
+    groups: &[(&wgpu::BindGroup, &[u32])],
+    size: [u32; 2],
+) {
+    let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
+        label: Some(label),
+        timestamp_writes: None,
+    });
+    pass.set_pipeline(kernel);
+    for (index, (group, offsets)) in groups.iter().enumerate() {
+        pass.set_bind_group(index as u32, *group, offsets);
+    }
+    pass.dispatch_workgroups(size[0], size[1], 1);
+}
+
+fn xyzw(v: Vec3, w: f32) -> [f32; 4] {
+    [v.x, v.y, v.z, w]
+}
+
+/// Low-discrepancy sequence for the temporal jitter.
+fn halton(mut index: u32, base: u32) -> f32 {
+    let (mut fraction, mut result) = (1.0, 0.0);
+    while index > 0 {
+        fraction /= base as f32;
+        result += fraction * (index % base) as f32;
+        index /= base;
+    }
+    result
+}
+
+/// Level k holds ceil(size / 2^(k+1)) texels, so no source texel is dropped.
+fn hzb_layout(width: u32, height: u32) -> ([[u32; 4]; HZB_LEVELS], usize, u64) {
+    let mut levels = [[0; 4]; HZB_LEVELS];
+    let (mut offset, mut w, mut h) = (0, width, height);
+    let mut count = 0;
+    for level in &mut levels {
+        (w, h) = (w.div_ceil(2), h.div_ceil(2));
+        *level = [offset, w, h, 0];
+        offset += w * h;
+        count += 1;
+        if w == 1 && h == 1 {
+            break;
+        }
+    }
+    (levels, count, offset as u64)
+}
+
+fn create_layouts(gpu: &Gpu) -> Layouts {
+    use Slot::*;
+    Layouts {
+        scene: gpu.layout("World Scene", &[Uniform, DynamicUniform, Read, Read, Read, Read, RawTexture, Texture, Sampler]),
+        traverse: gpu.layout("Traversal", &[DynamicUniform, Read, ReadWrite, ReadWrite, ReadWrite, Read]),
+        splat: gpu.layout("Splat", &[DynamicUniform, Read, ReadWrite]),
+        hzb: gpu.layout("Depth Pyramid", &[Uniform, DynamicUniform, Read, ReadWrite]),
+        resolve: gpu.layout("Resolve", &[Read, Read, Read, ReadWrite]),
+        sky_lut: gpu.layout("Sky LUT", &[Uniform, Unused, HdrTarget]),
+        sky_ambient: gpu.layout("Sky Ambient", &[Uniform, ReadWrite, Unused, Texture, Sampler]),
+        shade: gpu.layout("Lighting", &[
+            Uniform, Uniform, Uniform, Read, Read, Read, Texture, Volume, Texture, Sampler, Sampler, HdrTarget, Read,
+        ]),
+        temporal: gpu.layout("Temporal", &[
+            Unused, Uniform, Sampler, Texture, Texture, HdrTarget, Read, Unused, Unused, Unused, Uniform,
+        ]),
+        bloom_down: gpu.layout("Bloom Down", &[Unused, Unused, Sampler, Texture, Unused, HdrTarget, Unused, Read]),
+        bloom_up: gpu.layout("Bloom Up", &[Unused, Unused, Sampler, Texture, Texture, HdrTarget]),
+        present: gpu.layout("Present", &[
+            Uniform, Uniform, Sampler, Texture, Texture, Unused, Unused, Read, ReadWrite, Texture, Uniform,
+        ]),
+    }
+}
+
+fn create_kernels(gpu: &Gpu, layouts: &Layouts) -> Kernels {
+    let traverse = gpu.module("World Traversal", include_wesl!("world_traverse"));
+    let splat32 = gpu.module("World Splat (32-bit)", include_wesl!("world_splat_32"));
+    let hzb = gpu.module("World Depth Pyramid", include_wesl!("world_hzb"));
+    let resolve = gpu.module("World Resolve", include_wesl!("world_resolve"));
+    let sky = gpu.module("World Sky", include_wesl!("world_sky"));
+    let shade = gpu.module("World Lighting", include_wesl!("world_shade"));
+    let post = gpu.module("World Post", include_wesl!("world_post"));
+    let splat = if gpu.atomic64 {
+        let splat64 = gpu.module("World Splat (64-bit)", include_wesl!("world_splat_64"));
+        vec![gpu.kernel(&splat64, "splat_visibility", &[&layouts.scene, &layouts.splat])]
+    } else {
+        ["splat_depth", "splat_identity"]
+            .map(|entry| gpu.kernel(&splat32, entry, &[&layouts.scene, &layouts.splat]))
+            .into()
+    };
+    Kernels {
+        seed: gpu.kernel(&traverse, "seed", &[&layouts.scene, &layouts.traverse]),
+        expand: gpu.kernel(&traverse, "expand", &[&layouts.scene, &layouts.traverse]),
+        splat,
+        splat_shadow: gpu.kernel(&splat32, "splat_shadow", &[&layouts.scene, &layouts.splat]),
+        hzb: gpu.kernel(&hzb, "main", &[&layouts.hzb]),
+        resolve: gpu.kernel(&resolve, "main", &[&layouts.scene, &layouts.resolve]),
+        sky_lut: gpu.kernel(&sky, "build_lut", &[&layouts.sky_lut]),
+        sky_ambient: gpu.kernel(&sky, "build_ambient", &[&layouts.sky_ambient]),
+        shade: gpu.kernel(&shade, "main", &[&layouts.shade]),
+        temporal: gpu.kernel(&post, "temporal", &[&layouts.temporal]),
+        bloom_down: gpu.kernel(&post, "bloom_down", &[&layouts.bloom_down]),
+        bloom_up: gpu.kernel(&post, "bloom_up", &[&layouts.bloom_up]),
+        present: gpu.kernel(&post, "present", &[&layouts.present]),
+    }
+}
+
+fn create_queues(gpu: &Gpu) -> Queues {
+    let usage = wgpu::BufferUsages::STORAGE
+        | wgpu::BufferUsages::INDIRECT
+        | wgpu::BufferUsages::COPY_DST
+        | wgpu::BufferUsages::COPY_SRC;
+    let queue = |label: &str| gpu.buffer(label, QUEUE_BYTES, usage);
+    let templates = gpu.buffer("Queue Templates", 32, wgpu::BufferUsages::COPY_SRC | wgpu::BufferUsages::COPY_DST);
+    gpu.queue.write_buffer(&templates, 0, bytemuck::bytes_of(&[0u32, 1, 1, 0, 256, 0, 1, 0]));
+    Queues {
+        ping: queue("Traversal Ping"),
+        pong: queue("Traversal Pong"),
+        visible: [queue("Visible Clusters"), queue("Disoccluded Clusters")],
+        visible_shadow: queue("Shadow Clusters"),
+        deferred: queue("Deferred Clusters"),
+        scratch: gpu.buffer("Unused Queue", 64, usage),
+        templates,
+    }
+}
+
+fn upload_scene(
+    gpu: &Gpu,
+    layouts: &Layouts,
+    world: &World,
+    globals: &wgpu::Buffer,
+    views: &wgpu::Buffer,
+    sampler: &wgpu::Sampler,
+) -> Result<SceneBuffers, String> {
+    let limit = gpu.device.limits().max_storage_buffer_binding_size as u64;
+    let largest = size_of_val(&world.surfels[..])
+        .max(size_of_val(&world.instances[..]))
+        .max(size_of_val(&world.nodes[..])) as u64;
+    if largest > limit {
+        return Err(format!("World '{}' needs a {largest}-byte buffer; this adapter allows {limit}.", world.name));
+    }
+    let terrain = &world.terrain;
+    let resolution = terrain.resolution as u32;
+    let nodes = gpu.storage("Cluster Nodes", bytemuck::cast_slice(&world.nodes));
+    let surfels = gpu.storage("Packed Surfels", bytemuck::cast_slice(&world.surfels));
+    let instances = gpu.storage("Instances", bytemuck::cast_slice(&world.instances));
+    let bounds = gpu.storage("Terrain Bounds", bytemuck::cast_slice(&terrain.bounds));
+    let hermite = gpu.texture(
+        "Terrain Hermite Patches", [resolution, resolution, 1], wgpu::TextureFormat::Rgba32Float,
+        wgpu::TextureUsages::TEXTURE_BINDING, Some(bytemuck::cast_slice(&terrain.hermite)),
+    );
+    let maps = gpu.texture(
+        "Terrain Maps", [resolution, resolution, 1], wgpu::TextureFormat::Rgba8Unorm,
+        wgpu::TextureUsages::TEXTURE_BINDING, Some(bytemuck::cast_slice(&terrain.maps)),
+    );
+    let view_slot = wgpu::BindingResource::Buffer(wgpu::BufferBinding {
+        buffer: views,
+        offset: 0,
+        size: wgpu::BufferSize::new(size_of::<ViewUniform>() as u64),
+    });
+    let bind_group = gpu.bind("World Scene", &layouts.scene, &[
+        (0, globals.as_entire_binding()),
+        (1, view_slot),
+        (2, nodes.as_entire_binding()),
+        (3, surfels.as_entire_binding()),
+        (4, instances.as_entire_binding()),
+        (5, bounds.as_entire_binding()),
+        (6, wgpu::BindingResource::TextureView(&hermite)),
+        (7, wgpu::BindingResource::TextureView(&maps)),
+        (8, wgpu::BindingResource::Sampler(sampler)),
+    ]);
+    let mut bound_levels = [[0u32; 4]; 3];
+    for (index, &offset) in terrain.bound_levels.iter().enumerate() {
+        bound_levels[index / 4][index % 4] = offset;
+    }
+    let tiles = (terrain.size / terrain.root_tile()).round() as u32;
+    let terrain_levels = (terrain.root_tile() / terrain.smallest_cell()).log2().ceil() as usize + 1;
+    let asset_levels = world.assets.iter().map(|asset| asset.depth).max().unwrap_or(1);
+    Ok(SceneBuffers {
+        nodes,
+        surfels,
+        bind_group,
+        instance_count: world.instances.len() as u32,
+        root_tiles: tiles * tiles,
+        terrain: [terrain.size, terrain.texel(), resolution as f32, terrain.root_tile()],
+        smallest_cell: terrain.smallest_cell(),
+        bound_levels,
+        grass_distance: world.grass_distance,
+        traversal_levels: terrain_levels.max(asset_levels),
+    })
+}
+
+struct SharedBindings<'a> {
+    globals: &'a wgpu::Buffer,
+    views: &'a wgpu::Buffer,
+    cascades: &'a wgpu::Buffer,
+    stages: &'a wgpu::Buffer,
+    ambient: &'a wgpu::Buffer,
+    sky: &'a wgpu::TextureView,
+    clouds: &'a wgpu::TextureView,
+    overlay: &'a wgpu::TextureView,
+    linear_clamp: &'a wgpu::Sampler,
+    linear_repeat: &'a wgpu::Sampler,
+}
+
+fn create_targets(
+    gpu: &Gpu,
+    layouts: &Layouts,
+    queues: &Queues,
+    shared: &SharedBindings<'_>,
+    width: u32,
+    height: u32,
+    shadow_resolution: u32,
+) -> Result<Targets, String> {
+    let limits = gpu.device.limits();
+    let pixel_count = width as u64 * height as u64;
+    let shadow_bytes = CASCADES as u64 * (shadow_resolution as u64).pow(2) * 4;
+    if width == 0 || height == 0 || width.max(height) > limits.max_texture_dimension_2d
+        || (pixel_count * 16).max(shadow_bytes) > limits.max_storage_buffer_binding_size as u64
+    {
+        return Err(format!("A {width}x{height} surfel world does not fit this adapter's limits."));
+    }
+    let stride = width.next_multiple_of(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT / 4);
+    let storage = wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST;
+    let pixels = gpu.buffer("Visibility Buffer", pixel_count * 8, storage);
+    let gbuffer = gpu.buffer("Surfel G-Buffer", pixel_count * 16, storage);
+    let shadows = gpu.buffer("Shadow Cascades", shadow_bytes, storage);
+    let packed = gpu.buffer("Packed Image", stride as u64 * height as u64 * 4, storage | wgpu::BufferUsages::COPY_SRC);
+    let (hzb_levels, hzb_count, hzb_texels) = hzb_layout(width, height);
+    let hzb = gpu.buffer("Depth Pyramid", hzb_texels * 4, storage);
+
+    let hdr_usage = wgpu::TextureUsages::STORAGE_BINDING | wgpu::TextureUsages::TEXTURE_BINDING;
+    let hdr = |label: &str, w: u32, h: u32| gpu.texture(label, [w, h, 1], HDR, hdr_usage, None);
+    let lit = hdr("Lit Scene", width, height);
+    let history = [hdr("History A", width, height), hdr("History B", width, height)];
+    let bloom_sizes: Vec<[u32; 2]> = (0..BLOOM_LEVELS)
+        .map(|level| [(width >> (level + 1)).max(1), (height >> (level + 1)).max(1)])
+        .collect();
+    let down: Vec<_> = bloom_sizes.iter().map(|&[w, h]| hdr("Bloom Down", w, h)).collect();
+    let up: Vec<_> = bloom_sizes[..BLOOM_LEVELS - 1].iter().map(|&[w, h]| hdr("Bloom Up", w, h)).collect();
+
+    use wgpu::BindingResource::{Sampler, TextureView};
+    let slot = |buffer, index: u64, size: usize| wgpu::BindingResource::Buffer(wgpu::BufferBinding {
+        buffer,
+        offset: index * UNIFORM_STRIDE,
+        size: wgpu::BufferSize::new(size as u64),
+    });
+    let stage = |index| slot(shared.stages, index, 16);
+    let main_view = slot(shared.views, 0, size_of::<ViewUniform>());
+
+    let traverse = |input: &wgpu::Buffer, output: &wgpu::Buffer, visible: &wgpu::Buffer, deferred: &wgpu::Buffer| {
+        gpu.bind("Traversal", &layouts.traverse, &[
+            (0, stage(0)),
+            (1, input.as_entire_binding()),
+            (2, output.as_entire_binding()),
+            (3, visible.as_entire_binding()),
+            (4, deferred.as_entire_binding()),
+            (5, hzb.as_entire_binding()),
+        ])
+    };
+    let pair = |visible: &wgpu::Buffer, deferred: &wgpu::Buffer| TraversePair {
+        to_ping: traverse(&queues.pong, &queues.ping, visible, deferred),
+        to_pong: traverse(&queues.ping, &queues.pong, visible, deferred),
+    };
+    let traverse_groups = TraverseGroups {
+        shadow: pair(&queues.visible_shadow, &queues.scratch),
+        first: pair(&queues.visible[0], &queues.deferred),
+        second: pair(&queues.visible[1], &queues.scratch),
+        retry: traverse(&queues.deferred, &queues.ping, &queues.visible[1], &queues.scratch),
+    };
+    let splat = |visible: &wgpu::Buffer, target: &wgpu::Buffer| {
+        gpu.bind("Splat", &layouts.splat, &[
+            (0, stage(0)),
+            (1, visible.as_entire_binding()),
+            (2, target.as_entire_binding()),
+        ])
+    };
+    let shade = |past: &wgpu::TextureView| {
+        gpu.bind("Lighting", &layouts.shade, &[
+            (0, shared.globals.as_entire_binding()),
+            (1, main_view.clone()),
+            (2, shared.cascades.as_entire_binding()),
+            (3, gbuffer.as_entire_binding()),
+            (4, shadows.as_entire_binding()),
+            (5, shared.ambient.as_entire_binding()),
+            (6, TextureView(shared.sky)),
+            (7, TextureView(shared.clouds)),
+            (8, TextureView(past)),
+            (9, Sampler(shared.linear_clamp)),
+            (10, Sampler(shared.linear_repeat)),
+            (11, TextureView(&lit)),
+            (12, pixels.as_entire_binding()),
+        ])
+    };
+    let temporal = |past: &wgpu::TextureView, next: &wgpu::TextureView| {
+        gpu.bind("Temporal", &layouts.temporal, &[
+            (1, main_view.clone()),
+            (2, Sampler(shared.linear_clamp)),
+            (3, TextureView(&lit)),
+            (4, TextureView(past)),
+            (5, TextureView(next)),
+            (6, gbuffer.as_entire_binding()),
+            (10, stage(STAGE_TEMPORAL)),
+        ])
+    };
+    let bloom_down = |from: &wgpu::TextureView, to: &wgpu::TextureView| {
+        gpu.bind("Bloom Down", &layouts.bloom_down, &[
+            (2, Sampler(shared.linear_clamp)),
+            (3, TextureView(from)),
+            (5, TextureView(to)),
+            (7, shared.ambient.as_entire_binding()),
+        ])
+    };
+    let bloom_chain = |start: &wgpu::TextureView| -> Vec<wgpu::BindGroup> {
+        (0..BLOOM_LEVELS)
+            .map(|level| bloom_down(if level == 0 { start } else { &down[level - 1] }, &down[level]))
+            .collect()
+    };
+    let bloom_up_groups = (0..BLOOM_LEVELS - 1)
+        .rev()
+        .map(|level| {
+            let coarser = if level == BLOOM_LEVELS - 2 { &down[level + 1] } else { &up[level + 1] };
+            gpu.bind("Bloom Up", &layouts.bloom_up, &[
+                (2, Sampler(shared.linear_clamp)),
+                (3, TextureView(coarser)),
+                (4, TextureView(&down[level])),
+                (5, TextureView(&up[level])),
+            ])
+        })
+        .collect();
+    let present = |image: &wgpu::TextureView| {
+        gpu.bind("Present", &layouts.present, &[
+            (0, shared.globals.as_entire_binding()),
+            (1, main_view.clone()),
+            (2, Sampler(shared.linear_clamp)),
+            (3, TextureView(image)),
+            (4, TextureView(&up[0])),
+            (7, shared.ambient.as_entire_binding()),
+            (8, packed.as_entire_binding()),
+            (9, TextureView(shared.overlay)),
+            (10, stage(STAGE_PRESENT)),
+        ])
+    };
+    // Frame parity p writes history[p] and reads history[1 - p].
+    Ok(Targets {
+        width,
+        height,
+        stride,
+        traverse_groups,
+        splat_main: [splat(&queues.visible[0], &pixels), splat(&queues.visible[1], &pixels)],
+        splat_shadow: splat(&queues.visible_shadow, &shadows),
+        hzb_group: gpu.bind("Depth Pyramid", &layouts.hzb, &[
+            (0, shared.globals.as_entire_binding()),
+            (1, stage(0)),
+            (2, pixels.as_entire_binding()),
+            (3, hzb.as_entire_binding()),
+        ]),
+        resolve_group: gpu.bind("Resolve", &layouts.resolve, &[
+            (0, pixels.as_entire_binding()),
+            (1, queues.visible[0].as_entire_binding()),
+            (2, queues.visible[1].as_entire_binding()),
+            (3, gbuffer.as_entire_binding()),
+        ]),
+        shade_groups: [shade(&history[1]), shade(&history[0])],
+        temporal_groups: [temporal(&history[1], &history[0]), temporal(&history[0], &history[1])],
+        present_groups: [present(&history[0]), present(&history[1])],
+        bloom_down_groups: [bloom_chain(&history[0]), bloom_chain(&history[1])],
+        bloom_up_groups,
+        bloom_sizes,
+        pixels,
+        shadows,
+        packed,
+        hzb_levels,
+        hzb_count,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::mem::offset_of;
+
+    #[test]
+    fn uniform_layouts_match_the_shaders() {
+        assert_eq!(size_of::<ViewUniform>(), 13 * 16);
+        assert_eq!(offset_of!(ViewUniform, size), 8 * 16);
+        assert_eq!(offset_of!(ViewUniform, flags), 12 * 16);
+        assert_eq!(size_of::<GlobalUniform>(), (8 + 3 + HZB_LEVELS) * 16);
+        assert!(size_of::<ViewUniform>() as u64 <= UNIFORM_STRIDE);
+    }
+
+    #[test]
+    fn every_shader_parses_and_validates_without_a_gpu() {
+        use wgpu::naga::{front::wgsl, valid::{Capabilities, ValidationFlags, Validator}};
+        for (name, source) in [
+            ("traverse", include_wesl!("world_traverse")),
+            ("splat 64", include_wesl!("world_splat_64")),
+            ("splat 32", include_wesl!("world_splat_32")),
+            ("hzb", include_wesl!("world_hzb")),
+            ("resolve", include_wesl!("world_resolve")),
+            ("sky", include_wesl!("world_sky")),
+            ("shade", include_wesl!("world_shade")),
+            ("post", include_wesl!("world_post")),
+        ] {
+            let module = wgsl::parse_str(source)
+                .unwrap_or_else(|error| panic!("{name}: {}", error.emit_to_string(source)));
+            let mut capabilities = Capabilities::empty();
+            if name == "splat 64" {
+                capabilities |= Capabilities::SHADER_INT64 | Capabilities::SHADER_INT64_ATOMIC_MIN_MAX;
+            }
+            Validator::new(ValidationFlags::all(), capabilities)
+                .validate(&module)
+                .unwrap_or_else(|error| panic!("{name}: {}", error.emit_to_string(source)));
+        }
+    }
+
+    #[test]
+    fn depth_pyramid_levels_are_contiguous_and_end_at_one_texel() {
+        for (width, height) in [(1280, 720), (1, 1), (333, 97), (4096, 2160)] {
+            let (levels, count, texels) = hzb_layout(width, height);
+            let mut expected = 0;
+            for level in &levels[..count] {
+                assert_eq!(level[0], expected);
+                expected += level[1] * level[2];
+            }
+            assert_eq!(expected as u64, texels);
+            assert_eq!(levels[count - 1][1..3], [1, 1]);
+        }
+    }
+
+    #[test]
+    fn seasons_cycle_from_leaf_to_bare_to_leaf() {
+        let look = |season| Environment { season, ..Environment::default() }.season_look();
+        assert!(look(0.0).leaves > 0.99 && look(0.0).snow < 0.01 && look(0.0).autumn < 0.01);
+        assert!(look(1.0).autumn > 0.8 && look(1.0).leaves > 0.9);
+        assert!(look(2.1).snow > 0.99 && look(2.1).leaves < 0.1);
+        assert!(look(3.2).spring > 0.9 && look(3.2).leaves > 0.99);
+        assert!((look(3.999).leaves - look(0.0).leaves).abs() < 0.01);
+    }
+
+    #[test]
+    fn the_sun_rises_at_six_and_sets_at_eighteen() {
+        let sun = |hour| Environment { hour, ..Environment::default() }.sun_direction().y;
+        assert!(sun(6.0).abs() < 0.02 && sun(18.0).abs() < 0.02);
+        assert!(sun(12.0) > 0.7 && sun(0.0) < -0.7);
+    }
+}

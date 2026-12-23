@@ -1,4 +1,4 @@
-use std::ops::{Add, Div, Mul, Sub};
+use std::ops::{Add, Div, Mul, Neg, Sub};
 
 /// Small renderer-independent vector type for the CPU geometry reference path.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -40,6 +40,37 @@ impl Vec3 {
         Self::new(self.x.max(rhs.x), self.y.max(rhs.y), self.z.max(rhs.z))
     }
 
+    pub fn min(self, rhs: Self) -> Self {
+        Self::new(self.x.min(rhs.x), self.y.min(rhs.y), self.z.min(rhs.z))
+    }
+
+    pub fn cross(self, rhs: Self) -> Self {
+        Self::new(
+            self.y * rhs.z - self.z * rhs.y,
+            self.z * rhs.x - self.x * rhs.z,
+            self.x * rhs.y - self.y * rhs.x,
+        )
+    }
+
+    pub fn lerp(self, rhs: Self, t: f32) -> Self {
+        self + (rhs - self) * t
+    }
+
+    /// Unit vector in the same direction, or `fallback` when the length is degenerate.
+    pub fn normalized_or(self, fallback: Self) -> Self {
+        self.normalized().unwrap_or(fallback)
+    }
+
+    /// Any unit vector perpendicular to this (unit) vector.
+    pub fn any_perpendicular(self) -> Self {
+        let helper = if self.x.abs() < 0.8 {
+            Self::new(1.0, 0.0, 0.0)
+        } else {
+            Self::new(0.0, 1.0, 0.0)
+        };
+        self.cross(helper).normalized_or(Self::new(0.0, 0.0, 1.0))
+    }
+
     fn is_finite(self) -> bool {
         self.x.is_finite() && self.y.is_finite() && self.z.is_finite()
     }
@@ -58,6 +89,14 @@ impl Sub for Vec3 {
 
     fn sub(self, rhs: Self) -> Self::Output {
         Self::new(self.x - rhs.x, self.y - rhs.y, self.z - rhs.z)
+    }
+}
+
+impl Neg for Vec3 {
+    type Output = Self;
+
+    fn neg(self) -> Self::Output {
+        Self::new(-self.x, -self.y, -self.z)
     }
 }
 

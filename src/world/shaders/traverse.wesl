@@ -1,0 +1,265 @@
+// GPU-driven LOD selection. Each dispatch consumes one breadth-first level of
+// cluster entries and, per entry, culls it, draws it, or replaces it with its
+// children. Work is proportional to the visible cut, never to the scene size.
+
+import super::common::{
+    View, ClusterNode, NEAR, VIEW_ORTHO, VIEW_GRASS, VIEW_SWEEP, to_view, to_previous_view, rotate,
+};
+import super::scene::{
+    globals, view, nodes, instances, terrain_bounds,
+    PROCEDURAL, KIND_TERRAIN, KIND_GRASS, cell_size, cell_origin, terrain_map,
+};
+
+struct ReadQueue {
+    dispatch: vec3<u32>,
+    count: u32,
+    entries: array<vec2<u32>>,
+};
+
+struct WriteQueue {
+    dispatch_x: atomic<u32>,
+    dispatch_y: atomic<u32>,
+    dispatch_z: u32,
+    count: atomic<u32>,
+    entries: array<vec2<u32>>,
+};
+
+struct Pass {
+    // 0: no occlusion test; 1: test against last frame, defer failures;
+    // 2: test against this frame, drop failures.
+    occlusion: u32,
+    padding0: u32,
+    padding1: u32,
+    padding2: u32,
+};
+
+@group(1) @binding(0) var<uniform> stage: Pass;
+@group(1) @binding(1) var<storage, read> input: ReadQueue;
+@group(1) @binding(2) var<storage, read_write> output: WriteQueue;
+@group(1) @binding(3) var<storage, read_write> visible: WriteQueue;
+@group(1) @binding(4) var<storage, read_write> deferred: WriteQueue;
+@group(1) @binding(5) var<storage, read> hzb: array<f32>;
+
+fn push_output(entry: vec2<u32>) {
+    let slot = atomicAdd(&output.count, 1u);
+    if (slot < arrayLength(&output.entries)) {
+        output.entries[slot] = entry;
+        atomicMax(&output.dispatch_x, slot / 64u + 1u);
+    }
+}
+
+fn push_visible(entry: vec2<u32>) {
+    let slot = atomicAdd(&visible.count, 1u);
+    if (slot < arrayLength(&visible.entries)) {
+        visible.entries[slot] = entry;
+        // One splat workgroup per cluster, folded into rows of 256.
+        atomicMax(&visible.dispatch_y, slot / 256u + 1u);
+    }
+}
+
+fn push_deferred(entry: vec2<u32>) {
+    let slot = atomicAdd(&deferred.count, 1u);
+    if (slot < arrayLength(&deferred.entries)) {
+        deferred.entries[slot] = entry;
+        atomicMax(&deferred.dispatch_x, slot / 64u + 1u);
+    }
+}
+
+// A caster matters only if the capsule it sweeps along the light can enter the
+// camera frustum. It cannot when it starts beyond a plane and moves away.
+fn shadow_misses_camera(center: vec3<f32>, radius: f32) -> bool {
+    let c = to_previous_view(view, center);
+    let l = view.forward.xyz;
+    let d = vec3<f32>(dot(view.prev_right.xyz, l), dot(view.prev_up.xyz, l), dot(view.prev_forward.xyz, l));
+    let side = view.cull;
+    return (c.x * side.x - c.z * side.y > radius && d.x * side.x - d.z * side.y >= 0.0)
+        || (-c.x * side.x - c.z * side.y > radius && -d.x * side.x - d.z * side.y >= 0.0)
+        || (c.y * side.z - c.z * side.w > radius && d.y * side.z - d.z * side.w >= 0.0)
+        || (-c.y * side.z - c.z * side.w > radius && -d.y * side.z - d.z * side.w >= 0.0)
+        || (c.z < -radius && d.z <= 0.0);
+}
+
+fn outside_frustum(c: vec3<f32>, radius: f32) -> bool {
+    if ((view.flags.x & VIEW_ORTHO) != 0u) {
+        let half = view.size.xy * 0.5 / view.size.z + radius;
+        return abs(c.x) > half.x || abs(c.y) > half.y || c.z < -radius || c.z > view.position.w + radius;
+    }
+    return c.z < NEAR - radius
+        || abs(c.x) * view.cull.x - c.z * view.cull.y > radius
+        || abs(c.y) * view.cull.z - c.z * view.cull.w > radius;
+}
+
+// True when the sphere is certainly behind the farthest depth recorded over
+// its screen rectangle.
+fn occluded(center: vec3<f32>, radius: f32, previous: bool) -> bool {
+    var c = to_view(view, center);
+    var scale = view.size.z;
+    var jitter = view.jitter.xy;
+    if (previous) {
+        c = to_previous_view(view, center);
+        scale = view.size.w;
+        jitter = view.jitter.zw;
+    }
+    let nearest = c.z - radius;
+    if (nearest <= NEAR) {
+        return false;
+    }
+    let slope = abs(c.xy) / c.z;
+    let reach = radius * (1.0 + slope) / nearest * scale + 1.0;
+    let middle = view.size.xy * 0.5 + jitter + vec2<f32>(c.x, -c.y) / c.z * scale;
+    let low = max(middle - reach, vec2<f32>(0.0));
+    let high = min(middle + reach, view.size.xy - 1.0);
+    if (any(low >= high)) {
+        // Off this particular screen: the pyramid knows nothing about it.
+        return false;
+    }
+    let extent = max(high.x - low.x, high.y - low.y);
+    let level = u32(clamp(ceil(log2(max(extent, 1.0))) - 1.0, 0.0, 11.0));
+    let info = globals.hzb_levels[level];
+    if (info.y == 0u) {
+        return false;
+    }
+    let a = min(vec2<u32>(low) >> vec2<u32>(level + 1u), info.yz - 1u);
+    let b = min(vec2<u32>(high) >> vec2<u32>(level + 1u), info.yz - 1u);
+    let farthest = min(
+        min(hzb[info.x + a.y * info.y + a.x], hzb[info.x + a.y * info.y + b.x]),
+        min(hzb[info.x + b.y * info.y + a.x], hzb[info.x + b.y * info.y + b.x])
+    );
+    return NEAR / nearest < farthest;
+}
+
+// Returns true when the entry must not be processed further in this pass.
+fn cull(entry: vec2<u32>, center: vec3<f32>, radius: f32) -> bool {
+    if (outside_frustum(to_view(view, center), radius)) {
+        return true;
+    }
+    if ((view.flags.x & VIEW_SWEEP) != 0u && shadow_misses_camera(center, radius)) {
+        return true;
+    }
+    if (stage.occlusion == 1u && occluded(center, radius, true)) {
+        push_deferred(entry);
+        return true;
+    }
+    return stage.occlusion == 2u && occluded(center, radius, false);
+}
+
+fn projected_radius(center: vec3<f32>, bound: f32, radius: f32) -> f32 {
+    if ((view.flags.x & VIEW_ORTHO) != 0u) {
+        return radius * view.size.z;
+    }
+    let distance = max(length(center - view.position.xyz) - bound, NEAR);
+    return radius * view.size.z / distance;
+}
+
+fn process_asset(entry: vec2<u32>) {
+    let instance = instances[entry.x];
+    let node = nodes[entry.y];
+    let center = instance.position + rotate(instance.rotation, node.center) * instance.scale;
+    let sway = min(0.6 * globals.wind.z, 1.0) * instance.scale;
+    let bound = node.bound_radius * instance.scale + sway;
+    if (cull(entry, center, bound)) {
+        return;
+    }
+    let children = (node.counts >> 8u) & 0xffu;
+    if (children == 0u || projected_radius(center, bound, node.lod_radius * instance.scale) <= view.lod.x) {
+        push_visible(entry);
+        return;
+    }
+    for (var child = 0u; child < children; child++) {
+        push_output(vec2<u32>(entry.x, node.child_offset + child));
+    }
+}
+
+struct Bound {
+    center: vec3<f32>,
+    radius: f32,
+};
+
+fn cell_bound(level: u32, cell: u32) -> Bound {
+    let size = cell_size(level);
+    let origin = cell_origin(level, cell);
+    let texel = globals.terrain.y;
+    let mip = u32(max(floor(log2(size / texel) + 0.5), 0.0));
+    let width = u32(globals.terrain.z) >> mip;
+    let at = vec2<u32>(clamp((origin + size * 0.5) / (texel * f32(1u << mip)) + f32(width) * 0.5,
+        vec2<f32>(0.0), vec2<f32>(f32(width) - 1.0)));
+    let offset = globals.bound_levels[mip / 4u][mip % 4u];
+    let range = terrain_bounds[offset + at.y * width + at.x];
+    // Margin for the detail octaves and Hermite overshoot, plus room for grass.
+    let half_height = (range.y - range.x) * 0.55 + 0.9;
+    let center = vec3<f32>(origin.x + size * 0.5, (range.x + range.y) * 0.5, origin.y + size * 0.5);
+    return Bound(center, length(vec3<f32>(size * 0.5, half_height, size * 0.5)));
+}
+
+// Grass is emitted once per ancestor chain, at the first cell no larger than
+// what this distance calls for.
+fn grass_wants(level: u32, bound: Bound) -> bool {
+    let distance = length(bound.center - grass_eye());
+    return cell_size(level) <= clamp(distance * 0.05, 0.25, 4.0) * 1.42;
+}
+
+fn grass_eye() -> vec3<f32> {
+    return select(view.position.xyz, view.prev_position.xyz, (view.flags.x & VIEW_ORTHO) != 0u);
+}
+
+fn process_terrain(entry: vec2<u32>) {
+    let level = entry.x & 0xffu;
+    let bound = cell_bound(level, entry.y);
+    if (cull(entry, bound.center, bound.radius)) {
+        return;
+    }
+    let size = cell_size(level);
+    // Cells entirely under deep water only need to exist, not to be detailed.
+    let sunk = bound.center.y + bound.radius < globals.ground.x - 14.0;
+    let pixels = projected_radius(bound.center, bound.radius * 0.7, size * (0.62 / 8.0));
+    let terminal = pixels <= view.lod.x || size <= view.lod.y || (sunk && size <= 32.0);
+    if ((view.flags.x & VIEW_GRASS) != 0u
+        && size <= 4.0
+        && length(bound.center - grass_eye()) < globals.ground.y
+        && (terminal || grass_wants(level, bound)))
+    {
+        let parent = (entry.y >> 1u) & 0x7fff7fffu;
+        let inherited = size < 4.0 && grass_wants(level - 1u, cell_bound(level - 1u, parent));
+        if (!inherited && terrain_map(bound.center.xz).w > 0.02) {
+            push_visible(vec2<u32>(PROCEDURAL | (KIND_GRASS << 8u) | level, entry.y));
+        }
+    }
+    if (terminal) {
+        push_visible(entry);
+        return;
+    }
+    let corner = (entry.y << 1u) & 0xfffefffeu;
+    for (var child = 0u; child < 4u; child++) {
+        push_output(vec2<u32>(entry.x + 1u, corner + (child & 1u) + ((child >> 1u) << 16u)));
+    }
+}
+
+fn process(entry: vec2<u32>) {
+    if ((entry.x & PROCEDURAL) != 0u) {
+        process_terrain(entry);
+    } else {
+        process_asset(entry);
+    }
+}
+
+// Seeds the traversal with every terrain root tile and every instance root.
+@compute @workgroup_size(64)
+fn seed(@builtin(global_invocation_id) id: vec3<u32>) {
+    let index = id.y * 65472u + id.x;
+    if (index < globals.counts.y) {
+        let side = u32(globals.terrain.x / globals.terrain.w);
+        process(vec2<u32>(PROCEDURAL | (KIND_TERRAIN << 8u), (index % side) | ((index / side) << 16u)));
+        return;
+    }
+    let instance = index - globals.counts.y;
+    if (instance < globals.counts.x) {
+        process(vec2<u32>(instance, instances[instance].root));
+    }
+}
+
+@compute @workgroup_size(64)
+fn expand(@builtin(global_invocation_id) id: vec3<u32>) {
+    if (id.x < min(input.count, arrayLength(&input.entries))) {
+        process(input.entries[id.x]);
+    }
+}

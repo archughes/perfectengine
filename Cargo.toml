@@ -13,15 +13,16 @@ mshio = "0.4.2"
 regex = "1.11.1"
 wgpu = { version = "26.0.1", default-features = false, features = ["vulkan", "wgsl"] }
 [target.'cfg(target_os = "android")'.dependencies]
-sdl2 = "0.38.0"
+sdl2 = { version = "0.38.0", features = ["raw-window-handle"] }
 [target.'cfg(not(target_os = "android"))'.dependencies]
-sdl2 = { version = "0.38.0", features = ["bundled"] }
+sdl2 = { version = "0.38.0", features = ["bundled", "raw-window-handle"] }
 
 [dependencies.wesl-core]
 version = "0.1.0"
 
 [build-dependencies]
-wesl = "0.6.0"
+# `naga-ext` lets WESL accept WGPU's 64-bit integers and atomics.
+wesl = { version = "0.6.0", features = ["naga-ext"] }
 
 # Keep Serde and its derive macro on a matching, non-yanked release.
 [dependencies.serde]

@@ -31,4 +31,26 @@ fn main() {
         compile_result.emit_rerun_if_changed();
         compile_result.write_artifact(artifact);
     }
+
+    // Surfel world shaders share modules through WESL imports. The splatter is
+    // built twice: with 64-bit atomics and as a two-pass 32-bit fallback.
+    for (name, artifact, atomic64) in [
+        ("traverse", "world_traverse", false),
+        ("splat", "world_splat_64", true),
+        ("splat", "world_splat_32", false),
+        ("hzb", "world_hzb", false),
+        ("resolve", "world_resolve", false),
+        ("sky", "world_sky", false),
+        ("shade", "world_shade", false),
+        ("post", "world_post", false),
+    ] {
+        let path = format!("src/world/shaders/{name}.wesl");
+        let mut compiler = Compiler::default();
+        compiler.options.features.flags.insert("atomic64".to_owned(), atomic64.into());
+        let compile_result = compiler
+            .compile(&path)
+            .unwrap_or_else(|error| panic!("WESL compilation failed for {path}: {error}"));
+        compile_result.emit_rerun_if_changed();
+        compile_result.write_artifact(artifact);
+    }
 }

@@ -126,7 +126,7 @@ fn draw_text(canvas: &mut Canvas<Window>, x: i32, y: i32, text: &str, color: Col
     }
 }
 
-fn glyph(character: char) -> [u8; 5] {
+pub(crate) fn glyph(character: char) -> [u8; 5] {
     match character.to_ascii_uppercase() {
         'A' => [2, 5, 7, 5, 5],
         'B' => [6, 5, 6, 5, 6],
