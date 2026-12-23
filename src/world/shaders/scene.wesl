@@ -9,7 +9,7 @@ import super::common::{ NEAR,
     INSTANCE_LEAFY, INSTANCE_BLOSSOM, INSTANCE_KEEPS_LEAVES, INSTANCE_MOVING, INSTANCE_CLOTH, INSTANCE_CUT, INSTANCE_GHOST,
     INSTANCE_CLOUD, LIVE_CAPACITY, MAT_PLASMA, MAT_CLOUD, swell,
 };
-import super::tidepool::{pooled_ground, pooled_water};
+import super::tidepool::{pooled_ground, pooled_water, near_pool, ROCK};
 
 @group(0) @binding(0) var<uniform> globals: Globals;
 @group(0) @binding(1) var<uniform> view: View;
@@ -148,7 +148,12 @@ fn terrain_surface(xz: vec2<f32>, spacing: f32) -> vec3<f32> {
     } else if (zones.x > 0.0) {
         surface = mix(surface, beach_ripples(surface, spacing), zones.x);
     }
-    return pooled_ground(globals.pools, xz, surface);
+    var shelf = vec3<f32>(0.0);
+    if (near_pool(globals.pools, xz)) {
+        let broken = crag_relief(xz * ROCK, vec3<f32>(0.0), 0.0, 0.0);
+        shelf = vec3<f32>(broken.x / ROCK, broken.yz);
+    }
+    return pooled_ground(globals.pools, xz, surface, shelf);
 }
 
 // The lower half of the texture holds what the land is like, the upper half
@@ -1060,7 +1065,11 @@ fn spray_drop(entry: vec2<u32>, index: u32, time: f32) -> Drop {
     // Feet throw up water around them.
     let aside = xz - globals.hero.xz;
     let kicked = exp(-dot(aside, aside) * 1.6) * smoothstep(0.7, 5.0, globals.hero.w) * (1.0 - smoothstep(0.1, 0.5, globals.hero.y - globals.ground.x));
-    if (max(breaking, kicked) < unit(hash_u32(again + 3u))) {
+    // Oar blades throw drops as they enter and leave.
+    let port = xz - globals.blades.xy;
+    let starboard = xz - globals.blades.zw;
+    let dripped = max(exp(-dot(port, port) * 5.0), exp(-dot(starboard, starboard) * 5.0)) * globals.boat_motion.z;
+    if (max(max(breaking, kicked), dripped) < unit(hash_u32(again + 3u))) {
         return nothing;
     }
     let angle = vary.x * TAU;

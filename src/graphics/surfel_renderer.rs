@@ -57,17 +57,17 @@ impl Mul<f32> for SurfelVec3 {
         Self::new(self.x * rhs, self.y * rhs, self.z * rhs)
     }
 }
+use super::operations::Operations;
 use crate::{
     graphics::hud::draw_hud,
     types::{
         hud::HudState,
-        light::Light,
+        light::{Light, LightingModel},
         pixel::Pixel,
         renderer::Renderer,
         view_state::ViewState,
     },
 };
-use super::operations::Operations;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct RenderSurfel {
@@ -77,29 +77,169 @@ pub struct RenderSurfel {
     pub color: [f32; 4],
 }
 
+/// Geometry-facing surfel input that retains stable material identity until
+/// the shared material table is resolved at the renderer boundary.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct MaterialRenderSurfel {
+    pub position: SurfelVec3,
+    pub normal: SurfelVec3,
+    pub radius: f32,
+    pub material_id: crate::types::material::MaterialId,
+}
+
+/// Fully resolved renderer input. Material parameters remain separate from
+/// base color so later CPU/GPU shading stages do not need to reconstruct them
+/// from packed RGBA values.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ResolvedMaterialSurfel {
+    pub material_id: crate::types::material::MaterialId,
+    pub position: SurfelVec3,
+    pub normal: SurfelVec3,
+    pub radius: f32,
+    pub base_color: [f32; 3],
+    pub opacity: f32,
+    pub roughness: f32,
+    pub metallic: f32,
+    pub specular: f32,
+}
+
+/// Resolves stable material IDs once, retaining every validated material
+/// parameter in a renderer-facing record.
+pub fn resolve_material_surfel_records(
+    surfels: impl IntoIterator<Item = MaterialRenderSurfel>,
+    materials: &crate::types::material::MaterialTable,
+) -> Vec<ResolvedMaterialSurfel> {
+    surfels
+        .into_iter()
+        .map(|surfel| {
+            let material = materials.resolve(surfel.material_id);
+            let material_id = if materials.get(surfel.material_id).is_some() {
+                surfel.material_id
+            } else {
+                crate::types::material::MaterialId(0)
+            };
+            ResolvedMaterialSurfel {
+                material_id,
+                position: surfel.position,
+                normal: surfel.normal,
+                radius: surfel.radius,
+                base_color: material.base_color(),
+                opacity: material.opacity(),
+                roughness: material.roughness(),
+                metallic: material.metallic(),
+                specular: material.specular(),
+            }
+        })
+        .collect()
+}
+
+/// Compatibility adapter for legacy renderers and fixtures that still accept
+/// only RGBA. New material-aware paths should consume the resolved records.
+pub fn resolve_material_surfels(
+    surfels: impl IntoIterator<Item = MaterialRenderSurfel>,
+    materials: &crate::types::material::MaterialTable,
+) -> Vec<RenderSurfel> {
+    resolve_material_surfel_records(surfels, materials)
+        .into_iter()
+        .map(|surfel| RenderSurfel {
+            position: surfel.position,
+            normal: surfel.normal,
+            radius: surfel.radius,
+            color: [
+                surfel.base_color[0],
+                surfel.base_color[1],
+                surfel.base_color[2],
+                surfel.opacity,
+            ],
+        })
+        .collect()
+}
+
 #[derive(Clone, Copy, Debug)]
 struct PreparedSurfel {
+    material_id: crate::types::material::MaterialId,
     position: SurfelVec3,
     normal: SurfelVec3,
     tangent: SurfelVec3,
     bitangent: SurfelVec3,
     radius: f32,
     color: [f32; 4],
+    roughness: f32,
+    metallic: f32,
+    specular: f32,
 }
 
 impl PreparedSurfel {
     fn from_render_surfel(surfel: RenderSurfel) -> Option<Self> {
-        if !surfel.position.x.is_finite()
-            || !surfel.position.y.is_finite()
-            || !surfel.position.z.is_finite()
-            || !surfel.radius.is_finite()
-            || surfel.radius <= 0.0
-            || !surfel.color.iter().all(|value| value.is_finite())
+        Self::from_material_values(
+            crate::types::material::MaterialId(0),
+            surfel.position,
+            surfel.normal,
+            surfel.radius,
+            surfel.color,
+            1.0,
+            0.0,
+            0.0,
+        )
+    }
+
+    fn from_resolved_material_surfel(surfel: ResolvedMaterialSurfel) -> Option<Self> {
+        let parameters = [
+            surfel.base_color[0],
+            surfel.base_color[1],
+            surfel.base_color[2],
+            surfel.opacity,
+            surfel.roughness,
+            surfel.metallic,
+            surfel.specular,
+        ];
+        if !parameters
+            .iter()
+            .all(|value| value.is_finite() && (0.0..=1.0).contains(value))
+        {
+            return None;
+        }
+        Self::from_material_values(
+            surfel.material_id,
+            surfel.position,
+            surfel.normal,
+            surfel.radius,
+            [
+                surfel.base_color[0],
+                surfel.base_color[1],
+                surfel.base_color[2],
+                surfel.opacity,
+            ],
+            surfel.roughness,
+            surfel.metallic,
+            surfel.specular,
+        )
+    }
+
+    fn from_material_values(
+        material_id: crate::types::material::MaterialId,
+        position: SurfelVec3,
+        source_normal: SurfelVec3,
+        radius: f32,
+        color: [f32; 4],
+        roughness: f32,
+        metallic: f32,
+        specular: f32,
+    ) -> Option<Self> {
+        if !position.x.is_finite()
+            || !position.y.is_finite()
+            || !position.z.is_finite()
+            || !radius.is_finite()
+            || radius <= 0.0
+            || !color.iter().all(|value| value.is_finite())
+            || ![roughness, metallic, specular]
+                .iter()
+                .all(|value| value.is_finite() && (0.0..=1.0).contains(value))
         {
             return None;
         }
 
-        let normal = surfel.normal.normalized()?;
+        let normal = source_normal.normalized()?;
         let helper = if normal.x.abs() < 0.8 {
             SurfelVec3::new(1.0, 0.0, 0.0)
         } else {
@@ -109,12 +249,16 @@ impl PreparedSurfel {
         let bitangent = cross(normal, tangent).normalized()?;
 
         Some(Self {
-            position: surfel.position,
+            material_id,
+            position,
             normal,
-            tangent: tangent * surfel.radius,
-            bitangent: bitangent * surfel.radius,
-            radius: surfel.radius,
-            color: surfel.color,
+            tangent: tangent * radius,
+            bitangent: bitangent * radius,
+            radius,
+            color,
+            roughness,
+            metallic,
+            specular,
         })
     }
 }
@@ -144,6 +288,7 @@ pub struct SurfelRenderer<'a> {
     surfels: Vec<PreparedSurfel>,
     has_translucent_surfels: bool,
     normal_lighting: bool,
+    lighting_model: LightingModel,
     canvas_width: u32,
     canvas_height: u32,
     depth_buffer: Vec<f32>,
@@ -197,6 +342,7 @@ impl SurfelRenderer<'_> {
             surfels,
             has_translucent_surfels,
             normal_lighting,
+            lighting_model: LightingModel::Legacy,
             canvas_width,
             canvas_height,
             depth_buffer: vec![f32::NEG_INFINITY; pixel_count],
@@ -207,6 +353,10 @@ impl SurfelRenderer<'_> {
             hud: HudState::default(),
         }
     }
+
+    pub fn set_lighting_model(&mut self, model: LightingModel) {
+        self.lighting_model = model;
+    }
 }
 
 /// Off-screen oriented-surfel reference renderer used by benchmarks and image-quality fixtures.
@@ -216,6 +366,7 @@ pub struct SurfelFrameRenderer {
     surfels: Vec<PreparedSurfel>,
     has_translucent_surfels: bool,
     normal_lighting: bool,
+    lighting_model: LightingModel,
     canvas_width: u32,
     canvas_height: u32,
     depth_buffer: Vec<f32>,
@@ -226,6 +377,37 @@ pub struct SurfelFrameRenderer {
 }
 
 impl SurfelFrameRenderer {
+    /// Builds the deterministic CPU reference from fully resolved materials.
+    /// The default remains legacy shading. Call set_lighting_model(Ggx) to use
+    /// the material parameters in the opt-in microfacet reference path.
+    pub fn new_materials(
+        surfels: &[ResolvedMaterialSurfel],
+        canvas_width: u32,
+        canvas_height: u32,
+        normal_lighting: bool,
+    ) -> Self {
+        let pixel_count = canvas_width as usize * canvas_height as usize;
+        let surfels: Vec<PreparedSurfel> = surfels
+            .iter()
+            .copied()
+            .filter_map(PreparedSurfel::from_resolved_material_surfel)
+            .collect();
+        let has_translucent_surfels = surfels.iter().any(prepared_surfel_is_translucent);
+        Self {
+            surfels,
+            has_translucent_surfels,
+            normal_lighting,
+            lighting_model: LightingModel::Legacy,
+            canvas_width,
+            canvas_height,
+            depth_buffer: vec![f32::NEG_INFINITY; pixel_count],
+            color_buffer: vec![[0; 4]; pixel_count],
+            transparent_depth_buffer: vec![f32::NEG_INFINITY; pixel_count],
+            transparent_owner_buffer: vec![u32::MAX; pixel_count],
+            frame_rgba: Vec::with_capacity(pixel_count.saturating_mul(4)),
+        }
+    }
+
     pub fn new(
         surfels: &[RenderSurfel],
         canvas_width: u32,
@@ -243,6 +425,7 @@ impl SurfelFrameRenderer {
             surfels,
             has_translucent_surfels,
             normal_lighting,
+            lighting_model: LightingModel::Legacy,
             canvas_width,
             canvas_height,
             depth_buffer: vec![f32::NEG_INFINITY; pixel_count],
@@ -253,22 +436,41 @@ impl SurfelFrameRenderer {
         }
     }
 
+    /// Selects the shading model for deterministic CPU reference rendering.
+    pub fn set_lighting_model(&mut self, model: LightingModel) {
+        self.lighting_model = model;
+    }
+
     /// Number of source surfels accepted during preparation.
     pub fn surfel_count(&self) -> usize {
         self.surfels.len()
     }
 
-    pub fn render<'a>(
-        &'a mut self,
-        view_state: &ViewState,
-        light: &Light,
-    ) -> &'a [u8] {
+    /// Returns the authored roughness, metallic, and specular values in
+    /// prepared-surfel order for BRDF qualification and diagnostics.
+    pub fn material_parameters(&self) -> Vec<[f32; 3]> {
+        self.surfels
+            .iter()
+            .map(|surfel| [surfel.roughness, surfel.metallic, surfel.specular])
+            .collect()
+    }
+
+    /// Returns stable source material IDs in prepared-surfel order.
+    pub fn material_ids(&self) -> Vec<crate::types::material::MaterialId> {
+        self.surfels
+            .iter()
+            .map(|surfel| surfel.material_id)
+            .collect()
+    }
+
+    pub fn render<'a>(&'a mut self, view_state: &ViewState, light: &Light) -> &'a [u8] {
         render_prepared_surfel_frame_into(
             &self.surfels,
             view_state,
             light,
             self.has_translucent_surfels,
             self.normal_lighting,
+            self.lighting_model,
             self.canvas_width,
             self.canvas_height,
             &mut self.depth_buffer,
@@ -282,6 +484,10 @@ impl SurfelFrameRenderer {
 }
 
 impl Renderer<'_> for SurfelRenderer<'_> {
+    fn set_lighting_model(&mut self, model: LightingModel) {
+        self.lighting_model = model;
+    }
+
     fn render(&mut self, view_state: &ViewState, light: &Light) {
         render_prepared_surfel_frame_into(
             &self.surfels,
@@ -289,6 +495,7 @@ impl Renderer<'_> for SurfelRenderer<'_> {
             light,
             self.has_translucent_surfels,
             self.normal_lighting,
+            self.lighting_model,
             self.canvas_width,
             self.canvas_height,
             &mut self.depth_buffer,
@@ -319,8 +526,7 @@ impl Renderer<'_> for SurfelRenderer<'_> {
                 })
             })
             .collect();
-        self.has_translucent_surfels |=
-            prepared.iter().any(prepared_surfel_is_translucent);
+        self.has_translucent_surfels |= prepared.iter().any(prepared_surfel_is_translucent);
         self.surfels.extend(prepared);
     }
 
@@ -334,8 +540,21 @@ impl Renderer<'_> for SurfelRenderer<'_> {
             .into_iter()
             .filter_map(PreparedSurfel::from_render_surfel)
             .collect();
-        self.has_translucent_surfels |=
-            prepared.iter().any(prepared_surfel_is_translucent);
+        self.has_translucent_surfels |= prepared.iter().any(prepared_surfel_is_translucent);
+        self.surfels.extend(prepared);
+    }
+
+    fn load_material_surfels(
+        &mut self,
+        new_surfels: Vec<MaterialRenderSurfel>,
+        materials: crate::types::material::MaterialTable,
+    ) {
+        let prepared: Vec<PreparedSurfel> =
+            resolve_material_surfel_records(new_surfels, &materials)
+                .into_iter()
+                .filter_map(PreparedSurfel::from_resolved_material_surfel)
+                .collect();
+        self.has_translucent_surfels |= prepared.iter().any(prepared_surfel_is_translucent);
         self.surfels.extend(prepared);
     }
 
@@ -362,7 +581,10 @@ impl Renderer<'_> for SurfelRenderer<'_> {
         ) {
             Ok(texture) => texture,
             Err(error) => {
-                eprintln!("Ignoring CPU surfel resize to {}x{}: {error}", width, height);
+                eprintln!(
+                    "Ignoring CPU surfel resize to {}x{}: {error}",
+                    width, height
+                );
                 return;
             }
         };
@@ -370,7 +592,8 @@ impl Renderer<'_> for SurfelRenderer<'_> {
         let pixel_count = width as usize * height as usize;
         self.depth_buffer.resize(pixel_count, f32::NEG_INFINITY);
         self.color_buffer.resize(pixel_count, [0; 4]);
-        self.transparent_depth_buffer.resize(pixel_count, f32::NEG_INFINITY);
+        self.transparent_depth_buffer
+            .resize(pixel_count, f32::NEG_INFINITY);
         self.transparent_owner_buffer.resize(pixel_count, u32::MAX);
         self.frame_rgba.clear();
         self.frame_rgba.reserve(pixel_count.saturating_mul(4));
@@ -398,6 +621,7 @@ fn render_prepared_surfel_frame_into(
     light: &Light,
     has_translucent_surfels: bool,
     normal_lighting: bool,
+    lighting_model: LightingModel,
     canvas_width: u32,
     canvas_height: u32,
     depth_buffer: &mut [f32],
@@ -431,6 +655,11 @@ fn render_prepared_surfel_frame_into(
     );
     let object_rotation = Rotation3::from_euler(object_angles);
     let camera_rotation = Rotation3::from_euler(camera_angles);
+    let view_position = SurfelVec3::new(
+        view_state.camera_x,
+        view_state.camera_y,
+        view_state.camera_z,
+    );
     let scale_factor = view_state.scale / (view_state.camera_z - view_state.ref_z);
     if !scale_factor.is_finite() || scale_factor == 0.0 {
         rgba.clear();
@@ -476,12 +705,14 @@ fn render_prepared_surfel_frame_into(
             );
             let center_x = center.0 as f32 + 0.5;
             let center_y = center.1 as f32 + 0.5;
-            let lit_color = shade_surfel(
+            let lit_color = shade_prepared_surfel(
                 world_position,
                 world_normal,
-                surfel.color,
+                surfel,
+                view_position,
                 light,
                 normal_lighting,
+                lighting_model,
             );
 
             // Subpixel surfels use one crisp pixel, in both alpha passes.
@@ -597,12 +828,14 @@ fn render_prepared_surfel_frame_into(
             let world_position = object_rotation.apply(surfel.position)
                 + SurfelVec3::new(view_state.ref_x, view_state.ref_y, view_state.ref_z);
             let world_normal = object_rotation.apply(surfel.normal);
-            let foreground = shade_surfel(
+            let foreground = shade_prepared_surfel(
                 world_position,
                 world_normal,
-                surfel.color,
+                surfel,
+                view_position,
                 light,
                 normal_lighting,
+                lighting_model,
             );
             let alpha = surfel.color[3].clamp(0.0, 1.0);
             let inverse_alpha = 1.0 - alpha;
@@ -687,11 +920,7 @@ impl Rotation3 {
                     sin_z * sin_y * sin_x + cos_z * cos_x,
                     sin_z * sin_y * cos_x - cos_z * sin_x,
                 ],
-                [
-                    -sin_y,
-                    cos_y * sin_x,
-                    cos_y * cos_x,
-                ],
+                [-sin_y, cos_y * sin_x, cos_y * cos_x],
             ],
         }
     }
@@ -752,15 +981,54 @@ fn shade_surfel(
     ]
 }
 
+fn shade_prepared_surfel(
+    position: SurfelVec3,
+    normal: SurfelVec3,
+    surfel: &PreparedSurfel,
+    view_position: SurfelVec3,
+    light: &Light,
+    normal_lighting: bool,
+    lighting_model: LightingModel,
+) -> [u8; 4] {
+    if lighting_model == LightingModel::Ggx {
+        let rgb = crate::graphics::brdf::evaluate_ggx_direct(
+            position,
+            normal,
+            view_position,
+            SurfelVec3::new(light.x, light.y, light.z),
+            light.intensity,
+            [
+                surfel.color[0].clamp(0.0, 1.0),
+                surfel.color[1].clamp(0.0, 1.0),
+                surfel.color[2].clamp(0.0, 1.0),
+            ],
+            surfel.roughness,
+            surfel.metallic,
+            surfel.specular,
+        );
+        return [
+            (surfel.color[3].clamp(0.0, 1.0) * 255.0) as u8,
+            (rgb[2].clamp(0.0, 1.0) * 255.0) as u8,
+            (rgb[1].clamp(0.0, 1.0) * 255.0) as u8,
+            (rgb[0].clamp(0.0, 1.0) * 255.0) as u8,
+        ];
+    }
+
+    shade_surfel(position, normal, surfel.color, light, normal_lighting)
+}
+
 #[cfg(test)]
 mod tests {
     use super::{
-        replace_prepared_surfels, PreparedSurfel, RenderSurfel, Rotation3,
-        SurfelFrameRenderer, SurfelVec3, render_prepared_surfel_frame_into,
-        render_surfel_frame, shade_surfel,
+        PreparedSurfel, RenderSurfel, Rotation3, SurfelFrameRenderer, SurfelVec3,
+        render_prepared_surfel_frame_into, render_surfel_frame, replace_prepared_surfels,
+        shade_surfel,
     };
     use crate::graphics::operations::Operations;
-    use crate::types::{light::Light, view_state::ViewState};
+    use crate::types::{
+        light::{Light, LightingModel},
+        view_state::ViewState,
+    };
 
     fn view_state() -> ViewState {
         ViewState {
@@ -785,7 +1053,122 @@ mod tests {
     }
 
     fn light() -> Light {
-        Light { x: 0.0, y: 0.0, z: 10.0, intensity: 10.0 }
+        Light {
+            x: 0.0,
+            y: 0.0,
+            z: 10.0,
+            intensity: 10.0,
+        }
+    }
+
+    #[test]
+    fn cpu_preparation_retains_resolved_material_parameters() {
+        use super::{PreparedSurfel, ResolvedMaterialSurfel, SurfelVec3};
+
+        let material_id = crate::types::material::MaterialId(7);
+        let prepared = PreparedSurfel::from_resolved_material_surfel(ResolvedMaterialSurfel {
+            material_id,
+            position: SurfelVec3::new(1.0, 2.0, 3.0),
+            normal: SurfelVec3::new(0.0, 0.0, 1.0),
+            radius: 0.5,
+            base_color: [0.3, 0.5, 0.7],
+            opacity: 0.8,
+            roughness: 0.2,
+            metallic: 0.9,
+            specular: 0.04,
+        })
+        .unwrap();
+
+        assert_eq!(prepared.color, [0.3, 0.5, 0.7, 0.8]);
+        assert_eq!(prepared.roughness, 0.2);
+        assert_eq!(prepared.metallic, 0.9);
+        assert_eq!(prepared.specular, 0.04);
+        let frame = super::SurfelFrameRenderer::new_materials(
+            &[ResolvedMaterialSurfel {
+                material_id,
+                position: SurfelVec3::new(1.0, 2.0, 3.0),
+                normal: SurfelVec3::new(0.0, 0.0, 1.0),
+                radius: 0.5,
+                base_color: [0.3, 0.5, 0.7],
+                opacity: 0.8,
+                roughness: 0.2,
+                metallic: 0.9,
+                specular: 0.04,
+            }],
+            1,
+            1,
+            false,
+        );
+        assert_eq!(frame.material_parameters(), vec![[0.2, 0.9, 0.04]]);
+        assert_eq!(frame.material_ids(), vec![material_id]);
+        assert!((prepared.normal.dot(prepared.tangent)).abs() < 1.0e-6);
+        assert!((prepared.normal.dot(prepared.bitangent)).abs() < 1.0e-6);
+    }
+
+    #[test]
+    fn cpu_reference_selects_ggx_without_changing_legacy_default() {
+        use super::ResolvedMaterialSurfel;
+        use crate::types::material::MaterialId;
+
+        let material = ResolvedMaterialSurfel {
+            material_id: MaterialId(1),
+            position: SurfelVec3::new(0.0, 0.0, 0.0),
+            normal: SurfelVec3::new(0.0, 0.0, 1.0),
+            radius: 2.0,
+            base_color: [0.8, 0.2, 0.1],
+            opacity: 1.0,
+            roughness: 0.5,
+            metallic: 0.2,
+            specular: 1.0,
+        };
+        let mut frame = SurfelFrameRenderer::new_materials(&[material], 16, 16, true);
+        let legacy = frame.render(&view_state(), &light()).to_vec();
+        frame.set_lighting_model(LightingModel::Ggx);
+        let ggx = frame.render(&view_state(), &light()).to_vec();
+
+        let center = (8 * 16 + 8) * 4;
+        assert!(legacy[center] > 0);
+        assert!(ggx[center] > 0);
+        assert_ne!(legacy[center..center + 4], ggx[center..center + 4]);
+        assert!(ggx[center + 3] < legacy[center + 3]);
+    }
+
+    #[test]
+    fn material_surfels_resolve_stable_ids_and_default_fallback() {
+        use super::{
+            MaterialRenderSurfel, resolve_material_surfel_records, resolve_material_surfels,
+        };
+        use crate::types::material::{Material, MaterialId, MaterialTable};
+
+        let red = Material::new([0.8, 0.1, 0.2], 0.5, 0.4, 0.0, 0.04).unwrap();
+        let mut table = MaterialTable::with_default(Material::default());
+        let red_id = table.insert(red).unwrap();
+        let inputs = [
+            MaterialRenderSurfel {
+                position: SurfelVec3::new(1.0, 2.0, 3.0),
+                normal: SurfelVec3::new(0.0, 0.0, 1.0),
+                radius: 1.0,
+                material_id: red_id,
+            },
+            MaterialRenderSurfel {
+                position: SurfelVec3::new(4.0, 5.0, 6.0),
+                normal: SurfelVec3::new(0.0, 1.0, 0.0),
+                radius: 2.0,
+                material_id: MaterialId(u32::MAX),
+            },
+        ];
+        let records = resolve_material_surfel_records(inputs, &table);
+        assert_eq!(records[0].roughness, 0.4);
+        assert_eq!(records[0].metallic, 0.0);
+        assert_eq!(records[0].specular, 0.04);
+        assert_eq!(records[1].base_color, [1.0, 1.0, 1.0]);
+        assert_eq!(records[1].material_id, MaterialId(0));
+        let resolved = resolve_material_surfels(inputs, &table);
+        assert_eq!(resolved.len(), 2);
+        assert_eq!(resolved[0].color, [0.8, 0.1, 0.2, 0.5]);
+        assert_eq!(resolved[1].color, [1.0, 1.0, 1.0, 1.0]);
+        assert_eq!(resolved[0].position, inputs[0].position);
+        assert_eq!(resolved[0].radius, inputs[0].radius);
     }
 
     fn surfel(normal: SurfelVec3, z: f32) -> RenderSurfel {
@@ -839,10 +1222,8 @@ mod tests {
             SurfelVec3::new(-0.5, 4.0, 0.25),
             SurfelVec3::new(0.0, -2.0, 1.0),
         ] {
-            let expected = Operations::rotate(
-                (value.x, value.y, value.z),
-                (angles.x, angles.y, angles.z),
-            );
+            let expected =
+                Operations::rotate((value.x, value.y, value.z), (angles.x, angles.y, angles.z));
             let actual = rotation.apply(value);
             assert!((actual.x - expected.0).abs() < 1.0e-5);
             assert!((actual.y - expected.1).abs() < 1.0e-5);
@@ -903,13 +1284,7 @@ mod tests {
     #[test]
     fn near_edge_on_diagonal_surfel_keeps_subpixel_support() {
         let normal = SurfelVec3::new(-0.5, 0.866_025, 0.01);
-        let frame = render_surfel_frame(
-            &[surfel(normal, 0.0)],
-            &view_state(),
-            &light(),
-            16,
-            16,
-        );
+        let frame = render_surfel_frame(&[surfel(normal, 0.0)], &view_state(), &light(), 16, 16);
         assert!(
             occupied_pixels(&frame) > 1,
             "near-edge-on surfel vanished because its projected minor radius was subpixel"
@@ -994,7 +1369,12 @@ mod tests {
         let mut transparent_depth = vec![f32::NEG_INFINITY; pixel_count];
         let mut transparent_owner = vec![u32::MAX; pixel_count];
         let mut reused_frame = Vec::new();
-        let light = Light { x: 0.0, y: 0.0, z: 10.0, intensity: 100.0 };
+        let light = Light {
+            x: 0.0,
+            y: 0.0,
+            z: 10.0,
+            intensity: 100.0,
+        };
 
         let prepared_translucent: Vec<PreparedSurfel> = translucent
             .iter()
@@ -1007,6 +1387,7 @@ mod tests {
             &light,
             true,
             true,
+            LightingModel::Legacy,
             16,
             16,
             &mut depth,
@@ -1027,6 +1408,7 @@ mod tests {
             &light,
             false,
             true,
+            LightingModel::Legacy,
             16,
             16,
             &mut depth,
@@ -1059,7 +1441,12 @@ mod tests {
             ..opaque_blue
         };
 
-        let bright_light = Light { x: 0.0, y: 0.0, z: 10.0, intensity: 100.0 };
+        let bright_light = Light {
+            x: 0.0,
+            y: 0.0,
+            z: 10.0,
+            intensity: 100.0,
+        };
         let frame = render_surfel_frame(
             &[opaque_blue, front_red, farther_green],
             &view_state(),
@@ -1082,13 +1469,7 @@ mod tests {
             radius: 2.0,
             color: [1.0, 0.0, 0.0, 0.5],
         };
-        let frame = render_surfel_frame(
-            &[half_alpha_red],
-            &view_state(),
-            &light(),
-            16,
-            16,
-        );
+        let frame = render_surfel_frame(&[half_alpha_red], &view_state(), &light(), 16, 16);
         let center = (8 * 16 + 8) * 4;
         // Straight-alpha pixel bytes: A,B,G,R. RGB remains full red at A=50%.
         assert_eq!(&frame[center..center + 4], &[127, 0, 0, 255]);
@@ -1107,13 +1488,8 @@ mod tests {
             color: [1.0, 0.0, 0.0, 0.5],
             ..opaque_blue
         };
-        let frame = render_surfel_frame(
-            &[behind_red, opaque_blue],
-            &view_state(),
-            &light(),
-            16,
-            16,
-        );
+        let frame =
+            render_surfel_frame(&[behind_red, opaque_blue], &view_state(), &light(), 16, 16);
         let center = (8 * 16 + 8) * 4;
         assert_eq!(&frame[center..center + 4], &[255, 255, 0, 0]);
     }
@@ -1145,12 +1521,7 @@ mod tests {
             ..first_transparent
         };
 
-        let mut renderer = SurfelFrameRenderer::new(
-            &[first_transparent],
-            16,
-            16,
-            true,
-        );
+        let mut renderer = SurfelFrameRenderer::new(&[first_transparent], 16, 16, true);
         let first = renderer.render(&view_state(), &light()).to_vec();
         let old_center = (8 * 16 + 8) * 4;
         assert_eq!(&first[old_center..old_center + 4], &[127, 0, 0, 255]);
@@ -1192,20 +1563,8 @@ mod tests {
             ..red
         };
 
-        let forward = render_surfel_frame(
-            &[red, blue, green],
-            &view_state(),
-            &light(),
-            16,
-            16,
-        );
-        let reversed = render_surfel_frame(
-            &[green, blue, red],
-            &view_state(),
-            &light(),
-            16,
-            16,
-        );
+        let forward = render_surfel_frame(&[red, blue, green], &view_state(), &light(), 16, 16);
+        let reversed = render_surfel_frame(&[green, blue, red], &view_state(), &light(), 16, 16);
         let center = (8 * 16 + 8) * 4;
 
         // SDL RGBA8888 bytes on little-endian targets are A,B,G,R.

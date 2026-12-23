@@ -8,6 +8,7 @@
 
 pub mod app;
 pub mod asset;
+pub mod boat;
 pub mod cache;
 pub mod camera;
 pub mod clouds;

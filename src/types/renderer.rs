@@ -1,7 +1,16 @@
 use crate::{
-    geometry::{sampling::{Aabb, SamplerConfig}, scene::ProceduralScene},
-    graphics::surfel_renderer::RenderSurfel,
-    types::{hud::HudState, light::Light, pixel::Pixel, view_state::ViewState},
+    geometry::{
+        sampling::{Aabb, SamplerConfig},
+        scene::ProceduralScene,
+    },
+    graphics::surfel_renderer::{MaterialRenderSurfel, RenderSurfel, resolve_material_surfels},
+    types::{
+        hud::HudState,
+        light::{Light, LightingModel},
+        material::MaterialTable,
+        pixel::Pixel,
+        view_state::ViewState,
+    },
 };
 
 /// Keep the legacy square-splat conversion independent from the geometry module
@@ -31,23 +40,40 @@ pub trait Renderer<'a> {
     fn render(&mut self, view_state: &ViewState, light: &Light);
     fn load_pixels(&mut self, new_pixels: Vec<Pixel>);
 
+    /// Selects shading for renderers that support the experimental material BRDF.
+    /// Legacy renderers ignore this setting.
+    fn set_lighting_model(&mut self, _model: LightingModel) {}
+
     /// Removes all geometry from the current interactive scene.
     fn clear_scene(&mut self) {}
 
     /// Appends oriented surfels. Pixel renderers receive a calibrated compatibility adapter.
     fn load_surfels(&mut self, surfels: Vec<RenderSurfel>) {
-        let pixels = surfels.into_iter().map(|surfel| Pixel {
-            id: 1,
-            x: surfel.position.x,
-            y: surfel.position.y,
-            z: surfel.position.z,
-            r: surfel.color[0],
-            g: surfel.color[1],
-            b: surfel.color[2],
-            a: surfel.color[3],
-            size_factor: surfel.radius * 2.0 * LEGACY_SURFEL_FOOTPRINT_SCALE,
-        }).collect();
+        let pixels = surfels
+            .into_iter()
+            .map(|surfel| Pixel {
+                id: 1,
+                x: surfel.position.x,
+                y: surfel.position.y,
+                z: surfel.position.z,
+                r: surfel.color[0],
+                g: surfel.color[1],
+                b: surfel.color[2],
+                a: surfel.color[3],
+                size_factor: surfel.radius * 2.0 * LEGACY_SURFEL_FOOTPRINT_SCALE,
+            })
+            .collect();
         self.load_pixels(pixels);
+    }
+
+    /// Loads stable-ID surfels with their shared material table. Renderers
+    /// without a native material path receive the compatibility RGBA conversion.
+    fn load_material_surfels(
+        &mut self,
+        surfels: Vec<MaterialRenderSurfel>,
+        materials: MaterialTable,
+    ) {
+        self.load_surfels(resolve_material_surfels(surfels, &materials));
     }
 
     /// Supplies a sampled procedural scene and its cache inputs. The experimental
@@ -57,7 +83,8 @@ pub trait Renderer<'a> {
         _scene: ProceduralScene,
         _sampler_config: SamplerConfig,
         _bounds: Aabb,
-    ) {}
+    ) {
+    }
 
     /// Replaces the active oriented-surfel set. Renderers may override this to
     /// avoid the clear-and-append path when geometry changes every frame.

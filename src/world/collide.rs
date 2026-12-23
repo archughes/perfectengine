@@ -338,6 +338,11 @@ impl Colliders {
         &self.bodies[self.by_root[&root] as usize].shape
     }
 
+    /// How far a kind of thing reaches from its origin; 0 if it is not solid.
+    pub fn reach(&self, root: u32) -> f32 {
+        self.by_root.get(&root).map_or(0.0, |&body| self.bodies[body as usize].shape.extent())
+    }
+
     /// Replaces what is left of a scenery instance; None removes it.
     pub fn set_cuts(&mut self, id: u32, instance: Instance, cuts: Option<Vec<Cut>>) {
         self.altered.insert(id, (instance, cuts));
