@@ -828,7 +828,7 @@ impl WorldRenderer {
                 let known = if self.quality.occlusion_culling { 2 } else { 0 };
                 self.gpu.queue.write_buffer(
                     &self.stages, (STAGE_CASCADE + cascade as u64) * UNIFORM_STRIDE,
-                    bytemuck::bytes_of(&[0, known, x as u32, y as u32, deeper.to_bits(), 0, 0, 0]),
+                    bytemuck::bytes_of(&[0, known, x as u32, y as u32, deeper.to_bits(), shadow_tiles(cascade, self.quality.shadow_resolution)[1], 0, 0]),
                 );
             }
         }
@@ -846,16 +846,16 @@ impl WorldRenderer {
         for level in 0..HZB_LEVELS as u32 {
             queue.write_buffer(
                 &self.stages, (STAGE_HZB + level as u64) * UNIFORM_STRIDE,
-                bytemuck::bytes_of(&[level, self.targets.width, self.targets.height, 0]),
+                bytemuck::bytes_of(&[level, self.targets.width, self.targets.height, 0, 0, 0, 0, 0]),
             );
         }
         for cascade in 0..CASCADES {
             let (offset, resolution) = shadow_slice(cascade, self.quality.shadow_resolution);
-            let [start, _] = shadow_tiles(cascade, self.quality.shadow_resolution);
+            let [start, row] = shadow_tiles(cascade, self.quality.shadow_resolution);
             for level in 0..2 {
                 queue.write_buffer(
                     &self.stages, (STAGE_TILES + (2 * cascade + level) as u64) * UNIFORM_STRIDE,
-                    bytemuck::bytes_of(&[level as u32, resolution, offset, start]),
+                    bytemuck::bytes_of(&[level as u32, resolution, offset, start, row, 0, 0, 0]),
                 );
             }
         }
@@ -916,7 +916,7 @@ impl WorldRenderer {
                     | if index == CLOUD_CASCADE { VIEW_CLOUDS } else { 0 },
                 offset,
                 self.scene.scenery + self.parts.len() as u32,
-                shadow_tiles(index, self.quality.shadow_resolution)[0],
+                0,
             ],
             ..ViewUniform::default()
         }
@@ -1417,14 +1417,13 @@ fn shadow_slice(cascade: usize, resolution: u32) -> (u32, u32) {
     (cascade as u32 * resolution * resolution, own)
 }
 
-/// Where a cascade's tiles start, and how many there are: squares of 8 texels,
-/// then squares of 32.
+/// Where a cascade's tiles start, in the buffer and in rows of the texture:
+/// squares of 8 texels, then squares of 32.
 fn shadow_tiles(cascade: usize, resolution: u32) -> [u32; 2] {
-    let count = |cascade| {
-        let row = shadow_slice(cascade, resolution).1.div_ceil(8);
-        row.pow(2) + row.div_ceil(4).pow(2)
-    };
-    [(0..cascade).map(count).sum(), count(cascade)]
+    (0..cascade).fold([0; 2], |[start, row], cascade| {
+        let across = shadow_slice(cascade, resolution).1.div_ceil(8);
+        [start + across.pow(2) + across.div_ceil(4).pow(2), row + across]
+    })
 }
 
 /// Level k holds ceil(size / 2^(k+1)) texels, so no source texel is dropped.
@@ -1450,8 +1449,8 @@ fn create_layouts(gpu: &Gpu) -> Layouts {
         scene: gpu.layout("World Scene", &[Uniform, DynamicUniform, Read, Read, Read, Read, RawTexture, Texture, Sampler, Read]),
         traverse: gpu.layout("Traversal", &[DynamicUniform, Read, ReadWrite, ReadWrite, ReadWrite, Read]),
         splat: gpu.layout("Splat", &[DynamicUniform, Read, ReadWrite]),
-        surfels: gpu.layout("Surfels", &[DynamicUniform, Read, ReadWrite, ReadWrite, Read, ReadWrite, ReadWrite, ReadWrite]),
-        hzb: gpu.layout("Depth Pyramid", &[Uniform, DynamicUniform, Read, ReadWrite, Read]),
+        surfels: gpu.layout("Surfels", &[DynamicUniform, Read, ReadWrite, ReadWrite, RawTexture, ReadWrite, ReadWrite, ReadWrite]),
+        hzb: gpu.layout("Depth Pyramid", &[Uniform, DynamicUniform, Read, ReadWrite, Read, DepthTarget]),
         resolve: gpu.layout("Resolve", &[Read, Read, Read, ReadWrite, Unused, DepthTarget]),
         resolve_sea: gpu.layout("Resolve Sea", &[Read, Read, Unused, Unused, ReadWrite]),
         sky_lut: gpu.layout("Sky LUT", &[Uniform, Unused, HdrTarget]),
@@ -1661,8 +1660,13 @@ fn create_targets(
     let packed = gpu.buffer("Packed Image", stride as u64 * full[1] as u64 * 4, storage | wgpu::BufferUsages::COPY_SRC);
     let (hzb_levels, hzb_count, hzb_texels) = hzb_layout(width, height);
     let hzb = gpu.buffer("Depth Pyramid", hzb_texels * 4, storage);
-    let tiles: u32 = (0..CASCADES).map(|cascade| shadow_tiles(cascade, shadow_resolution)[1]).sum();
-    let tiles = gpu.buffer("Shadow Tiles", tiles as u64 * 4, storage);
+    let near = |label: &str, w: u32, h: u32| gpu.texture(label, [w, h, 1], wgpu::TextureFormat::R32Float,
+        wgpu::TextureUsages::STORAGE_BINDING | wgpu::TextureUsages::TEXTURE_BINDING, None);
+    let hzb_near = near("Near Depth Pyramid", width.div_ceil(8) + width.div_ceil(32), height.div_ceil(8));
+    let [count, row] = shadow_tiles(CASCADES, shadow_resolution);
+    let tiles = gpu.buffer("Shadow Tiles", count as u64 * 4, storage);
+    let widest = shadow_resolution.max(CLOUD_SHADOW_RESOLUTION);
+    let tiles_near = near("Near Shadow Tiles", widest.div_ceil(8) + widest.div_ceil(32), row);
     let lists = gpu.buffer("Surfel Lists", LIST_BYTES, storage | wgpu::BufferUsages::COPY_SRC);
     let list_sizes = gpu.buffer("Surfel List Sizes", LIST_BYTES, wgpu::BufferUsages::INDIRECT | wgpu::BufferUsages::COPY_DST);
     // Surfels that find no room are drawn all the same, only slower.
@@ -1709,11 +1713,11 @@ fn create_targets(
         second: pair(&queues.visible[1], &queues.scratch),
         retry: traverse(&queues.deferred, &queues.ping, &queues.visible[1], &queues.scratch),
     };
-    let splat = |visible: &wgpu::Buffer, target: &wgpu::Buffer, farthest: &wgpu::Buffer| {
+    let splat = |visible: &wgpu::Buffer, target: &wgpu::Buffer, farthest: &wgpu::TextureView| {
         let shared = [(0, slot(shared.stages, 0, 32)), (1, visible.as_entire_binding()), (2, target.as_entire_binding())];
         let own = [
             (3, target.as_entire_binding()),
-            (4, farthest.as_entire_binding()),
+            (4, TextureView(farthest)),
             (5, lists.as_entire_binding()),
             (6, records.as_entire_binding()),
             (7, postponed.as_entire_binding()),
@@ -1799,22 +1803,24 @@ fn create_targets(
         full,
         stride,
         traverse_groups,
-        splat_main: [splat(&queues.visible[0], &pixels, &hzb), splat(&queues.visible[1], &pixels, &hzb)],
-        splat_shadow: splat(&queues.visible_shadow, &shadows, &tiles),
-        splat_sea: splat(&queues.visible_shadow, &water, &hzb),
+        splat_main: [splat(&queues.visible[0], &pixels, &hzb_near), splat(&queues.visible[1], &pixels, &hzb_near)],
+        splat_shadow: splat(&queues.visible_shadow, &shadows, &tiles_near),
+        splat_sea: splat(&queues.visible_shadow, &water, &hzb_near),
         hzb_group: gpu.bind("Depth Pyramid", &layouts.hzb, &[
             (0, shared.globals.as_entire_binding()),
-            (1, stage(0)),
+            (1, slot(shared.stages, 0, 32)),
             (2, pixels.as_entire_binding()),
             (3, hzb.as_entire_binding()),
             (4, shadows.as_entire_binding()),
+            (5, TextureView(&hzb_near)),
         ]),
         tiles_group: gpu.bind("Shadow Tiles", &layouts.hzb, &[
             (0, shared.globals.as_entire_binding()),
-            (1, stage(0)),
+            (1, slot(shared.stages, 0, 32)),
             (2, pixels.as_entire_binding()),
             (3, tiles.as_entire_binding()),
             (4, shadows.as_entire_binding()),
+            (5, TextureView(&tiles_near)),
         ]),
         lists,
         list_sizes,

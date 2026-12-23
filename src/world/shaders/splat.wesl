@@ -26,7 +26,8 @@ struct Pass {
     // Shadow maps move by whole texels, and along the light.
     moved: vec2<i32>,
     deeper: f32,
-    padding0: u32,
+    // Where in `farthest` its tiles begin.
+    row: i32,
     padding1: u32,
     padding2: u32,
 };
@@ -41,10 +42,9 @@ struct Pass {
 // far away, which is harmless, and older GPUs do it faster.
 @if(!atomic64)
 @group(1) @binding(3) var<storage, read_write> settled: array<u32>;
-// The farthest depth in each square of pixels: the depth pyramid, or for shadow
-// maps their tiles.
+// The farthest depth in each square of 8 pixels, and beside those, of 32.
 @if(!atomic64)
-@group(1) @binding(4) var<storage, read> farthest: array<f32>;
+@group(1) @binding(4) var farthest: texture_2d<f32>;
 
 struct Lists {
     stored: atomic<u32>,
@@ -300,30 +300,16 @@ fn splat_visibility(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invo
 @if(!atomic64)
 fn hidden(low: vec2<i32>, high: vec2<i32>, depth: f32) -> bool {
     let wide = any((high >> vec2<u32>(3u)) - (low >> vec2<u32>(3u)) > vec2<i32>(2));
-    var start = 0u;
-    var width = 0u;
-    if ((view.flags.x & VIEW_ORTHO) != 0u) {
-        width = (u32(view.size.x) + 7u) / 8u;
-        if (wide) {
-            start = width * width;
-            width = (width + 3u) / 4u;
-        }
-        // Each map keeps its tiles for the next frame.
-        start += view.flags.w;
-    } else {
-        let info = globals.hzb_levels[select(2u, 4u, wide)];
-        start = info.x;
-        width = info.y;
-    }
+    let start = vec2<i32>(select(0, (i32(view.size.x) + 7) / 8, wide), stage.row);
     let shift = vec2<u32>(select(3u, 5u, wide));
     let a = low >> shift;
     let b = high >> shift;
-    if (width == 0u || any(b - a > vec2<i32>(3))) {
+    if (any(b - a > vec2<i32>(3))) {
         return false;
     }
     for (var y = a.y; y <= b.y; y++) {
         for (var x = a.x; x <= b.x; x++) {
-            if (depth >= farthest[start + u32(y) * width + u32(x)]) {
+            if (depth >= textureLoad(farthest, start + vec2<i32>(x, y), 0).r) {
                 return false;
             }
         }

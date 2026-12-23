@@ -10,6 +10,11 @@ struct Level {
     height: u32,
     // Where the tiles of a shadow map go.
     start: u32,
+    // The row of `tiles` where those of a shadow map begin.
+    row: u32,
+    padding0: u32,
+    padding1: u32,
+    padding2: u32,
 };
 
 @group(0) @binding(0) var<uniform> globals: Globals;
@@ -27,6 +32,8 @@ fn source(at: vec2<u32>) -> f32 {
     return hzb[info.x + p.y * info.y + p.x];
 }
 
+// Squares of 8 texels and beside them those of 32, where the splatter reads them.
+@group(0) @binding(5) var tiles: texture_storage_2d<r32float, write>;
 @group(0) @binding(4) var<storage, read> shadows: array<u32>;
 
 // The same for one shadow map, in tiles of 8 and of 32 texels only. Here
@@ -50,6 +57,7 @@ fn shadow_tiles(@builtin(global_invocation_id) id: vec3<u32>) {
             }
         }
     }
+    textureStore(tiles, vec2<u32>(select(row, 0u, stage.level == 0u) + id.x, stage.row + id.y), vec4<f32>(farthest));
     hzb[stage.start + select(row * row, 0u, stage.level == 0u) + id.y * size + id.x] = farthest;
 }
 
@@ -60,8 +68,12 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
         return;
     }
     let at = id.xy * 2u;
-    hzb[info.x + id.y * info.y + id.x] = min(
+    let farthest = min(
         min(source(at), source(at + vec2<u32>(1u, 0u))),
         min(source(at + vec2<u32>(0u, 1u)), source(at + 1u))
     );
+    hzb[info.x + id.y * info.y + id.x] = farthest;
+    if (stage.level == 2u || stage.level == 4u) {
+        textureStore(tiles, vec2<u32>(select(globals.hzb_levels[2].y, 0u, stage.level == 2u) + id.x, id.y), vec4<f32>(farthest));
+    }
 }
