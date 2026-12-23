@@ -6,6 +6,7 @@
 //! runs the same commands for pictures. To add a command, add it to
 //! [`COMMANDS`], [`Command`], [`parse_one`] and [`Stage::run`].
 
+use super::collide::Colliders;
 use super::menu::{Detail, COARSEST, FINEST};
 use super::overlay::{Sheet, ADVANCE, ALERT, BAR, KEY, LINE, PAPER, PLAIN, QUIET, TITLE};
 use super::places::{self, Place};
@@ -455,17 +456,23 @@ impl Stage<'_> {
         let (from, yaw) = (self.play.player.position, self.play.follow.yaw);
         let terrain = &self.world.terrain;
         let sea = self.environment.sea_level();
+        let mut taken: Vec<Vec3> = Vec::new();
         for index in 0..count {
-            // Side by side, a comfortable distance away.
-            let turn = yaw + (index as f32 - (count - 1) as f32 * 0.5) * 0.3;
+            // Side by side, but not behind her back as the camera sees it.
+            let aside = (index as f32 - (count - 1) as f32 * 0.5) * 0.3;
+            let turn = yaw + if aside.abs() < 0.1 { 0.22 } else { aside };
             // Gulls fly and flotsam floats; the rest needs a place to stand.
             let dry = !matches!(name, "gull" | "flotsam");
-            let ahead = |distance: f32| {
-                footing(terrain, from, turn, distance, dry.then_some(sea)).ok_or("There is no dry, level ground in front of you.")
+            let mut ahead = |distance: f32| {
+                let spot = footing(terrain, &self.play.sunder.colliders, from, turn, distance, dry.then_some(sea), &taken);
+                taken.extend(spot);
+                spot.ok_or("There is no open, dry ground in front of you.")
             };
             let done = match name {
                 "crab" | "butterfly" => self.play.wildlife.summon(name, ahead(2.6)?, terrain, &self.play.sunder.colliders),
-                "gull" | "deer" => self.play.wildlife.summon(name, ahead(10.0)?, terrain, &self.play.sunder.colliders),
+                // Any nearer and it would bolt at the sight of her.
+                "deer" => self.play.wildlife.summon(name, ahead(17.0)?, terrain, &self.play.sunder.colliders),
+                "gull" => self.play.wildlife.summon(name, ahead(10.0)?, terrain, &self.play.sunder.colliders),
                 _ => {
                     let slot = self.world.assets.iter().find(|asset| asset.name == name).ok_or("That is not here.")?;
                     let reach = self.world.colliders.solid(slot.root).map_or(1.0, |shape| shape.bounds().0);
@@ -482,16 +489,21 @@ impl Stage<'_> {
     }
 }
 
-/// The ground some way ahead. Above a sea it must be dry and about as high as
-/// here; if it is not, places to the sides and nearer are tried as well.
-fn footing(terrain: &Terrain, from: Vec3, yaw: f32, distance: f32, sea: Option<f32>) -> Option<Vec3> {
+/// The ground some way ahead, in plain sight. Above a sea it must be dry and
+/// about as high as here; if it is not, places to the sides and nearer are tried as well.
+fn footing(terrain: &Terrain, colliders: &Colliders, from: Vec3, yaw: f32, distance: f32, sea: Option<f32>, taken: &[Vec3]) -> Option<Vec3> {
     let here = terrain.surface(from.x, from.z).0;
-    [1.0, 0.8, 0.6].into_iter().flat_map(|nearer| [0.0, 0.3, -0.3, 0.6, -0.6].map(|aside| (nearer, aside))).find_map(|(nearer, aside)| {
+    [1.0, 0.9, 0.8].into_iter().flat_map(|nearer| [0.0, 0.15, -0.15, 0.3, -0.3, 0.45, -0.45, 0.6, -0.6].map(|aside| (nearer, aside))).find_map(|(nearer, aside)| {
         let turn = yaw + aside;
         let p = from + Vec3::new(turn.sin(), 0.0, -turn.cos()) * distance * nearer;
         let ground = terrain.surface(p.x, p.z).0;
-        let good = sea.is_none_or(|sea| ground > sea + 0.1 && (ground - here).abs() < 0.5 * distance.max(4.0));
-        good.then_some(Vec3::new(p.x, ground, p.z))
+        let good = sea.is_none_or(|sea| ground > sea + 0.1 && (ground - here).abs() < 0.5 * distance.clamp(4.0, 10.0));
+        let spot = Vec3::new(p.x, ground, p.z);
+        let (eye, up) = (from + Vec3::new(0.0, 1.5, 0.0), Vec3::new(0.0, 1.0, 0.0));
+        let to = spot + up - eye;
+        let clear = || colliders.sweep(terrain, eye, to.normalized_or(up), 0.1, to.length()) > to.length() - 0.3;
+        let apart = taken.iter().all(|other| (*other - spot).length() > 0.13 * distance);
+        (good && apart && clear()).then_some(spot)
     })
 }
 
@@ -862,7 +874,15 @@ mod tests {
                 stage.play.update(1.0 / 60.0, &Default::default(), stage.world);
                 let shown = if kind == "butterfly" { "butterfly" } else { kind };
                 let near = places::nearest(stage.world, stage.play, stage.play.player.position, 40);
-                assert!(near.iter().any(|(name, _, distance)| name == shown && *distance < 12.0), "{kind}: {near:?}");
+                assert!(near.iter().any(|(name, _, distance)| name == shown && *distance < 18.0), "{kind}: {near:?}");
+                // Still there after three seconds, except for the gull, which flies on.
+                for _ in 0..180 {
+                    stage.play.update(1.0 / 60.0, &Default::default(), stage.world);
+                }
+                let near = places::nearest(stage.world, stage.play, stage.play.player.position, 40);
+                let left = near.iter().find(|(name, ..)| name == shown).map(|(.., distance)| *distance);
+                println!("{kind}: {left:?}");
+                assert!(kind == "gull" || left.is_some_and(|distance| distance < 19.0), "{kind}: {near:?}");
             }
             // At the edge of the sea, land animals come to dry land or not at all.
             stage.enter("go torii");
@@ -874,9 +894,20 @@ mod tests {
                     let here = stage.play.player.position;
                     let deer = places::nearest(stage.world, stage.play, here, 40);
                     let deer = deer.iter().find(|(name, ..)| name == "deer").map(|(_, at, _)| *at).unwrap();
-                    assert!(deer.y > sea && (deer - here).length() < 12.0, "{turn}: {deer:?} from {here:?}, sea {sea}");
+                    assert!(deer.y > sea && (deer - here).length() < 20.0, "{turn}: {deer:?} from {here:?}, sea {sea}");
                 }
             }
+            // Several do not stand inside each other.
+            stage.enter("go glade");
+            assert!(stage.enter("spawn deer 3")[0].1);
+            stage.play.update(1.0 / 60.0, &Default::default(), stage.world);
+            let deer = stage.world.assets.iter().find(|asset| asset.name == "deer").unwrap().root;
+            let here = stage.play.player.position;
+            let stand: Vec<Vec3> = stage.play.wildlife.instances().filter(|part| part.root == deer)
+                .map(|part| Vec3::new(part.position[0], part.position[1], part.position[2])).filter(|at| (*at - here).length() < 20.0).collect();
+            println!("{:?}", stand.iter().map(|at| *at - here).collect::<Vec<_>>());
+            assert!(stand.len() >= 3, "{stand:?}");
+            assert!((1..stand.len()).all(|index| stand[..index].iter().all(|other| (*other - stand[index]).length() > 1.4)), "{stand:?}");
             stage.enter("reset");
             let answers = stage.enter("spawn log");
             assert!(answers[0].1, "{answers:?}");
