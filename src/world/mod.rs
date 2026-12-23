@@ -26,6 +26,7 @@ pub mod sunder;
 pub mod terrain;
 pub mod tidepool;
 pub mod tree;
+pub mod wildlife;
 
 /// Runs `job` over `items` on all available cores, preserving input order.
 pub(crate) fn parallel_map<T: Sync, R: Send>(

@@ -329,6 +329,11 @@ impl Colliders {
         }
     }
 
+    /// The shape of an asset; None for what can be walked through.
+    pub fn solid(&self, root: u32) -> Option<&Shape> {
+        self.by_root.get(&root).map(|&body| &self.bodies[body as usize].shape)
+    }
+
     pub fn shape(&self, root: u32) -> &Shape {
         &self.bodies[self.by_root[&root] as usize].shape
     }

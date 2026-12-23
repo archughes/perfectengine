@@ -78,6 +78,12 @@ cargo run --release --bin world -- scene=grow age=0.02..1 orbit=0..70 frames=120
 - **Cutting** (`sunder.rs`) never edits surfels. A cut is a plane inside a sphere attached to an instance; the GPU drops what lies on the wrong side, and a second instance of the same asset draws the other half. The fallen half becomes a rigid body, and the exposed face is filled with wood rings or stone. 512 cuts can exist at once, after which the oldest are recycled.
 - **Falling leaves** are procedural surfels like the grass. They fall in autumn, blossom falls in spring, and struck trees shed at any time.
 
+## Animals
+
+`wildlife.rs` populates the surroundings of the viewer: gulls that wheel over the shore and rest on the beach, crabs, two parties of small songbirds, a herd of deer, butterflies and a shoal of fish. Like the character they are ordinary assets whose instances move, 320 in all.
+
+They think in fixed steps, so the same seed and time give the same animals at any frame rate. They flee from anyone who comes close, sooner from a runner, and from every cut. They cannot hurt, push or block you. Only the blade fells them: the animal falls, lies still and turns into petals, the rest of its group flees, and after a minute or two another one wanders in from out of sight. `R` brings all of them back. Birds and butterflies roost at night, and there are no butterflies in winter.
+
 ## How it stays fast
 
 1. **Cluster hierarchy** (`asset.rs`). Surfels are grouped 64 to a cluster. Four clusters merge into one parent of 64 larger surfels with the same total area, and so on up to a single root. Unlike triangle LODs, neighbouring clusters may use different levels without cracks, because surfels overlap instead of sharing edges.

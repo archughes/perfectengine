@@ -88,24 +88,24 @@ const ICE: [f32; 3] = [0.35, 0.75, 1.0];
 const SILK_CORD: [f32; 3] = [0.62, 0.64, 0.7];
 const GOLD: [f32; 3] = [0.78, 0.57, 0.2];
 
-fn mix(a: [f32; 3], b: [f32; 3], t: f32) -> [f32; 3] {
+pub(super) fn mix(a: [f32; 3], b: [f32; 3], t: f32) -> [f32; 3] {
     std::array::from_fn(|c| a[c] + (b[c] - a[c]) * t)
 }
 
-fn quaternion(axis: Vec3, angle: f32) -> [f32; 4] {
+pub(super) fn quaternion(axis: Vec3, angle: f32) -> [f32; 4] {
     let (sin, cos) = (angle * 0.5).sin_cos();
     [axis.x * sin, axis.y * sin, axis.z * sin, cos]
 }
 
 /// The rotation that applies `b` first, then `a`.
-fn compose(a: [f32; 4], b: [f32; 4]) -> [f32; 4] {
+pub(super) fn compose(a: [f32; 4], b: [f32; 4]) -> [f32; 4] {
     let (u, v) = (Vec3::new(a[0], a[1], a[2]), Vec3::new(b[0], b[1], b[2]));
     let w = v * a[3] + u * b[3] + u.cross(v);
     [w.x, w.y, w.z, a[3] * b[3] - u.dot(v)]
 }
 
 /// Rotation taking +x, +y, +z to an orthonormal right-handed frame.
-fn from_frame(x: Vec3, y: Vec3, z: Vec3) -> [f32; 4] {
+pub(super) fn from_frame(x: Vec3, y: Vec3, z: Vec3) -> [f32; 4] {
     let trace = x.x + y.y + z.z;
     let q = if trace > 0.0 {
         [y.z - z.y, z.x - x.z, x.y - y.x, 1.0 + trace]
@@ -122,7 +122,7 @@ fn from_frame(x: Vec3, y: Vec3, z: Vec3) -> [f32; 4] {
 
 /// Orientation of a limb hanging from one point to another, with its front
 /// (-z) turned as close to `front` as the direction allows.
-fn hang(from: Vec3, to: Vec3, front: Vec3) -> [f32; 4] {
+pub(super) fn hang(from: Vec3, to: Vec3, front: Vec3) -> [f32; 4] {
     let y = (from - to).normalized_or(UP);
     let z = (-front - y * -front.dot(y)).normalized_or(y.any_perpendicular());
     from_frame(y.cross(z), y, z)
@@ -130,13 +130,13 @@ fn hang(from: Vec3, to: Vec3, front: Vec3) -> [f32; 4] {
 
 // ---------------------------------------------------------------- modelling
 
-fn capsule(p: Vec3, a: Vec3, b: Vec3, ra: f32, rb: f32) -> f32 {
+pub(super) fn capsule(p: Vec3, a: Vec3, b: Vec3, ra: f32, rb: f32) -> f32 {
     let axis = b - a;
     let t = ((p - a).dot(axis) / axis.dot(axis)).clamp(0.0, 1.0);
     (p - a - axis * t).length() - (ra + (rb - ra) * t)
 }
 
-fn ellipsoid(p: Vec3, center: Vec3, r: Vec3) -> f32 {
+pub(super) fn ellipsoid(p: Vec3, center: Vec3, r: Vec3) -> f32 {
     let q = p - center;
     let k0 = Vec3::new(q.x / r.x, q.y / r.y, q.z / r.z).length();
     let k1 = Vec3::new(q.x / (r.x * r.x), q.y / (r.y * r.y), q.z / (r.z * r.z)).length();
@@ -144,13 +144,13 @@ fn ellipsoid(p: Vec3, center: Vec3, r: Vec3) -> f32 {
 }
 
 /// Union with a rounded fillet of size `k`.
-fn blend(a: f32, b: f32, k: f32) -> f32 {
+pub(super) fn blend(a: f32, b: f32, k: f32) -> f32 {
     let h = (k - (a - b).abs()).max(0.0) / k;
     a.min(b) - h * h * k * 0.25
 }
 
 /// Skins a distance field; `paint` returns colour, material and relief.
-fn sculpt(
+pub(super) fn sculpt(
     distance: impl Fn(Vec3) -> f32,
     center: Vec3,
     half: f32,
@@ -2856,7 +2856,7 @@ impl Hero {
 }
 
 /// Two-bone reach: the middle joint, and where the end really ends up.
-fn reach(root: Vec3, wanted: Vec3, upper: f32, lower: f32, pole: Vec3) -> (Vec3, Vec3) {
+pub(super) fn reach(root: Vec3, wanted: Vec3, upper: f32, lower: f32, pole: Vec3) -> (Vec3, Vec3) {
     let span = wanted - root;
     let length = span.length().clamp((upper - lower).abs() + 0.03, (upper + lower) * 0.998);
     let axis = span.normalized_or(-UP);

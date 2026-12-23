@@ -1140,15 +1140,16 @@ impl Planner<'_> {
         // Cairns and shrines stand upright; the rest lie with the ground.
         let up = if matches!(self.plan.models[model].name, "log" | "mushrooms") { up } else { UP };
         let mut site = Site { model, at: Vec3::new(x, self.ground(x, z), z), yaw, up, radius };
-        // Settle until the foot that stands proudest just touches.
-        let proud = self.plan.models[model]
-            .feet
-            .iter()
-            .map(|&foot| {
-                let p = site.world(foot);
-                p.y - self.ground(p.x, p.z)
-            })
-            .fold(f32::MIN, f32::max);
+        // Settle until the foot that stands proudest just touches. Where that
+        // would bury another one, on a ledge for instance, nothing goes.
+        let gaps = self.plan.models[model].feet.iter().map(|&foot| {
+            let p = site.world(foot);
+            p.y - self.ground(p.x, p.z)
+        });
+        let (deep, proud) = gaps.fold((f32::MAX, f32::MIN), |(low, high), gap| (low.min(gap), high.max(gap)));
+        if proud - deep > 0.25 {
+            return;
+        }
         site.at.y -= proud;
         self.plan.sites.push(site);
         self.taken.push((x, z, radius));
