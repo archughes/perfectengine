@@ -577,7 +577,7 @@ fn gull_arm(side: f32) -> Vec<SourceSurfel> {
     feathered(
         ARM, 0.0072, side, 0.02, 0.07,
         |s| (0.055 + 0.045 * s, -0.1 + 0.025 * s),
-        |_, c, upper| if !upper { WHITE } else if c > 0.86 { WHITE } else { mix(MANTLE, [0.17, 0.19, 0.225], smoothstep(0.45, 0.7, c)) },
+        |_, c, upper| if !upper || c > 0.86 { WHITE } else { mix(MANTLE, [0.17, 0.19, 0.225], smoothstep(0.45, 0.7, c)) },
     )
 }
 
@@ -692,7 +692,7 @@ impl Gull {
             mode: Flight::Soar,
             timer: 0.0,
             spot: Vec3::ZERO,
-            orbit: (rng.range(13.0, 34.0), rng.range(9.0, 24.0), if index % 3 == 0 { -1.0 } else { 1.0 }),
+            orbit: (rng.range(13.0, 34.0), rng.range(9.0, 24.0), if index.is_multiple_of(3) { -1.0 } else { 1.0 }),
             effort: 0.0,
             beat: rng.unit() * TAU,
             fold: 0.0,
@@ -944,7 +944,7 @@ impl Gull {
         let upright = self.fold * (1.0 - limp);
         let low = self.peck * upright;
         let neck = Vec3::new(0.0, 0.03, -0.215).lerp(Vec3::new(0.0, 0.118, -0.175), upright).lerp(Vec3::new(0.0, -0.04, -0.235), low);
-        let droop = -1.0 * low - 0.7 * limp;
+        let droop = -low - 0.7 * limp;
         let turn = compose(quaternion(UP, -self.gaze * (1.0 - low)), quaternion(RIGHT, droop));
         out.push(body.part(roots[1], neck, turn));
         // A stroke rolls from the shoulder out to the tip.
@@ -1163,11 +1163,9 @@ impl Crab {
             }
         }
         self.hurried = (self.hurried - TICK).max(0.0);
-        if let Some(from) = here.danger(self.at, 4.5) {
-            if self.hurried <= 0.0 {
-                self.choose(here, home, Some(from));
-                self.hurried = self.rng.range(0.6, 1.1);
-            }
+        if let Some(from) = here.danger(self.at, 4.5) && self.hurried <= 0.0 {
+            self.choose(here, home, Some(from));
+            self.hurried = self.rng.range(0.6, 1.1);
         }
         let to = flat(self.target - self.at);
         let distance = to.length();
@@ -1451,10 +1449,8 @@ impl Finch {
                 return false;
             }
         }
-        if self.startled.is_none() && self.fright.0 <= 0.0 {
-            if let Some(from) = here.danger(self.at, 6.0) {
-                self.startled = Some((self.rng.range(0.0, 0.25), from));
-            }
+        if self.startled.is_none() && self.fright.0 <= 0.0 && let Some(from) = here.danger(self.at, 6.0) {
+            self.startled = Some((self.rng.range(0.0, 0.25), from));
         }
         // A tree that was struck shakes them all out, wherever they sat.
         if self.sitting && here.colliders.is_cut(self.perch.1) && self.startled.is_none() {
@@ -1538,12 +1534,10 @@ impl Finch {
             self.velocity.y = self.velocity.y.max(0.8);
         }
         // Around trunks, not through them, except where it means to sit.
-        if distance > 1.2 || self.fright.0 > 0.0 {
-            if let Some(contact) = here.colliders.touch(self.at, 0.12) {
-                self.at = self.at + contact.normal * contact.depth.min(6.0 * TICK);
-                let into = self.velocity.dot(contact.normal).min(0.0);
-                self.velocity = self.velocity - contact.normal * (into * 0.9);
-            }
+        if (distance > 1.2 || self.fright.0 > 0.0) && let Some(contact) = here.colliders.touch(self.at, 0.12) {
+            self.at = self.at + contact.normal * contact.depth.min(6.0 * TICK);
+            let into = self.velocity.dot(contact.normal).min(0.0);
+            self.velocity = self.velocity - contact.normal * (into * 0.9);
         }
         let speed = flat(self.velocity).length();
         let turned = turn_between(self.yaw, yaw_of(self.velocity)) * smoothstep(0.2, 1.5, speed) * ease(14.0);
@@ -1869,7 +1863,7 @@ impl Deer {
     /// Where a hoof belongs while standing.
     fn home(&self, leg: usize, here: &Here) -> Vec3 {
         let rest = if leg < 2 { FOREFOOT } else { HINDFOOT };
-        let side = if leg % 2 == 0 { 1.0 } else { -1.0 };
+        let side = if leg.is_multiple_of(2) { 1.0 } else { -1.0 };
         let p = self.at + rotate(attitude(self.yaw, 0.0, 0.0), Vec3::new(rest.x * side, 0.0, rest.z)) * self.size;
         Vec3::new(p.x, here.ground(p), p.z)
     }
@@ -1892,11 +1886,9 @@ impl Deer {
                 return dissolving;
             }
             Life::Gone(left) => {
-                if left <= 0.0 {
-                    if let Some(p) = self.spot_near(here, center, 70.0).filter(|p| here.unseen(*p, 140.0)) {
-                        self.put(p, here);
-                        (self.life, self.fall.0, self.mood) = (Life::Well, 0.0, Mood::Walk);
-                    }
+                if left <= 0.0 && let Some(p) = self.spot_near(here, center, 70.0).filter(|p| here.unseen(*p, 140.0)) {
+                    self.put(p, here);
+                    (self.life, self.fall.0, self.mood) = (Life::Well, 0.0, Mood::Walk);
                 }
                 return false;
             }
@@ -2200,7 +2192,7 @@ fn butterfly_half(kind: usize, side: f32) -> Vec<SourceSurfel> {
         let color = match kind {
             // Orange with black veins and white dots in the border.
             0 => if dots { WHITE } else if vein { SOOT } else { mix([0.6, 0.17, 0.03], [0.66, 0.28, 0.05], edge) },
-            1 => if angle < -0.55 && edge > 0.8 { SOOT } else if (x - 0.026).hypot(z + 0.012) < 0.0035 { SOOT } else { [0.84, 0.84, 0.76] },
+            1 => if angle < -0.55 && edge > 0.8 || (x - 0.026).hypot(z + 0.012) < 0.0035 { SOOT } else { [0.84, 0.84, 0.76] },
             2 => if edge > 0.93 { WHITE } else if edge > 0.86 { SOOT } else { mix([0.16, 0.28, 0.58], [0.09, 0.16, 0.42], edge) },
             _ => if (x - 0.022).hypot(z - 0.014) < 0.003 { [0.8, 0.25, 0.02] } else { mix([0.66, 0.6, 0.16], [0.58, 0.57, 0.24], edge) },
         };
@@ -2343,7 +2335,7 @@ impl Butterfly {
         self.velocity = self.velocity + (wanted - self.velocity) * ease(5.0);
         self.at = self.at + self.velocity * TICK;
         let lowest = here.ground(self.at).max(0.0) + 0.15;
-        self.at.y += (lowest - self.at.y).max(0.0).min(2.0 * TICK);
+        self.at.y += (lowest - self.at.y).clamp(0.0, 2.0 * TICK);
         let speed = flat(self.velocity).length();
         let turned = turn_between(self.yaw, yaw_of(self.velocity)) * smoothstep(0.05, 0.5, speed) * ease(7.0);
         self.yaw = (self.yaw + turned).rem_euclid(TAU);
@@ -2411,12 +2403,11 @@ fn fish() -> Vec<SourceSurfel> {
         // Dark from above, bright from the side, pale from below.
         let scales = 0.9 + 0.1 * (p.y * 900.0).sin() * (p.z * 900.0).sin();
         let gill = ((p.y + 0.036).abs() < 0.0016 && p.z.abs() < 0.016) as u32 as f32;
-        let back = smoothstep(0.009, 0.016, p.z + 0.002 * (p.y * 260.0).sin());
-        if back > 0.5 {
-            return ([0.04, 0.062, 0.06].map(|c| c * scales), Material::Solid, 0.0);
-        }
-        let silver = mix([0.6, 0.64, 0.64], [0.2, 0.22, 0.22], gill).map(|c| c * scales);
-        (silver, if n.x.abs() > 0.55 { Material::Metal } else { Material::Solid }, 0.0)
+        let back = smoothstep(-0.006, 0.01, p.z + 0.002 * (p.y * 260.0).sin());
+        let silver = mix([0.36, 0.39, 0.39], [0.14, 0.16, 0.16], gill);
+        let color = mix(silver, [0.035, 0.052, 0.05], back).map(|c| c * scales);
+        // Only the lower flank is bright enough to flash when a fish leans.
+        (color, if n.x.abs() > 0.8 && p.z < -0.004 { Material::Metal } else { Material::Solid }, 0.0)
     });
     shrunk(surfels, FISH_SCALE)
 }
@@ -2535,10 +2526,8 @@ impl Fish {
                 return false;
             }
         }
-        if let Some(from) = here.danger(self.at, 2.6) {
-            if self.scare.0 <= 0.0 {
-                self.scare = (self.rng.range(0.7, 1.5), from);
-            }
+        if let Some(from) = here.danger(self.at, 2.6) && self.scare.0 <= 0.0 {
+            self.scare = (self.rng.range(0.7, 1.5), from);
         }
         let wanted = if self.scare.0 > 0.0 {
             self.scare.0 -= TICK;
@@ -2812,13 +2801,13 @@ impl Wildlife {
     }
 
     fn crawl(&mut self, here: &Here) {
-        if self.crabs.iter().filter(|crab| crab.life.well()).all(|crab| here.unseen(crab.at, 70.0)) || self.shore.is_none() {
-            if let Some(site) = here.resettle(&here.sites.beaches, self.shore, &[], RANGE, 0.0, 90.0) {
-                self.shore = Some(site);
-                for crab in self.crabs.iter_mut().filter(|crab| crab.life.well()) {
-                    if !crab.place(here, site) {
-                        crab.life = Life::Gone(5.0);
-                    }
+        if (self.crabs.iter().filter(|crab| crab.life.well()).all(|crab| here.unseen(crab.at, 70.0)) || self.shore.is_none())
+            && let Some(site) = here.resettle(&here.sites.beaches, self.shore, &[], RANGE, 0.0, 90.0)
+        {
+            self.shore = Some(site);
+            for crab in self.crabs.iter_mut().filter(|crab| crab.life.well()) {
+                if !crab.place(here, site) {
+                    crab.life = Life::Gone(5.0);
                 }
             }
         }
@@ -2873,14 +2862,14 @@ impl Wildlife {
 
     fn graze(&mut self, here: &Here) {
         let hidden = self.herd.iter().filter(|deer| deer.life.well()).all(|deer| here.unseen(deer.at, 160.0));
-        if hidden || self.meadow.is_none() {
-            if let Some(site) = here.resettle(&here.sites.meadows, self.meadow, &[], RANGE, 0.0, 170.0) {
-                self.meadow = Some(site);
-                self.pasture = (here.sites.meadows[site], 50.0);
-                for deer in self.herd.iter_mut().filter(|deer| deer.life.well()) {
-                    let at = deer.spot_near(here, self.pasture.0, 9.0).unwrap_or(self.pasture.0);
-                    deer.put(at, here);
-                }
+        if (hidden || self.meadow.is_none())
+            && let Some(site) = here.resettle(&here.sites.meadows, self.meadow, &[], RANGE, 0.0, 170.0)
+        {
+            self.meadow = Some(site);
+            self.pasture = (here.sites.meadows[site], 50.0);
+            for deer in self.herd.iter_mut().filter(|deer| deer.life.well()) {
+                let at = deer.spot_near(here, self.pasture.0, 9.0).unwrap_or(self.pasture.0);
+                deer.put(at, here);
             }
         }
         let Some(mut home) = self.meadow else { return };
@@ -2933,14 +2922,14 @@ impl Wildlife {
     }
 
     fn swim(&mut self, here: &Here) {
-        if self.water.is_none() || here.unseen(self.shoal.at, 80.0) {
-            if let Some(site) = here.resettle(&here.sites.shallows, self.water, &[], RANGE * 0.7, 0.0, 90.0) {
-                self.water = Some(site);
-                self.shoal.at = here.sites.shallows[site];
-                self.shoal.at.y *= 0.45;
-                for fish in self.fish.iter_mut().filter(|fish| fish.life.well()) {
-                    fish.place(here, &self.shoal);
-                }
+        if (self.water.is_none() || here.unseen(self.shoal.at, 80.0))
+            && let Some(site) = here.resettle(&here.sites.shallows, self.water, &[], RANGE * 0.7, 0.0, 90.0)
+        {
+            self.water = Some(site);
+            self.shoal.at = here.sites.shallows[site];
+            self.shoal.at.y *= 0.45;
+            for fish in self.fish.iter_mut().filter(|fish| fish.life.well()) {
+                fish.place(here, &self.shoal);
             }
         }
         let Some(home) = self.water else { return };
