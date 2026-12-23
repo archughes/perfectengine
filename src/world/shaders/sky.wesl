@@ -43,15 +43,19 @@ fn extinction(d: vec3<f32>) -> vec3<f32> {
 }
 
 fn transmittance(origin: vec3<f32>, direction: vec3<f32>) -> vec3<f32> {
-    if (hits_ground(origin, direction) > 0.0) {
+    // The edge of the earth's shadow is soft: the sun is no point.
+    let b = dot(origin, direction);
+    let clearance = sqrt(max(dot(origin, origin) - b * b, 0.0)) - GROUND;
+    let open = select(smoothstep(-5.0, 5.0, clearance), 1.0, b > 0.0);
+    if (open <= 0.0) {
         return vec3<f32>(0.0);
     }
     let step = exit_distance(origin, direction, TOP) / 10.0;
     var depth = vec3<f32>(0.0);
     for (var i = 0; i < 10; i++) {
-        depth += extinction(densities(length(origin + direction * (f32(i) + 0.5) * step) - GROUND)) * step;
+        depth += extinction(densities(max(length(origin + direction * (f32(i) + 0.5) * step) - GROUND, 0.0))) * step;
     }
-    return exp(-depth);
+    return open * exp(-depth);
 }
 
 fn scatter(direction: vec3<f32>, sun: vec3<f32>) -> vec3<f32> {
@@ -69,6 +73,8 @@ fn scatter(direction: vec3<f32>, sun: vec3<f32>) -> vec3<f32> {
     var through = vec3<f32>(1.0);
     var result = vec3<f32>(0.0);
     var previous = 0.0;
+    let dusk = smoothstep(0.1, -0.1, sun.y);
+    let high = smoothstep(-0.02, 0.36, sun.y);
     const STEPS = 24;
     for (var i = 0; i < STEPS; i++) {
         // Quadratic spacing concentrates samples in the dense lower air.
@@ -80,20 +86,51 @@ fn scatter(direction: vec3<f32>, sun: vec3<f32>) -> vec3<f32> {
         let altitude = max(length(p) - GROUND, 0.0);
         let d = densities(altitude);
         // Dust and spray near the horizon redden a low sun beyond what clear
-        // air would do.
-        let light = transmittance(p, sun) * mix(vec3<f32>(1.0, 0.62, 0.3), vec3<f32>(1.0), smoothstep(-0.02, 0.36, sun.y));
+        // air would do; there is none of it higher up.
+        let clean = max(high, 0.95 - 0.95 * exp(-altitude / 8.0));
+        let light = transmittance(p, sun) * mix(vec3<f32>(1.0, 0.62, 0.3), vec3<f32>(1.0), clean);
         // Cheap stand-in for higher scattering orders: they are nearly
         // isotropic and fade with the local sun elevation.
-        let lifted = smoothstep(-0.12, 0.25, dot(normalize(p), sun));
-        let multiple = vec3<f32>(0.022, 0.03, 0.045) * lifted;
+        let lifted = smoothstep(-0.2, 0.25, dot(normalize(p), sun));
+        let multiple = vec3<f32>(0.022, 0.03, 0.045) * mix(vec3<f32>(1.0), vec3<f32>(1.35, 1.02, 0.76), dusk) * lifted;
         let source = RAYLEIGH * d.x * (light * rayleigh_phase + multiple)
-            + vec3<f32>(MIE * d.y) * (light * mie_phase + multiple);
+            + vec3<f32>(MIE * d.y) * (light * mie_phase + multiple * mix(1.0, 0.5, dusk));
         let segment = exp(-extinction(d) * step);
         let mean = (1.0 - segment) / max(extinction(d), vec3<f32>(1.0e-7));
         result += through * source * mean;
         through *= segment;
     }
     return result * SUN;
+}
+
+// What a single bounce of light misses once the sun is low: the glow it leaves
+// behind where it went, and opposite, the shadow of the earth climbing up under
+// a belt of rose.
+fn twilight(clear: vec3<f32>, direction: vec3<f32>, sun: vec3<f32>) -> vec3<f32> {
+    let glow = 0.85 * exp(min(sun.y, 0.0) / 0.045) * smoothstep(0.14, -0.02, sun.y) * smoothstep(-0.3, -0.15, sun.y);
+    let shade = smoothstep(0.03, -0.02, sun.y) * smoothstep(-0.15, -0.085, sun.y);
+    if (glow <= 0.0) {
+        return clear;
+    }
+    let toward = dot(normalize(direction.xz + vec2<f32>(1.0e-6, 0.0)), normalize(sun.xz + vec2<f32>(1.0e-6, 0.0)));
+    let elevation = asin(clamp(direction.y, -1.0, 1.0));
+    var color = clear;
+    if (shade > 0.0) {
+        let away = shade * smoothstep(0.35, -0.75, toward);
+        let top = 0.03 - 1.25 * min(sun.y, 0.0);
+        let level = luminance(clear);
+        color = mix(color, level * vec3<f32>(0.45, 0.62, 1.04), 0.8 * away * smoothstep(top + 0.05, top - 0.05, elevation));
+        let across = (elevation - top - 0.07) / 0.075;
+        color = mix(color, level * vec3<f32>(1.6, 0.98, 1.12), 0.62 * away * exp(-across * across));
+    }
+    let low = max(elevation, 0.0);
+    let hue = mix(mix(vec3<f32>(1.0, 0.34, 0.06), vec3<f32>(1.0, 0.58, 0.2), smoothstep(0.0, 0.12, low)), vec3<f32>(0.42, 0.62, 0.62), smoothstep(0.1, 0.34, low));
+    return color + hue * glow * (0.12 + 0.88 * smoothstep(-0.5, 1.0, toward)) * (exp(-low / 0.13) + 0.18 * exp(-low / 0.35));
+}
+
+// Share of the light that a closed cover of cloud takes and spreads evenly.
+fn dullness() -> f32 {
+    return smoothstep(0.6, 1.0, globals.season.z);
 }
 
 // u: azimuth away from the sun, v: elevation with extra horizon resolution.
@@ -125,11 +162,17 @@ fn build_lut(@builtin(global_invocation_id) id: vec3<u32>) {
     }
     let uv = vec2<f32>(id.xy) / vec2<f32>(size - 1u);
     let sun = globals.sun_direction.xyz;
-    var color = scatter(lut_direction(uv, sun), sun);
-    // Moonlit air: the same gradient, very dim and blue.
+    let direction = lut_direction(uv, sun);
+    var color = twilight(scatter(direction, sun), direction, sun);
+    // The night's own faint light, and moonlit air: the same gradient, very dim
+    // and blue.
     let night = globals.sun_direction.w;
     let elevation = abs(uv.y * 2.0 - 1.0);
-    color += night * mix(vec3<f32>(0.012, 0.018, 0.03), vec3<f32>(0.003, 0.0055, 0.013), elevation);
+    color += night * mix(vec3<f32>(0.0022, 0.0036, 0.0058), vec3<f32>(0.0007, 0.0014, 0.0032), elevation);
+    color += night * globals.moon.w * mix(vec3<f32>(0.002, 0.0036, 0.0072), vec3<f32>(0.0006, 0.0015, 0.0041), elevation);
+    // Under a closed sky the light comes from everywhere and has no colour.
+    let lit = luminance(globals.light_color.rgb) * max(globals.light_direction.y, 0.0) * 0.045;
+    color = mix(color, vec3<f32>(0.95, 1.0, 1.07) * mix(luminance(color), lit, 0.6), 0.85 * dullness());
     textureStore(sky_out, id.xy, vec4<f32>(color, 1.0));
 }
 
@@ -163,10 +206,19 @@ fn build_ambient() {
         var value = sums[axis] / weights[axis];
         // Side axes see half sky, half ground.
         value += bounce * select(0.5, select(1.0, 0.0, axis == 2), axis == 2 || axis == 3);
+        // Eyes used to the dark make out a little more than the sky explains.
+        value += globals.sun_direction.w * vec3<f32>(0.0011, 0.0019, 0.0033);
         ambient[axis] = vec4<f32>(value, 1.0);
     }
-    let scene = luminance(up) * 0.18 + luminance(globals.light_color.rgb) * 0.04 * max(globals.light_direction.y, 0.08);
-    // Partial adaptation: night stays darker than day.
-    ambient[6] = vec4<f32>(0.31 / pow(scene + 2.0e-4, 0.82), scene, 0.0, 0.0);
-    ambient[7] = vec4<f32>(0.0);
+    // Metered like a photograph: what the light falls on counts, walls as well
+    // as ground, so a low sun doesn't wash out.
+    let direct = luminance(globals.light_color.rgb) * (0.3 + 0.7 * max(globals.light_direction.y, 0.0)) * (1.0 - 0.8 * dullness());
+    let scene = luminance(up) * 0.18 + direct * 0.04;
+    // Partial adaptation: night stays darker than day, and at dusk the eye has
+    // not caught up yet.
+    let late = 1.0 - 0.42 * smoothstep(0.05, -0.05, sun.y) * smoothstep(-0.26, -0.12, sun.y);
+    ambient[6] = vec4<f32>(0.31 * late / pow(scene + 0.004, 0.82), scene, 0.0, 0.0);
+    // White balance, and how much colour is left: in the dark there is little.
+    let night = globals.sun_direction.w;
+    ambient[7] = vec4<f32>(mix(vec3<f32>(1.0), vec3<f32>(0.94, 1.0, 1.1), night), 1.0 - 0.25 * night);
 }

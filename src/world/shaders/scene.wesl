@@ -7,8 +7,9 @@ import super::common::{ NEAR,
     MAT_LEAF, MAT_PETAL, MAT_TERRAIN, MAT_GRASS, MAT_BARK, MAT_NEEDLE, MAT_ROCK,
     hash_u32, hash_cell, unit, unit2, unit4, noise2, fbm2, oct_decode, rotate,
     INSTANCE_LEAFY, INSTANCE_BLOSSOM, INSTANCE_KEEPS_LEAVES, INSTANCE_MOVING, INSTANCE_CLOTH, INSTANCE_CUT, INSTANCE_GHOST,
-    INSTANCE_CLOUD, LIVE_CAPACITY, MAT_PLASMA, MAT_CLOUD, swell,
+    INSTANCE_CLOUD, INSTANCE_SKY, LIVE_CAPACITY, MAT_PLASMA, MAT_CLOUD, MAT_STAR, swell,
 };
+import super::heavens::light_reach;
 import super::tidepool::{pooled_ground, pooled_water};
 
 @group(0) @binding(0) var<uniform> globals: Globals;
@@ -371,7 +372,9 @@ fn accept_spare_lanes(count: f32) {
 // Clouds are vapour: refining their puffs down to a pixel would only turn them
 // into stone.
 fn target_pixels(flags: u32) -> f32 {
-    return view.lod.x * select(1.0, 1.5, (flags & INSTANCE_CLOUD) != 0u);
+    // Stars never merge, however small. The moon, which moves, may.
+    let whole = (flags & (INSTANCE_SKY | INSTANCE_MOVING)) == INSTANCE_SKY;
+    return view.lod.x * select(1.0, 1.5, (flags & INSTANCE_CLOUD) != 0u) * select(1.0, 0.0, whole);
 }
 
 // How many footprint-sized surfels it takes to cover a whole asset's area.
@@ -502,6 +505,13 @@ fn asset_surfel(entry: vec2<u32>, index: u32, footprint: f32) -> Surfel {
             kind_bits | ((slot & 0xffu) << 8u)
                 // The top byte says how much of the cloud has formed.
                 | ((((word.w >> 24u) * (instance.flags >> 24u) + 127u) / 255u) << 16u));
+    }
+    if (material == MAT_STAR) {
+        // A light covers a few pixels, however far away and small it is.
+        let to = view.position.xyz - position;
+        let across = normalize(cross(to, vec3<f32>(to.z, to.x, to.y)));
+        let reach = light_reach(f32(word.w >> 24u) / 255.0, view.size.y) * length(to) / view.size.z;
+        return Surfel(position, normalize(to), across * reach, normalize(cross(across, to)) * reach, kind_bits);
     }
     if ((instance.flags & INSTANCE_GHOST) != 0u) {
         return Surfel(position, normal, tangent * radius, cross(normal, tangent) * (radius * aspect),

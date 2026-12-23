@@ -4,7 +4,7 @@
 
 import super::common::{
     View, ClusterNode, NEAR, VIEW_ORTHO, VIEW_GRASS, VIEW_SWEEP, VIEW_SEA, VIEW_CLOUDS, to_view, to_previous_view, rotate, hash_u32, unit,
-    INSTANCE_LEAFY, INSTANCE_MOVING, INSTANCE_CLOTH, INSTANCE_HIDDEN, INSTANCE_GHOST, INSTANCE_CLOUD,
+    INSTANCE_LEAFY, INSTANCE_MOVING, INSTANCE_CLOTH, INSTANCE_HIDDEN, INSTANCE_GHOST, INSTANCE_CLOUD, INSTANCE_SKY,
 };
 import super::scene::{
     globals, view, nodes, instances, terrain_bounds,
@@ -311,7 +311,7 @@ fn shed(index: u32) {
     let instance = instances[index];
     // Only the camera and the sharpest shadow cascade can resolve a leaf.
     if (((instance.flags & INSTANCE_LEAFY) == 0u && (instance.flags >> 24u) == 0u)
-        || (instance.flags & (INSTANCE_GHOST | INSTANCE_CLOUD)) != 0u || (view.flags.x & VIEW_GRASS) == 0u
+        || (instance.flags & (INSTANCE_GHOST | INSTANCE_CLOUD | INSTANCE_SKY)) != 0u || (view.flags.x & VIEW_GRASS) == 0u
         || length(instance.position - grass_eye()) > LEAF_RANGE) {
         return;
     }
@@ -384,7 +384,7 @@ fn seed(@builtin(global_invocation_id) id: vec3<u32>) {
     let instance = index - globals.counts.y;
     if (instance < globals.counts.x) {
         let flags = instances[instance].flags;
-        if ((flags & INSTANCE_HIDDEN) != 0u || ((flags & (INSTANCE_GHOST | INSTANCE_CLOUD)) != 0u && (view.flags.x & VIEW_ORTHO) != 0u)) {
+        if ((flags & INSTANCE_HIDDEN) != 0u || ((flags & (INSTANCE_GHOST | INSTANCE_CLOUD | INSTANCE_SKY)) != 0u && (view.flags.x & VIEW_ORTHO) != 0u)) {
             return;
         }
         process(vec2<u32>(instance, instances[instance].root));

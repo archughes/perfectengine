@@ -3,8 +3,8 @@
 
 import super::common::{
     View, NEAR, MAT_TERRAIN, MAT_GRASS, MAT_LEAF, MAT_NEEDLE, MAT_PETAL, MAT_ROCK, MAT_BARK, MAT_SOLID,
-    MATERIAL_MOVING, INSTANCE_MOVING, INSTANCE_CUT, MAT_GLOW, MAT_CLOUD, hash_cell, TAU,
-    pixel_ray, oct_encode, hash_u32, unit4, fbm2, noise2, to_view, to_previous_view,
+    MATERIAL_MOVING, INSTANCE_MOVING, INSTANCE_CUT, MAT_GLOW, MAT_CLOUD, MAT_STAR, hash_cell, TAU,
+    pixel_ray, oct_encode, hash_u32, unit4, fbm2, noise2, to_view, to_previous_view, rotate,
 };
 import super::scene::{
     globals, view, fetch_surfel, accept_spare_lanes, entry_footprint, asset_look, grass_look, grass_color,
@@ -12,6 +12,7 @@ import super::scene::{
     sea_rest, sea_point, leaf_look, SurfelLook, previous_position, instances,
 };
 
+import super::heavens::SKY_METEOR;
 import super::tidepool::{pooled_rock, pooled_wet};
 
 struct ReadQueue {
@@ -249,6 +250,7 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
                 material = MAT_SOLID;
                 color *= 0.25;
             }
+            moving = moving && material != MAT_STAR;
             if ((surfel.kind_bits & 0x80u) == 0u && material != MAT_CLOUD) {
                 // Leaves, cloth and cut faces: shade the side facing the camera.
                 normal *= select(1.0, -1.0, dot(normal, ray) > 0.0);
@@ -284,6 +286,17 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
         }
         let steps = vec2<u32>(clamp(motion * 16.0 + 2048.5, vec2<f32>(0.0), vec2<f32>(4095.0)));
         extra = u32(clamp(ao, 0.0, 1.0) * 255.0 + 0.5) | (steps.x << 8u) | (steps.y << 20u);
+    }
+    if (material == MAT_STAR) {
+        // Lights keep their exact direction, or a meteor the plane it flies in,
+        // and how bright and what they are.
+        let instance = instances[entry.x];
+        let surfel = fetch_surfel(entry, lane, entry_footprint(entry));
+        normal = -surfel.normal;
+        if (instance.seed == SKY_METEOR) {
+            normal = rotate(instance.rotation, vec3<f32>(0.0, 1.0, 0.0));
+        }
+        extra = pack4x8unorm(vec4<f32>(ao, f32(instance.flags >> 24u) / 255.0, f32((lane * 37u + entry.y * 11u) & 255u) / 255.0, 0.0)) | (instance.seed << 24u);
     }
     gbuffer[slot] = vec4<u32>(
         packed | (material << 24u),

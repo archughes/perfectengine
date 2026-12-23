@@ -37,6 +37,10 @@ pub enum Material {
     Plasma = 11,
     /// Puffs of vapour that turn towards the eye; see `clouds.rs`.
     Cloud = 12,
+    /// Ground of the moon, lit by the sun wherever that is; see `heavens.rs`.
+    Moon = 14,
+    /// A point of light a few pixels wide, however far away.
+    Star = 15,
 }
 
 /// Coverage mask evaluated inside a surfel's ellipse when it is large on screen.

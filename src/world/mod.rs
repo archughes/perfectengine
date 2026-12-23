@@ -13,6 +13,7 @@ pub mod clouds;
 pub mod collide;
 pub mod doodads;
 pub mod gpu;
+pub mod heavens;
 pub mod hero;
 pub mod noise;
 pub mod play;

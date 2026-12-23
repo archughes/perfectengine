@@ -7,6 +7,7 @@ use crate::graphics::surfel_renderer::RenderSurfel;
 use super::asset::{ClusterNode, Material, PackedSurfel, SourceSurfel, SurfelAsset};
 use super::camera::Camera;
 use super::clouds;
+use super::heavens;
 use super::collide::{Colliders, Limb, Shape};
 use super::hero::{self, Hero, Tea};
 use super::noise::Rng;
@@ -42,6 +43,8 @@ pub struct World {
     pub instances: Vec<Instance>,
     /// What the sky is put together from. The renderer places the clouds.
     pub clouds: clouds::Shapes,
+    /// Stars, moon and planets.
+    pub heavens: heavens::Bodies,
     pub hero: Hero,
     pub wildlife: Wildlife,
     /// Where tea is served.
@@ -109,6 +112,7 @@ impl World {
             assets: Vec::new(),
             instances: Vec::new(),
             clouds: clouds::Shapes::default(),
+            heavens: heavens::Bodies::default(),
             hero: Hero::new([0; hero::PARTS]),
             wildlife: Wildlife::default(),
             tea: None,
@@ -170,6 +174,7 @@ impl World {
             let root = self.add_asset(&asset);
             self.clouds.0[sheet].push(root);
         }
+        self.heavens.0 = heavens::assets(seed).iter().map(|asset| self.add_asset(asset)).collect();
         let (mut position, yaw) = self.start;
         position.y = self.terrain.surface(position.x, position.z).0;
         self.start = (position, yaw);

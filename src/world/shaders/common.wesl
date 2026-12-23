@@ -19,6 +19,9 @@ const MAT_SILK = 10u;
 const MAT_PLASMA = 11u;
 // Water droplets: soft puffs that turn towards whoever looks at them.
 const MAT_CLOUD = 12u;
+// The moon, and points of light; see heavens.wesl.
+const MAT_MOON = 14u;
+const MAT_STAR = 15u;
 // Set beside the material when the G-buffer carries a motion vector.
 const MATERIAL_MOVING = 128u;
 
@@ -81,6 +84,10 @@ struct Globals {
     drift: vec4<f32>,
     // Centre of a blast wave on the ground; w: how far it has travelled.
     shock: vec4<f32>,
+    // Direction towards the moon; w: how brightly it lights the land.
+    moon: vec4<f32>,
+    // Rotation from the fixed stars to the world.
+    stars: vec4<f32>,
     // Offsets of the terrain bound pyramid levels.
     bound_levels: array<vec4<u32>, 3>,
     // offset, width, height of each hierarchical-depth level.
@@ -122,6 +129,7 @@ const INSTANCE_CUT = 32u;
 const INSTANCE_HIDDEN = 64u;
 const INSTANCE_GHOST = 128u;
 const INSTANCE_CLOUD = 256u;
+const INSTANCE_SKY = 4096u;
 // Movers have last frame's copy of themselves this many records further on.
 const LIVE_CAPACITY = 1088u;
 

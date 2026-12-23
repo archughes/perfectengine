@@ -110,7 +110,10 @@ fn splat(surfel: Surfel, identity: u32, mode: u32) {
         // Casters in front of the slab still cast: pancake them onto it.
         depth = min(depth, 1.0);
     } else {
-        if (c.z < NEAR * 1.5) {
+        // Beside the view, a disc nearly level with the eye would project to
+        // something endless and cover everything.
+        if (c.z < NEAR * 1.5 || abs(c.x) * view.cull.x - c.z * view.cull.y > radius
+            || abs(c.y) * view.cull.z - c.z * view.cull.w > radius) {
             return;
         }
         let facing = dot(n, c);
