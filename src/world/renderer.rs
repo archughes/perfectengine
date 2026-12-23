@@ -178,6 +178,9 @@ impl Environment {
 /// Knobs that trade image quality for speed.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Quality {
+    /// Share of the window's width and height that is really drawn; the rest
+    /// is enlarged.
+    pub scale: f32,
     /// Clusters refine until their surfels project below this many pixels.
     pub lod_pixels: f32,
     pub shadow_resolution: u32,
@@ -188,9 +191,22 @@ pub struct Quality {
     pub temporal: bool,
 }
 
+impl Quality {
+    /// For older GPUs.
+    pub fn low() -> Self {
+        Self { lod_pixels: 1.7, shadow_resolution: 1024, shadow_lod_pixels: 5.0, ..Self::default() }
+    }
+
+    /// For those that can't keep up with that either.
+    pub fn minimum() -> Self {
+        Self { lod_pixels: 3.2, shadow_resolution: 512, shadow_lod_pixels: 8.0, shadows: false, ..Self::default() }
+    }
+}
+
 impl Default for Quality {
     fn default() -> Self {
         Self {
+            scale: 1.0,
             lod_pixels: 1.0,
             shadow_resolution: 1536,
             shadow_lod_pixels: 4.0,
@@ -321,6 +337,8 @@ struct Kernels {
 struct Targets {
     width: u32,
     height: u32,
+    /// Size of the finished picture, which may be enlarged.
+    full: [u32; 2],
     /// Row length of the packed image in pixels, padded for texture copies.
     stride: u32,
     pixels: wgpu::Buffer,
@@ -511,7 +529,7 @@ impl WorldRenderer {
             globals: &globals, views: &views, cascades: &cascades, stages: &stages, ambient: &ambient,
             sky: &sky, overlay: &overlay, linear_clamp: &linear_clamp,
         };
-        let targets = create_targets(&gpu, &layouts, &queues, &shared, width, height, quality.shadow_resolution)?;
+        let targets = create_targets(&gpu, &layouts, &queues, &shared, width, height, &quality)?;
         Ok(Self {
             gpu, quality, debug: DebugView::None, split: true, stable: false, careful: false, timings: Vec::new(), layouts, kernels, queues, scene, targets,
             globals, views, cascades, stages, ambient, sky_lut_group, sky_ambient_group,
@@ -530,7 +548,13 @@ impl WorldRenderer {
         })
     }
 
+    /// Of the finished picture.
     pub fn size(&self) -> (u32, u32) {
+        self.targets.full.into()
+    }
+
+    /// Of what is drawn before it is enlarged.
+    pub fn drawn_size(&self) -> (u32, u32) {
         (self.targets.width, self.targets.height)
     }
 
@@ -546,7 +570,7 @@ impl WorldRenderer {
     }
 
     pub fn set_quality(&mut self, quality: Quality) -> Result<(), String> {
-        let rebuild = quality.shadow_resolution != self.quality.shadow_resolution;
+        let rebuild = quality.shadow_resolution != self.quality.shadow_resolution || quality.scale != self.quality.scale;
         if quality.shadows != self.quality.shadows {
             self.cut();
         }
@@ -564,7 +588,7 @@ impl WorldRenderer {
             ambient: &self.ambient, sky: &self.sky, overlay: &self.overlay, linear_clamp: &self.linear_clamp,
         };
         self.targets = create_targets(
-            &self.gpu, &self.layouts, &self.queues, &shared, width, height, self.quality.shadow_resolution,
+            &self.gpu, &self.layouts, &self.queues, &shared, width, height, &self.quality,
         )?;
         self.previous = None;
         Ok(())
@@ -778,7 +802,7 @@ impl WorldRenderer {
         }
         let history_valid = self.previous.is_some() && self.quality.temporal && self.debug == DebugView::None;
         queue.write_buffer(&self.stages, STAGE_TEMPORAL * UNIFORM_STRIDE, bytemuck::bytes_of(&[history_valid as u32, 0, 0, 0]));
-        queue.write_buffer(&self.stages, STAGE_PRESENT * UNIFORM_STRIDE, bytemuck::bytes_of(&[self.targets.stride, bgra as u32, 0, 0]));
+        queue.write_buffer(&self.stages, STAGE_PRESENT * UNIFORM_STRIDE, bytemuck::bytes_of(&[self.targets.stride, bgra as u32, self.targets.full[0], self.targets.full[1]]));
         self.previous = Some(view);
     }
 
@@ -959,7 +983,8 @@ impl WorldRenderer {
         for (step, group) in self.targets.bloom_up_groups.iter().enumerate() {
             dispatch(&mut encoder, "Bloom Up", &self.kernels.bloom_up, &[(group, &[])], bloom_tiles(BLOOM_LEVELS - 2 - step));
         }
-        dispatch(&mut encoder, "Present", &self.kernels.present, &[(&self.targets.present_groups[history], &[])], tiles);
+        dispatch(&mut encoder, "Present", &self.kernels.present, &[(&self.targets.present_groups[history], &[])],
+            self.targets.full.map(|size| size.div_ceil(8)));
         mark(&mut encoder);
 
         if sample {
@@ -1167,13 +1192,13 @@ impl WorldRenderer {
                 layout: wgpu::TexelCopyBufferLayout {
                     offset: 0,
                     bytes_per_row: Some(self.targets.stride * 4),
-                    rows_per_image: Some(self.targets.height),
+                    rows_per_image: Some(self.targets.full[1]),
                 },
             },
             texture.as_image_copy(),
             wgpu::Extent3d {
-                width: self.targets.width.min(texture.width()),
-                height: self.targets.height.min(texture.height()),
+                width: self.targets.full[0].min(texture.width()),
+                height: self.targets.full[1].min(texture.height()),
                 depth_or_array_layers: 1,
             },
         );
@@ -1181,7 +1206,7 @@ impl WorldRenderer {
 
     /// Blocks until the last submitted frame is on the CPU as tight RGBA8.
     pub fn read_image(&self) -> Result<Vec<u8>, String> {
-        let bytes = self.targets.stride as u64 * self.targets.height as u64 * 4;
+        let bytes = self.targets.stride as u64 * self.targets.full[1] as u64 * 4;
         let staging = self.gpu.buffer("Image Readback", bytes, wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST);
         let mut encoder = self.gpu.device.create_command_encoder(&Default::default());
         encoder.copy_buffer_to_buffer(&self.targets.packed, 0, &staging, 0, bytes);
@@ -1196,7 +1221,7 @@ impl WorldRenderer {
             .map_err(|error| format!("image readback was dropped: {error}"))?
             .map_err(|error| format!("image readback failed: {error}"))?;
         let mapped = staging.slice(..).get_mapped_range();
-        let row = self.targets.width as usize * 4;
+        let row = self.targets.full[0] as usize * 4;
         Ok(mapped.chunks_exact(self.targets.stride as usize * 4).flat_map(|line| &line[..row]).copied().collect())
     }
 
@@ -1438,25 +1463,27 @@ fn create_targets(
     shared: &SharedBindings<'_>,
     width: u32,
     height: u32,
-    shadow_resolution: u32,
+    quality: &Quality,
 ) -> Result<Targets, String> {
+    let (full, shadow_resolution) = ([width, height], quality.shadow_resolution);
+    let [width, height] = full.map(|size| (size as f32 * quality.scale).round().max(1.0) as u32);
     let limits = gpu.device.limits();
     let pixel_count = width as u64 * height as u64;
     // The clouds' cascade comes last and has a size of its own.
     let (last, own) = shadow_slice(CASCADES - 1, shadow_resolution);
     let shadow_bytes = (last as u64 + (own as u64).pow(2)) * 4;
-    if width == 0 || height == 0 || width.max(height) > limits.max_texture_dimension_2d
+    if full.contains(&0) || full[0].max(full[1]) > limits.max_texture_dimension_2d
         || (pixel_count * 16).max(shadow_bytes) > limits.max_storage_buffer_binding_size as u64
     {
         return Err(format!("A {width}x{height} surfel world does not fit this adapter's limits."));
     }
-    let stride = width.next_multiple_of(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT / 4);
+    let stride = full[0].next_multiple_of(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT / 4);
     let storage = wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST;
     let pixels = gpu.buffer("Visibility Buffer", pixel_count * 8, storage);
     let water = gpu.buffer("Sea Layer", pixel_count * 8, storage);
     let gbuffer = gpu.buffer("Surfel G-Buffer", pixel_count * 16, storage);
     let shadows = gpu.buffer("Shadow Cascades", shadow_bytes, storage);
-    let packed = gpu.buffer("Packed Image", stride as u64 * height as u64 * 4, storage | wgpu::BufferUsages::COPY_SRC);
+    let packed = gpu.buffer("Packed Image", stride as u64 * full[1] as u64 * 4, storage | wgpu::BufferUsages::COPY_SRC);
     let (hzb_levels, hzb_count, hzb_texels) = hzb_layout(width, height);
     let hzb = gpu.buffer("Depth Pyramid", hzb_texels * 4, storage);
 
@@ -1577,6 +1604,7 @@ fn create_targets(
     Ok(Targets {
         width,
         height,
+        full,
         stride,
         traverse_groups,
         splat_main: [splat(&queues.visible[0], &pixels), splat(&queues.visible[1], &pixels)],

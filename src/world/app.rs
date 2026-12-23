@@ -49,12 +49,16 @@ Output
   wait=SECONDS      let the animals live this long before the first image
   bench=N           time N headless frames
 Quality and debugging
-  preset=low|high|ultra   low suits older GPUs; put it before other quality options
+  preset=minimum|low|high|ultra
+                    the lower, the faster; put it before other quality options
+  scale=1.0         share of the window's width and height really drawn; the
+                    rest is enlarged. Older GPUs lower it in full screen
   lod=1.0           target surfel radius in pixels
   shadow=1536       shadow cascade resolution
   debug=clusters|surfels|normals|albedo|occlusion
   occlusion=off shadows=off grass=off temporal=off atomic64=off vsync=off
   split=off         hand the GPU whole frames instead of one stage at a time
+  careful=on        with bench: wait after each stage and time it on its own
   stable=on         the same picture every time, slowly; for comparing pixels
 Any option can be kept in a .env file as WORLD_NAME, e.g. WORLD_PRESET=low";
 
@@ -116,8 +120,11 @@ pub struct Options {
     /// Each stage of a frame is submitted on its own.
     split: bool,
     stable: bool,
+    careful: bool,
     /// Size or quality were asked for, so they are not ours to choose.
     tuned: bool,
+    /// So was the scale.
+    scaled: bool,
 }
 
 impl Default for Options {
@@ -154,7 +161,9 @@ impl Default for Options {
             vsync: true,
             split: true,
             stable: false,
+            careful: false,
             tuned: false,
+            scaled: false,
         }
     }
 }
@@ -260,21 +269,18 @@ impl Options {
             }
             "preset" => {
                 self.quality = match value {
-                    "low" => Quality {
-                        lod_pixels: 1.7,
-                        shadow_resolution: 1024,
-                        shadow_lod_pixels: 5.0,
-                        ..Quality::default()
-                    },
+                    "minimum" => Quality::minimum(),
+                    "low" => Quality::low(),
                     "high" => Quality::default(),
                     "ultra" => Quality {
                         lod_pixels: 0.75,
                         shadow_resolution: 3072,
                         ..Quality::default()
                     },
-                    _ => return Err(format!("expected low, high or ultra, got '{value}'")),
+                    _ => return Err(format!("expected minimum, low, high or ultra, got '{value}'")),
                 }
             }
+            "scale" => (self.quality.scale, self.scaled) = (positive(value, 0.2, 1.0)?, true),
             "lod" => self.quality.lod_pixels = positive(value, 0.1, 64.0)?,
             "shadow" => self.quality.shadow_resolution = integer(value, 64, 8192)?,
             "occlusion" => self.quality.occlusion_culling = switch(value)?,
@@ -285,6 +291,7 @@ impl Options {
             "vsync" => self.vsync = switch(value)?,
             "split" => self.split = switch(value)?,
             "stable" => self.stable = switch(value)?,
+            "careful" => self.careful = switch(value)?,
             "debug" => {
                 self.debug = match value {
                     "clusters" => DebugView::Clusters,
@@ -371,7 +378,7 @@ pub async fn run(options: Options) -> Result<(), String> {
     } else {
         let mut options = options;
         loop {
-            match interactive(&options, &world).await {
+            match interactive(&mut options, &world).await {
                 // Again, with less to do at a time.
                 Err(Stop::Lost(reason)) if options.quality.lod_pixels < 5.0 => {
                     eprintln!("{reason}");
@@ -406,6 +413,12 @@ impl From<&str> for Stop {
     fn from(error: &str) -> Self {
         Self::Error(error.to_owned())
     }
+}
+
+/// Lets go of a renderer whose device is lost. WGPU may wait for work that
+/// will never finish and then panic, which must not end the program.
+fn abandon(renderer: WorldRenderer) {
+    let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| drop(renderer)));
 }
 
 /// What to tell someone whose GPU was reset, with the stage that was running.
@@ -645,6 +658,8 @@ fn benchmark(options: &Options, world: &World, renderer: &mut WorldRenderer, fra
     set_age(renderer, world, options.age.0);
     let mut samples = Vec::new();
     let mut stages = Vec::new();
+    let mut waits: Vec<(&str, Vec<f32>)> = Vec::new();
+    renderer.careful = options.careful;
     let mut last = FrameStats::default();
     let warm_up = 3;
     for index in 0..frames + warm_up {
@@ -659,6 +674,12 @@ fn benchmark(options: &Options, world: &World, renderer: &mut WorldRenderer, fra
             samples.push(started.elapsed().as_secs_f64() * 1000.0);
             last = renderer.stats();
             stages.extend(last.stage_ms);
+            for &(name, seconds) in &renderer.timings {
+                match waits.iter_mut().find(|(known, _)| *known == name) {
+                    Some((_, all)) => all.push(seconds),
+                    None => waits.push((name, vec![seconds])),
+                }
+            }
         }
     }
     samples.sort_by(f64::total_cmp);
@@ -679,6 +700,10 @@ fn benchmark(options: &Options, world: &World, renderer: &mut WorldRenderer, fra
     for (index, name) in STAGES.iter().enumerate().take_while(|_| !stages.is_empty()) {
         let total: f32 = stages.iter().map(|stage| stage[index]).sum();
         println!("  {name:<14} {:>8.2} ms", total / stages.len() as f32);
+    }
+    for (name, all) in &mut waits {
+        all.sort_by(f32::total_cmp);
+        println!("  {name:<22} {:>8.2} ms, in {} of {frames} frames", all[all.len() / 2] * 1000.0, all.len());
     }
     Ok(())
 }
@@ -784,7 +809,7 @@ const HELP: [&str; 16] = [
     "",
 ];
 
-async fn interactive(options: &Options, world: &World) -> Result<(), Stop> {
+async fn interactive(options: &mut Options, world: &World) -> Result<(), Stop> {
     let sdl = sdl2::init()?;
     let mut window = sdl
         .video()?
@@ -814,12 +839,13 @@ async fn interactive(options: &Options, world: &World) -> Result<(), Stop> {
         .find(|format| capabilities.formats.contains(format))
         .ok_or("The window offers no 8-bit colour format.")?;
     let bgra = matches!(format, Bgra8Unorm | Bgra8UnormSrgb);
-    let (mut size, mut quality) = (options.size, options.quality);
-    if !gpu.atomic64 && !options.tuned {
-        (size, quality) = ((960, 540), Quality { lod_pixels: 1.7, shadow_resolution: 1024, shadow_lod_pixels: 5.0, ..quality });
-        window.set_size(size.0, size.1).map_err(|error| error.to_string())?;
+    let older = !gpu.atomic64;
+    if older && !options.tuned {
+        (options.size, options.quality) = ((960, 540), Quality::low());
+        window.set_size(options.size.0, options.size.1).map_err(|error| error.to_string())?;
         println!("An older GPU: starting with preset=low size=960x540. Set preset= or size= to choose for yourself.");
     }
+    let size = options.size;
     let mut configuration = wgpu::SurfaceConfiguration {
         usage: wgpu::TextureUsages::COPY_DST,
         format,
@@ -830,11 +856,15 @@ async fn interactive(options: &Options, world: &World) -> Result<(), Stop> {
         alpha_mode: capabilities.alpha_modes[0],
         view_formats: vec![],
     };
-    let mut renderer = WorldRenderer::new(gpu, world, size.0, size.1, quality)?;
+    let mut renderer = WorldRenderer::new(gpu, world, size.0, size.1, options.quality)?;
     renderer.debug = options.debug;
     renderer.split = options.split;
-    // The first frames draw everything at once, so they are watched.
+    // The first frames, and those after a new size, draw everything at once,
+    // so they are watched.
     let mut watched = 3;
+    // Work for a slow GPU must not pile up, or the system resets it. It gets
+    // one stage at a time until its frames are short enough to queue.
+    let mut slow = false;
     surface.configure(&renderer.gpu.device, &configuration);
 
     let mut events = sdl.event_pump()?;
@@ -989,8 +1019,15 @@ async fn interactive(options: &Options, world: &World) -> Result<(), Stop> {
         if resized {
             let (width, height) = window.vulkan_drawable_size();
             if width >= 16 && height >= 16 {
+                if older && !options.scaled {
+                    // A bigger window shows the same number of pixels, larger.
+                    let (from, to) = (options.size.0 * options.size.1, width * height);
+                    let scale = (from as f32 / to as f32).sqrt().min(1.0);
+                    renderer.set_quality(Quality { scale, ..renderer.quality })?;
+                }
                 renderer.resize(width, height)?;
                 (configuration.width, configuration.height) = (width, height);
+                watched = 3;
                 surface.configure(&renderer.gpu.device, &configuration);
             }
         }
@@ -1013,25 +1050,40 @@ async fn interactive(options: &Options, world: &World) -> Result<(), Stop> {
             }
             Err(wgpu::SurfaceError::Timeout) => continue,
             Err(error) => {
-                return Err(match reset_report(&renderer) {
-                    Some(report) => Stop::Lost(report),
-                    None => Stop::Error(format!("The window surface failed: {error}")),
-                });
+                let Some(report) = reset_report(&renderer) else {
+                    return Err(Stop::Error(format!("The window surface failed: {error}")));
+                };
+                abandon(renderer);
+                return Err(Stop::Lost(report));
             }
         };
         let visible = !(following && play.follow.first_person());
         let live = play.live(world, &camera, environment.time, visible);
-        renderer.careful = watched > 0;
+        renderer.careful = watched > 0 || slow;
         let mut encoder = renderer.render(&camera, &environment, &live, bgra);
-        if watched > 0 {
+        if renderer.careful {
             if let Some(report) = reset_report(&renderer) {
+                drop(encoder);
+                abandon(renderer);
                 return Err(Stop::Lost(report));
             }
-            let slow: Vec<String> = renderer.timings.iter().filter(|(_, seconds)| *seconds > 0.02)
-                .map(|(name, seconds)| format!("{name} {:.0} ms", seconds * 1000.0)).collect();
             let total: f32 = renderer.timings.iter().map(|(_, seconds)| seconds).sum();
-            println!("FIRST FRAMES: {:.0} ms ({})", total * 1000.0, slow.join(", "));
-            watched -= 1;
+            slow = total > if slow { 0.12 } else { 0.2 };
+            if watched > 0 {
+                let stages: Vec<String> = renderer.timings.iter().filter(|(_, seconds)| *seconds > 0.02)
+                    .map(|(name, seconds)| format!("{name} {:.0} ms", seconds * 1000.0)).collect();
+                println!("WATCHED FRAME: {:.0} ms ({})", total * 1000.0, stages.join(", "));
+                watched -= 1;
+                if watched == 0 && slow && !options.tuned {
+                    options.tuned = true;
+                    (options.size, options.quality) = ((640, 360), Quality::minimum());
+                    renderer.set_quality(options.quality)?;
+                    window.set_size(options.size.0, options.size.1).map_err(|error| error.to_string())?;
+                    println!("Too slow to play: going down to preset=minimum size=640x360.");
+                }
+            }
+        } else {
+            slow = elapsed.as_secs_f32() > 0.2;
         }
         renderer.copy_to_texture(&mut encoder, &frame.texture);
         renderer.submit(encoder);
@@ -1056,7 +1108,10 @@ fn status(renderer: &WorldRenderer, world: &World, environment: &Environment, se
     let (width, height) = renderer.size();
     let season = ["SUMMER", "AUTUMN", "WINTER", "SPRING"][(environment.season + 0.5).rem_euclid(4.0) as usize % 4];
     let mut lines = vec![
-        format!("{:.1} FPS  {:.1} MS  {width}X{height}", 1.0 / seconds.max(1.0e-4), seconds * 1000.0),
+        format!("{:.1} FPS  {:.1} MS  {width}X{height}{}", 1.0 / seconds.max(1.0e-4), seconds * 1000.0, match renderer.drawn_size() {
+            drawn if drawn == (width, height) => String::new(),
+            (width, height) => format!(" FROM {width}X{height}"),
+        }),
         match world.virtual_surfels() as f64 {
             count if count < 1.0e9 => format!("{:.2} MILLION VIRTUAL SURFELS", count / 1.0e6),
             count => format!("{:.2} BILLION VIRTUAL SURFELS", count / 1.0e9),

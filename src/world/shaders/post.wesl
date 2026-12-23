@@ -19,6 +19,7 @@ struct Pass {
     a: u32,
     // Present: 1 to swap red and blue for BGRA swapchains.
     b: u32,
+    // Present: size of the finished picture.
     c: u32,
     d: u32,
 };
@@ -242,21 +243,52 @@ fn sun_shafts(uv: vec2<f32>, noise: f32) -> vec3<f32> {
     return bright / (1.0 + luminance(bright) * ambient[6].x * 0.5) * presence * 0.3;
 }
 
+// The same filter over the finished image, which `source` holds by then.
+fn smooth_picture(uv: vec2<f32>) -> vec3<f32> {
+    let at = uv * view.size.xy;
+    let middle = floor(at - 0.5) + 0.5;
+    let f = at - middle;
+    let w0 = f * (-0.5 + f * (1.0 - 0.5 * f));
+    let w1 = 1.0 + f * f * (-2.5 + 1.5 * f);
+    let w2 = f * (0.5 + f * (2.0 - 1.5 * f));
+    let w3 = f * f * (-0.5 + 0.5 * f);
+    let w12 = w1 + w2;
+    let p0 = (middle - 1.0) / view.size.xy;
+    let p3 = (middle + 2.0) / view.size.xy;
+    let p12 = (middle + w2 / w12) / view.size.xy;
+    var sum = vec4<f32>(compress(textureSampleLevel(source, linear_clamp, p12, 0.0).rgb), 1.0) * (w12.x * w12.y);
+    sum += vec4<f32>(compress(textureSampleLevel(source, linear_clamp, vec2<f32>(p12.x, p0.y), 0.0).rgb), 1.0) * (w12.x * w0.y);
+    sum += vec4<f32>(compress(textureSampleLevel(source, linear_clamp, vec2<f32>(p0.x, p12.y), 0.0).rgb), 1.0) * (w0.x * w12.y);
+    sum += vec4<f32>(compress(textureSampleLevel(source, linear_clamp, vec2<f32>(p3.x, p12.y), 0.0).rgb), 1.0) * (w3.x * w12.y);
+    sum += vec4<f32>(compress(textureSampleLevel(source, linear_clamp, vec2<f32>(p12.x, p3.y), 0.0).rgb), 1.0) * (w12.x * w3.y);
+    return max(sum.rgb / sum.w, vec3<f32>(0.0));
+}
+
+// The finished image at a pixel of the window, enlarged if it was drawn smaller.
+fn picture(at: vec2<i32>, uv: vec2<f32>, full: vec2<i32>) -> vec3<f32> {
+    if (all(full == vec2<i32>(view.size.xy))) {
+        return textureLoad(source, at, 0).rgb;
+    }
+    // Only the filter's own overshoot can get this close to pure white.
+    return expand(min(smooth_picture(uv), vec3<f32>(0.995)));
+}
+
 @compute @workgroup_size(8, 8)
 fn present(@builtin(global_invocation_id) id: vec3<u32>) {
-    let size = vec2<i32>(view.size.xy);
+    let full = vec2<i32>(vec2<u32>(stage.c, stage.d));
     let at = vec2<i32>(id.xy);
-    if (any(at >= size)) {
+    if (any(at >= full)) {
         return;
     }
-    let uv = (vec2<f32>(at) + 0.5) / view.size.xy;
-    var color = textureLoad(source, at, 0).rgb;
+    let uv = (vec2<f32>(at) + 0.5) / vec2<f32>(full);
+    var color = picture(at, uv, full);
     if (globals.counts.w == 0u) {
         // Mild unsharp mask recovers the detail the temporal filter softens.
         var around = vec3<f32>(0.0);
         for (var i = 0; i < 4; i++) {
             let offset = array<vec2<i32>, 4>(vec2<i32>(1, 0), vec2<i32>(-1, 0), vec2<i32>(0, 1), vec2<i32>(0, -1))[i];
-            around += compress(textureLoad(source, clamp(at + offset, vec2<i32>(0), size - 1), 0).rgb);
+            let beside = clamp(at + offset, vec2<i32>(0), full - 1);
+            around += compress(picture(beside, (vec2<f32>(beside) + 0.5) / vec2<f32>(full), full));
         }
         let c = compress(color);
         color = expand(clamp(c + (c - around * 0.25) * 0.25, vec3<f32>(0.0), vec3<f32>(0.995)));

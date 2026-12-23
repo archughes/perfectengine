@@ -52,7 +52,7 @@ impl Gpu {
                 label: Some("Surfel World Device"),
                 required_features: features,
                 required_limits: adapter.limits(),
-                memory_hints: wgpu::MemoryHints::Performance,
+                memory_hints: wgpu::MemoryHints::MemoryUsage,
                 trace: wgpu::Trace::Off,
             })
             .await
