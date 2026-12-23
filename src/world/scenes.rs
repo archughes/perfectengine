@@ -461,6 +461,8 @@ impl World {
         let target = stand(&world, downhill, 26.0) + Vec3::new(0.0, 4.2, 0.0);
         world.camera = Camera::looking_at(eye, target, 62.0);
         world.start = (stand(&world, downhill + 2.9, 7.0), world.camera.yaw);
+        // Last, so it can keep clear of everything already standing.
+        super::doodads::furnish(&mut world, seed, downhill);
         Ok(world)
     }
 
