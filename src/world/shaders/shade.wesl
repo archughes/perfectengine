@@ -8,6 +8,7 @@ import super::common::{
     pixel_ray, oct_decode, screen_noise, luminance, hash_u32, unit, unit2, noise2, fbm2, to_view, to_previous_view, swell,
 };
 import super::sky::lut_uv;
+import super::tidepool::pool_calm;
 
 @group(0) @binding(0) var<uniform> globals: Globals;
 @group(0) @binding(1) var<uniform> view: View;
@@ -760,7 +761,9 @@ fn sea(origin: vec3<f32>, direction: vec3<f32>, distance: f32, beneath: vec3<f32
     let p = origin + direction * distance;
     let l = globals.light_direction.xyz;
     let wave = swell(p.xz, distance / view.size.z * 4.0, globals.wind);
-    let normal = wave_normal(p.xz, distance);
+    // A pool left behind by the tide has no waves, so no surf or foam.
+    let calm = pool_calm(globals.pools, p.xz, globals.ground.x);
+    let normal = normalize(mix(wave_normal(p.xz, distance), vec3<f32>(0.0, 1.0, 0.0), 0.85 * calm));
     let v = -direction;
     let cosine = max(dot(normal, v), 0.02);
     let fresnel = 0.02 + 0.98 * pow(1.0 - cosine, 5.0);
@@ -814,7 +817,7 @@ fn sea(origin: vec3<f32>, direction: vec3<f32>, distance: f32, beneath: vec3<f32
         // White horses, where the wind is strong enough.
         + smoothstep(0.62, 0.85, wave.w + 0.22 * lace + 0.25 * (globals.wind.z - 0.6)) * smoothstep(0.55, 0.95, lace) * exp(-distance * 0.004), 0.0, 1.0);
     let foam_light = globals.light_color.rgb * max(l.y, 0.0) * visible / PI + ambient[2].rgb;
-    return mix(color, foam_light * 0.75, foam * 0.85);
+    return mix(color, foam_light * 0.75, foam * 0.85 * (1.0 - calm));
 }
 
 fn debug_color(id: vec2<u32>, s: Surface, water: f32) -> vec3<f32> {

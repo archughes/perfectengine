@@ -9,6 +9,7 @@ import super::common::{ NEAR,
     INSTANCE_LEAFY, INSTANCE_BLOSSOM, INSTANCE_KEEPS_LEAVES, INSTANCE_MOVING, INSTANCE_CLOTH, INSTANCE_CUT, INSTANCE_GHOST,
     LIVE_CAPACITY, MAT_PLASMA, swell,
 };
+import super::tidepool::{pooled_ground, pooled_water};
 
 @group(0) @binding(0) var<uniform> globals: Globals;
 @group(0) @binding(1) var<uniform> view: View;
@@ -122,7 +123,7 @@ fn terrain_surface(xz: vec2<f32>, spacing: f32) -> vec3<f32> {
         wavelength *= 0.41;
         q += vec2<f32>(17.3, -9.1);
     }
-    return surface;
+    return pooled_ground(globals.pools, xz, surface);
 }
 
 fn terrain_map(xz: vec2<f32>) -> vec4<f32> {
@@ -395,10 +396,11 @@ fn sea_surfel(entry: vec2<u32>, index: u32) -> Surfel {
     let jitter = unit2(hash_cell(vec2<i32>(lattice), 60u + level)) * 0.6 - 0.3;
     let xz = sea_cell_origin(level, entry.y) + (vec2<f32>(local) + 0.5 + jitter) * spacing;
     let wave = swell(xz, spacing, globals.wind);
-    let normal = normalize(vec3<f32>(-wave.y, 1.0, -wave.z));
-    let tangent = normalize(vec3<f32>(1.0, wave.y, 0.0));
+    let water = pooled_water(globals.pools, xz, vec3<f32>(globals.ground.x + wave.x, wave.yz), globals.wind.w);
+    let normal = normalize(vec3<f32>(-water.y, 1.0, -water.z));
+    let tangent = normalize(vec3<f32>(1.0, water.y, 0.0));
     return Surfel(
-        vec3<f32>(xz.x, globals.ground.x + wave.x, xz.y), normal,
+        vec3<f32>(xz.x, water.x, xz.y), normal,
         tangent * (spacing * 1.05), cross(normal, tangent) * (spacing * 1.05), MAT_TERRAIN | 0x80u
     );
 }

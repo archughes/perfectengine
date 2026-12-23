@@ -83,6 +83,8 @@ struct Globals {
     hzb_levels: array<vec4<u32>, 12>,
     // xyz position, w intensity: positive lanterns, negative fireflies, 0 ends
     lights: array<vec4<f32>, 48>,
+    // Tide pools: x, z, radius, water level. See tidepool.wesl.
+    pools: array<vec4<f32>, 8>,
 };
 
 struct ClusterNode {

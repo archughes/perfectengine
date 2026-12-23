@@ -12,6 +12,8 @@ import super::scene::{
     leaf_look, SurfelLook, previous_position, instances,
 };
 
+import super::tidepool::pooled_rock;
+
 struct ReadQueue {
     dispatch: vec3<u32>,
     count: u32,
@@ -50,6 +52,7 @@ fn ground_material(p: vec3<f32>, normal: vec3<f32>, spacing: f32) -> Ground {
     let stone = mix(vec3<f32>(0.13, 0.12, 0.11), vec3<f32>(0.27, 0.24, 0.205), strata) * (1.0 + 0.5 * fine);
     let alpine = smoothstep(95.0, 165.0, p.y + broad * 30.0);
     color = mix(color, stone, max(cliff, alpine * 0.9));
+    color = pooled_rock(globals.pools, p, color, spacing);
     color *= 1.0 + 0.35 * grit;
     let fallen = globals.season.x * smoothstep(0.15, 0.6, forest + 0.35 * broad) * (1.0 - cliff) * (1.0 - sand);
     if (fallen > 0.01) {

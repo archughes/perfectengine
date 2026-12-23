@@ -13,7 +13,7 @@ use super::scatter::{plant, Instance, Palette};
 use super::sunder::{Sunder, CAP_SURFELS, MAX_CAPS, MAX_CUTS};
 use super::terrain::Terrain;
 use super::tree::{Skeleton, Species};
-use super::{parallel_map, props};
+use super::{parallel_map, props, tidepool};
 
 /// Where one asset lives inside the shared buffers.
 #[derive(Clone, Debug)]
@@ -338,8 +338,9 @@ impl World {
                 Made::Asset(asset, shape) => assets.push((asset, shape)),
             }
         }
-        let terrain = terrain.expect("the job list always contains the terrain");
+        let mut terrain = terrain.expect("the job list always contains the terrain");
         let glade = terrain.find_glade(seed);
+        tidepool::dig(&mut terrain, seed, glade);
         let mut world = Self::new("island", terrain, Camera::looking_at(Vec3::ZERO, glade, 62.0));
         let mut palette = Palette::default();
         let mut landmark = std::collections::HashMap::new();
@@ -370,6 +371,7 @@ impl World {
             }
         }
         world.instances = plant(&world.terrain, &palette, seed, 4.4, (glade, 24.0));
+        tidepool::dress(&mut world, seed, &palette.rock);
 
         // Downhill from the glade is the view worth framing.
         let (_, gx, gz) = world.terrain.sample(glade.x, glade.z);
