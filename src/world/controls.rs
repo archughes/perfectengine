@@ -184,7 +184,7 @@ pub const TOPICS: &[Topic] = &[
     topic(Group::Moving, &[Action::Dash], "dash", "dash where you are heading"),
     topic(Group::Moving, &[Action::Strike], "cut; click on to combine", "cut whatever is in reach; keep clicking for a three-cut combination"),
     topic(Group::Moving, &[Action::Throw], "throw the cut", "throw the cut up to 26 m"),
-    topic(Group::Moving, &[Action::Use], "use what is near (tea)", "use what is near. At the red umbrella: take tea, and get up again. For 90 seconds afterwards she runs 25% faster, the boost fading over the last four"),
+    topic(Group::Moving, &[Action::Use], "use: the boat, tea", "use what is near. At the rowing boat: get in, row with `WASD`, and get out again. At the red umbrella: take tea, and get up again. For 90 seconds afterwards she runs 25% faster, the boost fading over the last four"),
     topic(Group::Moving, &[Action::Fly], "fly; Space up, C down", "fly, or stop flying"),
     topic(Group::Numbers, &[Action::Slot(1)], "draw or sheathe the sword", "draw the sword and keep it in hand, or sheathe it"),
     topic(Group::Numbers, &[Action::Slot(2)], "three cuts in a row", "the three-cut combination"),
@@ -193,7 +193,8 @@ pub const TOPICS: &[Topic] = &[
     topic(Group::Numbers, &[Action::Slot(5)], "giant leap", "giant leap: winds up and jumps by itself. `Space` jumps early, `Q` or a cut calls it off"),
     topic(Group::Numbers, &[Action::Slot(6)], "take off, then glide", "take off; in the air, glide without holding `Space`"),
     topic(Group::Numbers, &[Action::Slot(7)], "sit down to tea", "tea, at the red umbrella; says where that is if it is far"),
-    topic(Group::Numbers, &[Action::Slot(8), Action::Slot(9)], "nothing yet", "free, for tools to come"),
+    topic(Group::Numbers, &[Action::Slot(8)], "nothing yet", "free, for a tool to come"),
+    topic(Group::Numbers, &[Action::Slot(9)], "the boat", "get into the rowing boat, or out of it; says where it is if it is far"),
     topic(Group::Numbers, &[Action::Slot(0)], "empty hands", "put everything away"),
     topic(Group::World, &[Action::HourBack, Action::HourOn], "time of day", "time of day"),
     topic(Group::World, &[Action::SeasonBack, Action::SeasonOn], "season", "season"),
@@ -437,7 +438,7 @@ impl Pilot {
     /// The number row.
     fn pick(&mut self, slot: u8, play: &mut Play, world: &World) {
         self.stunt = None;
-        let afoot = play.player.gait == Gait::Ground && !play.drinking();
+        let afoot = play.player.gait == Gait::Ground && !play.drinking() && !play.aboard();
         match slot {
             1 if play.hero.sword_drawn() => {
                 self.sword_out = false;
@@ -449,7 +450,7 @@ impl Pilot {
             4 => self.stunt = Some((Stunt::DashStrike, 0.0)),
             5 if afoot => self.stunt = Some((Stunt::Leap, 0.0)),
             5 => self.say("Stand on the ground to leap"),
-            6 if play.drinking() => {}
+            6 if play.drinking() || play.aboard() => {}
             6 => match play.player.gait {
                 Gait::Fly => {
                     play.player.toggle_flight();
@@ -468,6 +469,14 @@ impl Pilot {
                     None => "There is no tea here".to_owned(),
                 };
                 self.say(text);
+            }
+            9 if play.use_boat(world) => {}
+            9 => {
+                let at = play.player.position;
+                self.say(match &play.boat {
+                    Some(boat) => format!("The boat is {:.0} m {}", (boat.position - at).length(), bearing(at, play.follow.yaw, boat.position)),
+                    None => "There is no boat here".to_owned(),
+                });
             }
             0 => {
                 self.sword_out = false;
@@ -506,7 +515,7 @@ impl Pilot {
         }
         self.gliding &= !matches!(play.player.gait, Gait::Ground | Gait::Swim) && !play.player.flying;
         controls.jump |= self.gliding;
-        if self.sword_out && !play.drinking() {
+        if self.sword_out && !play.drinking() && !play.aboard() {
             play.hero.hold_sword();
         }
         controls
@@ -571,11 +580,17 @@ impl Pilot {
 pub enum Usable {
     Tea,
     GetUp,
+    Boat,
+    Ashore,
 }
 
 pub fn usable(play: &Play, world: &World) -> Option<Usable> {
     if play.drinking() {
         Some(Usable::GetUp)
+    } else if play.aboard() {
+        Some(Usable::Ashore)
+    } else if play.boat.is_some_and(|boat| boat.within_reach(&play.player)) {
+        Some(Usable::Boat)
     } else if play.near_tea(world) {
         Some(Usable::Tea)
     } else {
@@ -588,12 +603,17 @@ impl Usable {
         match self {
             Self::Tea => "take tea",
             Self::GetUp => "get up",
+            Self::Boat => "get into the boat",
+            Self::Ashore => "get out",
         }
     }
 
     fn employ(self, play: &mut Play, world: &World) {
         match self {
             Self::Tea | Self::GetUp => play.take_tea(world),
+            Self::Boat | Self::Ashore => {
+                play.use_boat(world);
+            }
         }
     }
 }
@@ -895,12 +915,53 @@ mod tests {
         desk.wait(0.3);
         assert_eq!(desk.play.player.gait, Gait::Air);
         desk.until(5.0, |play| play.player.gait == Gait::Ground);
-        // 6 on the ground takes off; nothing happens on the free ones.
+        // 6 on the ground takes off; nothing happens on the free one.
         desk.tap(Scancode::Num6);
         desk.wait(0.5);
         assert_eq!(desk.play.player.gait, Gait::Fly);
-        desk.tap(Scancode::Num9);
-        assert!(desk.pilot.hint(&desk.play, desk.world).unwrap().contains("slot 9"));
+        desk.tap(Scancode::Num8);
+        assert!(desk.pilot.hint(&desk.play, desk.world).unwrap().contains("slot 8"));
+    }
+
+    #[test]
+    fn the_boat_is_boarded_and_left_with_e_or_9() {
+        let world = crate::world::places::tests::island();
+        let mut play = Play::new(world);
+        let mut pilot = Pilot::default();
+        pilot.tap(Action::Slot(9), &mut play, world);
+        let hint = pilot.hint(&play, world).unwrap();
+        assert!(hint.starts_with("The boat is"), "{hint}");
+        let boat = play.boat.unwrap();
+        let beside = boat.position + Vec3::new(boat.heading.cos(), 0.0, boat.heading.sin()) * 1.2;
+        let pilot = &mut Pilot::default();
+        play.put(beside, 0.0, world);
+        assert_eq!(pilot.hint(&play, world).unwrap(), "E: get into the boat");
+        pilot.tap(Action::Slot(9), &mut play, world);
+        for _ in 0..240 {
+            play.update(STEP, &Controls::default(), world);
+        }
+        assert!(play.aboard());
+        assert_eq!(pilot.hint(&play, world).unwrap(), "E: get out");
+        // No cuts, leaps or dashes in there.
+        for slot in [1, 2, 3, 4, 5, 6] {
+            pilot.tap(Action::Slot(slot), &mut play, world);
+            for _ in 0..30 {
+                let controls = pilot.drive(STEP, &Input::default(), &mut play);
+                play.update(STEP, &controls, world);
+            }
+        }
+        assert!(play.aboard() && !play.player.flying && !play.hero.sword_drawn());
+        pilot.tap(Action::Use, &mut play, world);
+        for _ in 0..240 {
+            play.update(STEP, &Controls::default(), world);
+        }
+        assert!(!play.aboard());
+        // Going elsewhere leaves it behind too.
+        play.put(beside, 0.0, world);
+        pilot.tap(Action::Use, &mut play, world);
+        play.put(world.start.0, 0.0, world);
+        play.update(STEP, &Controls::default(), world);
+        assert!(!play.aboard() && (play.player.position - world.start.0).length() < 1.0);
     }
 
     #[test]

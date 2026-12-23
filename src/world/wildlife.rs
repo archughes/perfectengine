@@ -283,6 +283,19 @@ impl Here<'_> {
             .map(|(index, _)| index)
     }
 
+    /// One tick of flight or swimming. A ledge in the way stops it like a
+    /// wall, until it is above the edge.
+    fn glide(&self, at: &mut Vec3, velocity: &mut Vec3, margin: f32) {
+        let next = *at + *velocity * TICK;
+        if self.ground(next) + margin > next.y.max(at.y) && self.ground(next) > self.ground(*at) + 0.02 {
+            velocity.y = velocity.y.max(1.5);
+            (velocity.x, velocity.z) = (velocity.x * 0.8, velocity.z * 0.8);
+            at.y += velocity.y * TICK;
+        } else {
+            *at = next;
+        }
+    }
+
     /// Dry, level and free of obstacles for `radius` around.
     fn standable(&self, p: Vec3, radius: f32, low: f32, high: f32, steep: f32) -> bool {
         let (height, gx, gz) = self.terrain.sample(p.x, p.z);
@@ -880,7 +893,7 @@ impl Gull {
         // Birds bank into turns; they do not swerve.
         change = change * (11.0 * TICK / change.length().max(1.0e-6)).min(1.0);
         self.velocity = self.velocity + change;
-        self.at = self.at + self.velocity * TICK;
+        here.glide(&mut self.at, &mut self.velocity, 0.08);
         let lowest = here.ground(self.at).max(0.0) + PERCH * self.size;
         if self.at.y < lowest {
             self.at.y += (lowest - self.at.y).min(6.0 * TICK);
@@ -1115,7 +1128,14 @@ impl Crab {
     }
 
     fn walkable(&self, here: &Here, p: Vec3) -> bool {
-        here.standable(p, 0.16, 0.12, 2.2, 0.45)
+        here.standable(p, 0.16, 0.12, 2.2, 0.45) && self.drop_at(here, p) < 0.14
+    }
+
+    /// How far the ground falls beneath its legs: the rims of the tide pools
+    /// have steps that the slope of the beach does not show.
+    fn drop_at(&self, here: &Here, p: Vec3) -> f32 {
+        let levels = [(0.0, 0.0), (0.1, 0.0), (-0.1, 0.0), (0.0, 0.1), (0.0, -0.1)].map(|(x, z)| here.ground(p + Vec3::new(x, 0.0, z)));
+        levels.iter().fold(f32::MIN, |high, &level| high.max(level)) - levels.iter().fold(f32::MAX, |low, &level| low.min(level))
     }
 
     fn place(&mut self, here: &Here, home: usize) -> bool {
@@ -1534,7 +1554,7 @@ impl Finch {
         let mut change = (wanted - self.velocity) * ease(agile);
         change = change * (45.0 * TICK / change.length().max(1.0e-6)).min(1.0);
         self.velocity = self.velocity + change;
-        self.at = self.at + self.velocity * TICK;
+        here.glide(&mut self.at, &mut self.velocity, 0.04);
         let lowest = here.ground(self.at).max(0.0) + 0.12;
         if self.at.y < lowest {
             self.at.y += (lowest - self.at.y).min(7.0 * TICK);
@@ -2569,7 +2589,7 @@ impl Fish {
         self.velocity = self.velocity + (wanted - self.velocity) * ease(if self.scare.0 > 0.0 { 9.0 } else { 3.0 });
         let next = self.at + self.velocity * TICK;
         if here.ground(next) < -0.38 || here.ground(self.at) >= -0.38 {
-            self.at = next;
+            here.glide(&mut self.at, &mut self.velocity, 0.05);
         } else {
             // Up against the beach: turn along it.
             self.velocity = self.velocity * 0.9;

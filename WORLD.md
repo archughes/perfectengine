@@ -30,7 +30,7 @@ You are Argent, a silver android swordswoman. You start in a glade beside a form
 | `Q` or `Side button` | dash where you are heading |
 | `Left click` | cut whatever is in reach; keep clicking for a three-cut combination |
 | `Right click` | throw the cut up to 26 m |
-| `E` | use what is near. At the red umbrella: take tea, and get up again. For 90 seconds afterwards she runs 25% faster, the boost fading over the last four |
+| `E` | use what is near. At the rowing boat: get in, row with `WASD`, and get out again. At the red umbrella: take tea, and get up again. For 90 seconds afterwards she runs 25% faster, the boost fading over the last four |
 | `F` | fly, or stop flying |
 
 | Number row | |
@@ -42,7 +42,8 @@ You are Argent, a silver android swordswoman. You start in a glade beside a form
 | `5` | giant leap: winds up and jumps by itself. `Space` jumps early, `Q` or a cut calls it off |
 | `6` | take off; in the air, glide without holding `Space` |
 | `7` | tea, at the red umbrella; says where that is if it is far |
-| `8` `9` | free, for tools to come |
+| `8` | free, for a tool to come |
+| `9` | get into the rowing boat, or out of it; says where it is if it is far |
 | `0` | put everything away |
 
 | World | |

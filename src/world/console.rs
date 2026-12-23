@@ -356,7 +356,7 @@ impl Stage<'_> {
                     "You are at {:.0} {:.0} {:.0}. It is {}, {}.",
                     at.x, at.y, at.z, clock(self.environment.hour), season_name(self.environment.season)
                 )];
-                let near = places::nearest(self.world, &self.play.wildlife, at, 6);
+                let near = places::nearest(self.world, self.play, at, 6);
                 lines.extend(near.iter().map(|(name, place, distance)| format!("{name}, {distance:.0} m {}", places::bearing(at, yaw, *place))));
                 if near.is_empty() {
                     lines.push("Nothing is near.".to_owned());
@@ -425,7 +425,12 @@ impl Stage<'_> {
             Goal::Named(name) => {
                 let known = || self.places.iter().map(|place| place.name.as_str());
                 let place = self.places.iter().find(|place| place.name == *name).ok_or_else(|| unknown("place", name, known(), "Type go for the list."))?;
-                let (spot, heading) = places::arrive(terrain, &self.play.sunder.colliders, self.environment.sea_level(), place);
+                // The boat may have been rowed away.
+                let mut place = place.clone();
+                if let Some(boat) = self.play.boat.filter(|_| name == "boat") {
+                    place.at = boat.position;
+                }
+                let (spot, heading) = places::arrive(terrain, &self.play.sunder.colliders, self.environment.sea_level(), &place);
                 (spot, heading, format!("You are at the {name}."))
             }
             Goal::Point(x, y, z) => {
@@ -453,8 +458,8 @@ impl Stage<'_> {
         for index in 0..count {
             // Side by side, a comfortable distance away.
             let turn = yaw + (index as f32 - (count - 1) as f32 * 0.5) * 0.3;
-            // Gulls fly and boats float; the rest needs a place to stand.
-            let dry = !matches!(name, "gull" | "boat" | "flotsam");
+            // Gulls fly and flotsam floats; the rest needs a place to stand.
+            let dry = !matches!(name, "gull" | "flotsam");
             let ahead = |distance: f32| {
                 footing(terrain, from, turn, distance, dry.then_some(sea)).ok_or("There is no dry, level ground in front of you.")
             };
@@ -497,7 +502,7 @@ pub fn spawnable(world: &World) -> Vec<String> {
         kinds.extend(["crab", "gull", "deer", "butterfly"].map(str::to_owned));
     }
     for asset in &world.assets {
-        let growing = asset.name == "crag" || asset.name.starts_with("pool ") || Species::ALL.iter().any(|species| species.name() == asset.name);
+        let growing = asset.name == "crag" || asset.name.starts_with("pool ") || asset.name.starts_with("boat ") || Species::ALL.iter().any(|species| species.name() == asset.name);
         let handy = world.colliders.solid(asset.root).is_some_and(|shape| shape.bounds().0 < 3.6);
         if handy && !growing && !kinds.contains(&asset.name) {
             kinds.push(asset.name.clone());
@@ -845,7 +850,7 @@ mod tests {
         on_stage(|stage| {
             let kinds = spawnable(stage.world);
             println!("{kinds:?}");
-            for kind in ["log", "rock", "boat", "lantern", "crab"] {
+            for kind in ["log", "rock", "lantern", "crab"] {
                 assert!(kinds.iter().any(|other| other == kind), "{kind}: {kinds:?}");
             }
             stage.play.wildlife.sense(stage.environment, &stage.world.camera);
@@ -856,7 +861,7 @@ mod tests {
                 assert!(stage.enter(&format!("spawn {kind}"))[0].1, "{kind}");
                 stage.play.update(1.0 / 60.0, &Default::default(), stage.world);
                 let shown = if kind == "butterfly" { "butterfly" } else { kind };
-                let near = places::nearest(stage.world, &stage.play.wildlife, stage.play.player.position, 40);
+                let near = places::nearest(stage.world, stage.play, stage.play.player.position, 40);
                 assert!(near.iter().any(|(name, _, distance)| name == shown && *distance < 12.0), "{kind}: {near:?}");
             }
             // At the edge of the sea, land animals come to dry land or not at all.
@@ -867,7 +872,7 @@ mod tests {
                 if stage.enter("spawn deer")[0].1 {
                     stage.play.update(1.0 / 60.0, &Default::default(), stage.world);
                     let here = stage.play.player.position;
-                    let deer = places::nearest(stage.world, &stage.play.wildlife, here, 40);
+                    let deer = places::nearest(stage.world, stage.play, here, 40);
                     let deer = deer.iter().find(|(name, ..)| name == "deer").map(|(_, at, _)| *at).unwrap();
                     assert!(deer.y > sea && (deer - here).length() < 12.0, "{turn}: {deer:?} from {here:?}, sea {sea}");
                 }
@@ -882,7 +887,7 @@ mod tests {
             let log = stage.play.sunder.instances().next().unwrap();
             let ground = stage.world.terrain.height(log.position[0], log.position[2]);
             assert!((log.position[1] - ground).abs() < 0.6, "{} on {ground}", log.position[1]);
-            let near = places::nearest(stage.world, &stage.play.wildlife, stage.play.player.position, 40);
+            let near = places::nearest(stage.world, stage.play, stage.play.player.position, 40);
             assert!(!near.is_empty());
             assert!(!stage.enter("spawn unicorn")[0].1);
             stage.enter("mend");

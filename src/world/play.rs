@@ -4,12 +4,13 @@
 use std::f32::consts::{PI, TAU};
 
 use crate::geometry::implicit::Vec3;
+use super::boat::Boat;
 use super::camera::Camera;
 use super::collide::Blow;
 use super::hero::{Act, Hero, STRIKE_LENGTH, STRIKE_MOMENT, TEA_LENGTH};
 use super::noise::smoothstep;
 use super::player::{Controls, Follow, Player};
-use super::renderer::Live;
+use super::renderer::{Environment, Live};
 use super::scatter::{rotate, Instance};
 use super::scenes::World;
 use super::sunder::{Edit, Sunder};
@@ -45,6 +46,7 @@ pub struct Play {
     pub follow: Follow,
     pub sunder: Sunder,
     pub wildlife: Wildlife,
+    pub boat: Option<Boat>,
     act: Act,
     /// Which cut of the sequence comes next, and time since the last.
     combo: usize,
@@ -74,6 +76,7 @@ impl Play {
             hero: world.hero.clone(),
             sunder: Sunder::new(world),
             wildlife: world.wildlife.clone(),
+            boat: world.boat,
             act: Act::None,
             combo: 0,
             rested: 0.0,
@@ -111,14 +114,14 @@ impl Play {
     /// Asks for a cut; one asked for during another follows it. `far` throws
     /// the cut across the glade.
     pub fn slash(&mut self, far: bool) {
-        if !self.drinking() {
+        if !self.drinking() && !self.aboard() {
             self.queued = Some(far);
         }
     }
 
     /// False if she can't dash just now.
     pub fn dash(&mut self, controls: &Controls) -> bool {
-        if self.drinking() {
+        if self.drinking() || self.aboard() {
             return false;
         }
         let (right, _, forward) = self.view().basis();
@@ -146,6 +149,27 @@ impl Play {
         }
     }
 
+    /// Whether she is in the boat, or getting in or out.
+    pub fn aboard(&self) -> bool {
+        self.boat.is_some_and(|boat| boat.occupied())
+    }
+
+    /// Climbs into the boat, or out of it. False if it is not to hand, so the
+    /// same key can do something else.
+    pub fn use_boat(&mut self, world: &World) -> bool {
+        let free = self.act == Act::None;
+        self.boat.as_mut().is_some_and(|boat| free && boat.board(&self.player, &world.terrain, &self.sunder.colliders))
+    }
+
+    /// The tide, and the wind the boat's waves run before.
+    pub fn sea_state(&mut self, environment: &Environment) {
+        self.player.sea = environment.sea_level();
+        if let Some(boat) = &mut self.boat {
+            let (sin, cos) = environment.wind_heading.sin_cos();
+            boat.weather = [cos, sin, environment.wind, environment.time];
+        }
+    }
+
     fn view(&self) -> Camera {
         Camera { position: self.player.position, yaw: self.follow.yaw, pitch: self.follow.pitch, fov: 1.0 }
     }
@@ -154,6 +178,9 @@ impl Play {
     pub fn put(&mut self, position: Vec3, heading: f32, world: &World) {
         (self.act, self.queued) = (Act::None, None);
         self.player.flying = false;
+        if let Some(boat) = &mut self.boat {
+            boat.abandon();
+        }
         (self.player.position, self.player.velocity) = (position, Vec3::ZERO);
         self.face(heading, world);
     }
@@ -170,17 +197,22 @@ impl Play {
         self.player.vigour = 1.0 + 0.25 * smoothstep(0.0, 4.0, self.warmth);
         if let Act::Tea { t } = self.act {
             self.sit(dt, t, world);
-        } else {
+        } else if !self.aboard() {
             self.player.update(dt, controls, &self.view(), &world.terrain, &self.sunder.colliders);
             self.fight(dt, world);
         }
+        let (view, free) = (self.view(), self.act == Act::None);
+        let boating = self.boat.as_mut().and_then(|boat| boat.tick(dt, &mut self.player, controls, &view, &world.terrain, &self.sunder.colliders, free));
         self.travel(dt, world);
         self.sunder.update(dt, &world.terrain, self.player.sea);
         self.wildlife.update(dt, &world.terrain, &self.sunder.colliders, Some(&self.player));
         let tea = world.tea.as_ref().filter(|_| !world.pavilion.is_some_and(|id| self.sunder.is_cut(id)));
-        self.hero.animate(dt, &self.player, (self.follow.yaw, self.follow.pitch), self.act, tea, &world.terrain);
+        self.hero.animate(dt, &self.player, (self.follow.yaw, self.follow.pitch), boating.unwrap_or(self.act), tea, &world.terrain);
         self.shake(dt);
-        let stoop = if self.drinking() { 0.62 } else { 0.0 };
+        let stoop = if self.drinking() { 0.62 } else if self.aboard() { 0.4 } else { 0.0 };
+        // Farther back at sea, to see the water round the boat.
+        let haul = self.boat.filter(Boat::rowing).map_or(0.0, |boat| 2.0 * boat.afloat);
+        self.follow.haul += (haul - self.follow.haul) * (1.0 - (-1.5 * dt).exp());
         self.follow.stoop += (stoop - self.follow.stoop) * (1.0 - (-2.5 * dt).exp());
         self.follow.update(dt, &self.player, &world.terrain, &self.sunder.colliders)
     }
@@ -304,6 +336,7 @@ impl Play {
             parts.extend(echo.iter().map(|part| Instance { flags, ..*part }));
         }
         parts.extend(self.wildlife.instances());
+        parts.extend(self.boat.iter().flat_map(|boat| boat.instances(self.player.sea)));
         parts.extend(self.sunder.instances());
         Live {
             shock: self.shock.map(|(at, strength, age)| {
@@ -312,7 +345,9 @@ impl Play {
             }),
             lights: world.lights(camera, time, Some(self.heart()), Some(&self.sunder)),
             parts,
-            hero: Some([self.player.position.x, self.player.position.y, self.player.position.z, self.player.velocity.length()]),
+            // Aboard, her speed is the boat's: no spray at her feet.
+            hero: Some([self.player.position.x, self.player.position.y, self.player.position.z, if self.aboard() { 0.0 } else { self.player.velocity.length() }]),
+            boat: self.boat.map_or([[0.0; 4]; 4], |boat| boat.uniform(self.player.sea)),
         }
     }
 

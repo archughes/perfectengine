@@ -89,6 +89,12 @@ struct Globals {
     lights: array<vec4<f32>, 48>,
     // Tide pools: x, z, radius, water level. See tidepool.wesl.
     pools: array<vec4<f32>, 8>,
+    // The boat: hull position (w: 1 when there is one), its turn, where the
+    // two blades are, and its drift with the splash of the oars.
+    boat: vec4<f32>,
+    boat_turn: vec4<f32>,
+    blades: vec4<f32>,
+    boat_motion: vec4<f32>,
 };
 
 struct ClusterNode {
@@ -192,6 +198,25 @@ fn oct_decode(p: vec2<f32>) -> vec3<f32> {
 fn rotate(q: vec4<f32>, v: vec3<f32>) -> vec3<f32> {
     let t = 2.0 * cross(q.xyz, v);
     return v + q.w * t + cross(q.xyz, t);
+}
+
+// Is a point inside the open hull of the boat? The same lines as boat.rs.
+fn in_hull(boat: vec4<f32>, turn: vec4<f32>, p: vec3<f32>) -> bool {
+    let d = p - boat.xyz;
+    if (boat.w == 0.0 || dot(d.xz, d.xz) > 4.0) {
+        return false;
+    }
+    let local = rotate(vec4<f32>(-turn.xyz, turn.w), d);
+    let z = abs(local.z) / 1.75;
+    if (z >= 0.99) {
+        return false;
+    }
+    let width = 0.68 * pow(1.0 - pow(z, 2.3), 0.75) * select(1.0, 1.1, local.z < -1.3);
+    let keel = 0.13 * z * z * z * z;
+    let sheer = 0.52 + 0.2 * z * z;
+    let v = pow(clamp((local.y - keel) / (sheer - keel), 0.0, 1.0), 1.0 / 1.7);
+    // Between the inner and outer planking at that height.
+    return abs(local.x) < width * pow(sin(v * PI * 0.5), 0.75) - 0.014 && local.y < sheer + 0.3;
 }
 
 // Interleaved gradient noise, shifted every frame so TAA integrates it away.

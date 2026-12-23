@@ -4,7 +4,7 @@
 import super::common::{
     View, NEAR, MAT_TERRAIN, MAT_GRASS, MAT_LEAF, MAT_NEEDLE, MAT_PETAL, MAT_ROCK, MAT_BARK, MAT_SOLID,
     MATERIAL_MOVING, INSTANCE_MOVING, INSTANCE_CUT, MAT_GLOW, MAT_CLOUD, hash_cell, TAU,
-    pixel_ray, oct_encode, hash_u32, unit4, fbm2, noise2, to_view, to_previous_view,
+    pixel_ray, oct_encode, in_hull, hash_u32, unit4, fbm2, noise2, to_view, to_previous_view,
 };
 import super::scene::{
     globals, view, fetch_surfel, accept_spare_lanes, entry_footprint, asset_look, grass_look, grass_color,
@@ -312,6 +312,11 @@ fn resolve_sea(@builtin(global_invocation_id) id: vec3<u32>) {
     let rest = sea_rest(entry, pixel.x & 63u);
     let ray = pixel_ray(view, vec2<f32>(id.xy) + 0.5);
     let position = view.position.xyz + ray * (NEAR / bitcast<f32>(pixel.y));
+    // No sea inside the boat.
+    if (in_hull(globals.boat, globals.boat_turn, position)) {
+        waters[slot] = vec2<u32>(0u);
+        return;
+    }
     // Walk from the surfel's middle to the pixel along the water itself.
     let middle = sea_point(rest.xy, rest.z);
     let to = position - middle.position;

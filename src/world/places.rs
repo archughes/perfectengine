@@ -1,10 +1,10 @@
 //! Named places of a world, how to arrive at them, and what is near someone.
 
 use super::collide::Colliders;
+use super::play::Play;
 use super::scenes::World;
 use super::terrain::Terrain;
 use super::tree::Species;
-use super::wildlife::Wildlife;
 use crate::geometry::implicit::Vec3;
 
 const UP: Vec3 = Vec3::new(0.0, 1.0, 0.0);
@@ -58,10 +58,13 @@ pub fn all(world: &World) -> Vec<Place> {
     if let Some(tea) = &world.tea {
         places.push(Place { name: "tea".to_owned(), at: tea.seat, apart: 2.6, facing: None });
     }
+    if let Some(boat) = &world.boat {
+        places.push(Place { name: "boat".to_owned(), at: boat.position, apart: 2.6, facing: None });
+    }
     let distance = |instance: &super::scatter::Instance| level(position(instance) - start).length();
     for asset in &world.assets {
         let name = asset.name.as_str();
-        let common = COMMON.contains(&name) || name.starts_with("pool ") || Species::ALL.iter().any(|species| species.name() == name && name != "ancient");
+        let common = COMMON.contains(&name) || name.starts_with("pool ") || name.starts_with("boat ") || Species::ALL.iter().any(|species| species.name() == name && name != "ancient");
         if common || places.iter().any(|place| place.name == name) {
             continue;
         }
@@ -125,13 +128,14 @@ pub fn arrive(terrain: &Terrain, colliders: &Colliders, sea: f32, place: &Place)
 }
 
 /// The nearest thing of each kind around a point: name, place and distance.
-pub fn nearest(world: &World, wildlife: &Wildlife, from: Vec3, count: usize) -> Vec<(String, Vec3, f32)> {
+pub fn nearest(world: &World, play: &Play, from: Vec3, count: usize) -> Vec<(String, Vec3, f32)> {
     const RANGE: f32 = 60.0;
     let mut found: Vec<(String, Vec3, f32)> = Vec::new();
     let names: std::collections::HashMap<u32, &str> = world.assets.iter().map(|asset| (asset.root, asset.name.as_str())).collect();
     let hidden = super::scatter::Instance::HIDDEN | super::scatter::Instance::GHOST;
-    let animals: Vec<_> = wildlife.instances().filter(|part| part.flags & hidden == 0).collect();
-    for instance in world.instances.iter().chain(&animals) {
+    let boat = play.boat.iter().flat_map(|boat| boat.instances(play.player.sea));
+    let moving: Vec<_> = play.wildlife.instances().chain(boat).filter(|part| part.flags & hidden == 0).collect();
+    for instance in world.instances.iter().chain(&moving) {
         let at = position(instance);
         let distance = level(at - from).length();
         if distance > RANGE {
@@ -140,7 +144,7 @@ pub fn nearest(world: &World, wildlife: &Wildlife, from: Vec3, count: usize) -> 
         // Parts of animals are called "gull wing" and the like.
         let Some(name) = names.get(&instance.root).copied().filter(|name| *name != "petals") else { continue };
         let name = match name.split(' ').next().unwrap_or(name) {
-            kind @ ("gull" | "crab" | "robin" | "tit" | "deer") => kind,
+            kind @ ("boat" | "gull" | "crab" | "robin" | "tit" | "deer") => kind,
             "doe" | "stag" => "deer",
             "monarch" | "white" | "blue" | "brimstone" => "butterfly",
             // Creatures of the pools are numbered by kind: "pool star 2".

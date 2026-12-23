@@ -358,6 +358,8 @@ pub struct Follow {
     pub zoom: f32,
     /// How far below standing eye level to look; for sitting down.
     pub stoop: f32,
+    /// Extra arm length on top of the zoom; for going to sea.
+    pub haul: f32,
     arm: f32,
     focus: Vec3,
     fov: f32,
@@ -368,7 +370,7 @@ impl Follow {
     pub const FIRST_PERSON: f32 = 0.9;
 
     pub fn new(player: &Player, yaw: f32, fov: f32) -> Self {
-        Self { yaw, pitch: -0.12, zoom: 4.2, stoop: 0.0, arm: 4.2, focus: player.position + UP * EYES, fov, base_fov: fov }
+        Self { yaw, pitch: -0.12, zoom: 4.2, stoop: 0.0, haul: 0.0, arm: 4.2, focus: player.position + UP * EYES, fov, base_fov: fov }
     }
 
     pub fn first_person(&self) -> bool {
@@ -396,7 +398,7 @@ impl Follow {
         }
         let (right, _, forward) = camera.basis();
         let shoulder = self.focus + right * (0.32 * (self.zoom / 4.2).min(1.0));
-        let reach = self.zoom * (1.0 + 0.5 * rush);
+        let reach = (self.zoom + self.haul) * (1.0 + 0.5 * rush);
         let free = colliders.sweep(terrain, shoulder, -forward, 0.2, reach);
         // Snap in so walls never cut through the view; ease back out.
         self.arm = if free < self.arm { free } else { self.arm + (free - self.arm) * ease(3.5) };
