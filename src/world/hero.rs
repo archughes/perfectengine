@@ -38,7 +38,7 @@ const NECK: Vec3 = Vec3::new(0.0, 0.478, 0.002);
 /// Mouth relative to the neck joint.
 const LIPS: Vec3 = Vec3::new(0.0, 0.137, -0.1);
 
-pub const PARTS: usize = 33;
+pub const PARTS: usize = 35;
 const TORSO: usize = 0;
 const HEAD: usize = 1;
 const ARMS: usize = 2;
@@ -60,6 +60,9 @@ const LIDS: usize = 26;
 /// Halves of the upper lip, then of the lower one.
 const MOUTH: usize = 27;
 const BROWS: usize = 31;
+/// Forearms with resting fingers, drawn in place of the others when the hands
+/// hold nothing.
+const RELAXED: usize = 33;
 /// Features are modelled this much larger, for the sake of the bend's range.
 const MAGNIFIED: f32 = 5.0;
 const NAMES: [&str; PARTS] = [
@@ -67,6 +70,7 @@ const NAMES: [&str; PARTS] = [
     "skirt front", "skirt front", "skirt back", "skirt back", "cape", "cape", "hair", "sash", "katana", "scabbard",
     "tea bowl", "tea", "teapot", "arc", "eyelids",
     "upper lip", "upper lip", "lower lip", "lower lip", "eyebrow", "eyebrow",
+    "open hand", "open hand",
 ];
 
 // The shader tells three finishes apart by brightness: glazed white ceramic,
@@ -179,7 +183,7 @@ fn sculpt(
         }
         // Coarse skins gain most; a millimetre is as fine as anyone can see.
         // The rim of a plate shows up against what lies beneath.
-        let detail = if smooth { 0.0014 } else { 0.001 };
+        let detail = if smooth { 0.0014 } else { 0.00125 };
         let fine = ((spacing / detail).round() as usize).clamp(2, 4);
         for index in 0..fine * fine {
             let [x, y] = [index % fine, index / fine].map(|i| ((i as f32 + 0.5) / fine as f32 - 0.5) * 1.3 * spacing);
@@ -591,15 +595,25 @@ fn torso() -> Vec<SourceSurfel> {
     surfels.retain(|surfel| surfel.position.y < COLLAR);
     let mut neck = sculpt(shape, Vec3::new(0.0, 0.5, 0.0), 0.19, 0.0032, paint);
     neck.retain(|surfel| surfel.position.y >= COLLAR);
-    let frame = |p: Vec3| body(p) + DEPTH - 0.0035 * (p.z.atan2(p.x) * 9.0).sin().abs() * smoothstep(0.3, 0.2, p.y);
+    // Light runs over the cables.
+    let frame = |p: Vec3| body(p) + DEPTH - 0.0034;
     let light = |p: Vec3| (p.x.abs() - 0.066 - 0.12 * (p.y - 0.1)).abs().max(p.z - 0.01).max(0.17 - p.y).max(p.y - 0.232);
     panelled(&mut surfels, 0.0058, body, frame, torso_gap, Lines { seam: torso_seam, light, half: 0.002 });
     panelled(&mut neck, 0.0032, body, frame, torso_gap, Lines { seam: torso_seam, light, half: 0.002 });
     surfels.extend(neck);
     // Lamp and bezel are small and round, so they are modelled finely.
     surfels.retain(|surfel| ring(surfel.position).min(lens(surfel.position)) > 0.0012);
-    surfels.extend(sculpt(|p| ring(p).min(lens(p)), CORE, 0.036, 0.0019, |p, _| {
-        if lens(p) < ring(p) { (GLOW, Material::Plasma, 0.0) } else { (CHROME, Material::Metal, 0.0) }
+    surfels.extend(sculpt(|p| ring(p).min(lens(p)), CORE, 0.036, 0.0016, |p, _| {
+        if ring(p) <= lens(p) {
+            return (CHROME, Material::Metal, 0.0);
+        }
+        // Brightest in the middle, with a dark iris around it.
+        let r = ((p.x * p.x) + (p.y - CORE.y).powi(2)).sqrt() / 0.021;
+        if (r - 0.7).abs() < 0.05 {
+            return (GRAPHITE, Material::Metal, 0.0);
+        }
+        let ember = mix(GLOW.map(|c| c * 0.6), GLOW, smoothstep(1.0, 0.5, r));
+        (mix(ember, [1.0, 0.5, 0.32], smoothstep(0.45, 0.0, r)), Material::Plasma, 0.0)
     }));
     // The sash hides all of this.
     surfels.retain(|surfel| !(0.055..0.165).contains(&surfel.position.y));
@@ -1424,18 +1438,57 @@ fn yuzen(u: f32, v: f32, hem: f32, ground: [f32; 3], seed: i32) -> ([f32; 3], f3
     (color, inked)
 }
 
-fn forearm() -> Vec<SourceSurfel> {
+/// The bones of a finger: joints from the knuckle to the tip, and how thick
+/// the finger is at each.
+type Finger = [(Vec3, f32); 4];
+
+/// Thumb first, then from the index to the little finger. A hand either closes
+/// around something or rests, each finger curled a little more than the last.
+fn fingers(open: bool) -> [Finger; 5] {
+    let wrist = -FOREARM;
+    if !open {
+        let curled = |z: f32| [
+            (Vec3::new(-0.004, wrist - 0.079, z), 0.0085), (Vec3::new(-0.02, wrist - 0.1, z), 0.008),
+            (Vec3::new(-0.037, wrist - 0.093, z), 0.0072), (Vec3::new(-0.037, wrist - 0.076, z), 0.006),
+        ];
+        let thumb = [
+            (Vec3::new(-0.004, wrist - 0.025, -0.028), 0.009), (Vec3::new(-0.018, wrist - 0.042, -0.036), 0.0085),
+            (Vec3::new(-0.034, wrist - 0.056, -0.033), 0.0075), (Vec3::new(-0.042, wrist - 0.062, -0.022), 0.006),
+        ];
+        return [thumb, curled(-0.026), curled(-0.0088), curled(0.0088), curled(0.026)];
+    }
+    let resting = |z: f32, drop: f32, length: f32, curl: [f32; 3], fan: f32| {
+        let mut at = Vec3::new(-0.001, wrist - drop, z);
+        let mut angle = -0.16;
+        let mut finger = [(at, 0.0082); 4];
+        for (joint, bend) in curl.into_iter().enumerate() {
+            angle += bend;
+            at = at + Vec3::new(-angle.sin(), -angle.cos(), fan) * (length * [0.037, 0.024, 0.019][joint]);
+            finger[joint + 1] = (at, [0.0074, 0.0064, 0.0048][joint]);
+        }
+        finger
+    };
+    let thumb = [
+        (Vec3::new(-0.004, wrist - 0.02, -0.022), 0.0098), (Vec3::new(-0.015, wrist - 0.045, -0.038), 0.0086),
+        (Vec3::new(-0.021, wrist - 0.071, -0.043), 0.0072), (Vec3::new(-0.021, wrist - 0.091, -0.043), 0.0054),
+    ];
+    [
+        thumb,
+        resting(-0.0255, 0.077, 0.98, [0.12, 0.2, 0.14], -0.07),
+        resting(-0.0082, 0.081, 1.08, [0.24, 0.3, 0.2], -0.01),
+        resting(0.0092, 0.079, 1.0, [0.36, 0.38, 0.24], 0.03),
+        resting(0.0255, 0.072, 0.8, [0.42, 0.44, 0.26], 0.09),
+    ]
+}
+
+fn forearm(open: bool) -> Vec<SourceSurfel> {
+    let fingers = fingers(open);
     let hand = |p: Vec3| {
-        let wrist = -FOREARM;
-        let palm = ellipsoid(p, Vec3::new(0.0, wrist - 0.045, 0.004), Vec3::new(0.017, 0.042, 0.034));
-        // Fingers curl round towards the front, ready to hold something.
-        let fingers = [-0.026f32, -0.009, 0.009, 0.026].into_iter().fold(palm, |hand, z| {
-            let knuckle = Vec3::new(-0.004, wrist - 0.08, z);
-            let bend = Vec3::new(-0.024, wrist - 0.1, z);
-            let tip = Vec3::new(-0.04, wrist - 0.078, z);
-            blend(hand, capsule(p, knuckle, bend, 0.0085, 0.0075).min(capsule(p, bend, tip, 0.0075, 0.006)), 0.006)
-        });
-        blend(fingers, capsule(p, Vec3::new(-0.004, wrist - 0.025, -0.028), Vec3::new(-0.03, wrist - 0.058, -0.034), 0.009, 0.0065), 0.008)
+        let palm = ellipsoid(p, Vec3::new(0.0, -FOREARM - 0.045, 0.002), Vec3::new(0.0165, 0.044, 0.034));
+        let digits = fingers.iter().flat_map(|finger| finger.windows(2))
+            .map(|bone| capsule(p, bone[0].0, bone[1].0, bone[0].1, bone[1].1))
+            .fold(f32::MAX, f32::min);
+        blend(palm, digits, 0.008)
     };
     let flesh = limb(FOREARM, 0.034, 0.036, 0.024, hand);
     let elbow = |p: Vec3| disc_joint(p, 0.03, 0.036);
@@ -1445,17 +1498,33 @@ fn forearm() -> Vec<SourceSurfel> {
         gauntlet.min(p.y + FOREARM + 0.012)
     };
     let shape = |p: Vec3| armoured(flesh(p), flesh(p) + 0.009, gap(p)).min(elbow(p));
-    let mut surfels = sculpt(shape, Vec3::new(0.0, -0.17, 0.0), 0.23, 0.0036, |p, _| {
+    let paint = |p: Vec3, _: Vec3| {
         if elbow(p) < 0.0012 {
             return joint_paint(p, 0.03);
         }
         if p.y < -FOREARM - 0.012 {
-            // White plates over the back of the hand and each finger bone.
-            let joint = (p.y + FOREARM + 0.079).abs() < 0.0022 || (p.x + 0.024).abs() < 0.0018 && p.y < -FOREARM - 0.07;
-            return if joint { (GRAPHITE, Material::Metal, -0.001) } else { (SHELL, Material::Metal, 0.0) };
+            return (SHELL, Material::Metal, 0.0);
         }
         chassis(p, flesh(p) * 1.25)
-    });
+    };
+    // Fingers need a finer skin than the arm.
+    const CUFF: f32 = -FOREARM - 0.014;
+    let mut surfels = sculpt(shape, Vec3::new(0.0, -0.13, 0.0), 0.19, 0.0036, paint);
+    surfels.retain(|surfel| surfel.position.y > CUFF);
+    let mut glove = sculpt(shape, Vec3::new(-0.02, -FOREARM - 0.085, 0.0), 0.085, 0.0022, paint);
+    glove.retain(|surfel| surfel.position.y <= CUFF);
+    // White plates over each bone, with grooves where they bend.
+    inscribe(&mut glove, 0.004, 0.0012, &flesh, |p| {
+        fingers.iter().flat_map(|finger| finger.windows(3))
+            .filter(|bones| (p - bones[1].0).length() < bones[1].1 * 1.7)
+            .map(|bones| (p - bones[1].0).dot((bones[2].0 - bones[0].0).normalized_or(UP)).abs())
+            .fold(1.0, f32::min)
+    }, &groove(0.0007, 0.0002));
+    // Knuckle guards, and a line along the back of the hand.
+    inscribe(&mut glove, 0.004, 0.0012, &flesh, |p| {
+        if p.x < 0.001 { 1.0 } else { (p.y + FOREARM + 0.07 - 5.0 * p.z * p.z).abs().min((p.y + FOREARM + 0.028 - 9.0 * p.z * p.z).abs()) }
+    }, &groove(0.0005, 0.0002));
+    surfels.extend(glove);
     panelled(&mut surfels, 0.0036, &flesh, |p| flesh(p) + 0.009, |p| if p.y < -FOREARM - 0.008 { -1.0 } else { gap(p) }, Lines {
         seam: |p: Vec3| if p.y < -FOREARM { 1.0 } else { (p.y + 0.17 + 0.3 * p.z).abs().min((p.y + 0.11 - 0.6 * p.z).abs().max(p.z)) },
         light: |p: Vec3| (p.z - 0.008).abs().max(-0.17 - p.y).max(p.y + 0.05).min((p.y + FOREARM - 0.004).abs()),
@@ -1786,14 +1855,14 @@ pub fn build_part(index: usize) -> (&'static str, Vec<SourceSurfel>) {
         TORSO => torso(),
         HEAD => head(),
         2 | 3 => arm(),
-        4 | 5 => {
+        4 | 5 | 33 | 34 => {
             // Fingers curl inwards, so the left hand mirrors the right.
-            let mut surfels = forearm();
-            if index == 4 {
+            let mut surfels = forearm(index >= RELAXED);
+            if index == 4 || index == RELAXED {
                 for surfel in &mut surfels {
                     surfel.position.x = -surfel.position.x;
                     surfel.normal.x = -surfel.normal.x;
-                    surfel.tangent = surfel.normal.any_perpendicular();
+                    surfel.tangent.x = -surfel.tangent.x;
                 }
             }
             surfels
@@ -2188,7 +2257,7 @@ impl Hero {
             // Fingers on the hilt, the other arm behind her.
             ([-0.54, 0.58, 1.89], [-0.49, 0.65, 1.59], [0.2, 1.6], [0.16, -0.03, 0.3, -0.1]),
             // Deep in thought, a hand to her chin and the other under its elbow.
-            ([0.27, 0.26, 1.75], [1.06, 0.0, 2.36], [1.15, 0.75], [-0.1, -0.03, -0.15, 0.15]),
+            ([0.27, 0.26, 1.75], [0.9, 0.02, 2.3], [1.15, 0.75], [-0.1, -0.03, -0.15, 0.15]),
             // Over the shoulder, fingertips to her hair.
             ([-0.12, 0.26, 0.5], [2.2, 0.8, 2.21], [0.5, 0.82], [-0.2, 0.02, -0.6, 0.13]),
             // An open palm, as if to catch a petal.
@@ -2507,7 +2576,11 @@ impl Hero {
                 lower = compose(upper, quaternion(RIGHT, bend));
             }
             parts[ARMS + side] = part(ARMS + side, shoulder, upper, 1.0);
-            parts[FOREARMS + side] = part(FOREARMS + side, elbow, lower, 1.0);
+            let armed = act != Act::None || self.drawn > 0.0 && side == 1;
+            let hurried = player.gait == Gait::Ground && player.velocity.length() > 6.0;
+            let skin = if armed || hurried { FOREARMS } else { RELAXED };
+            parts[FOREARMS + side] = part(skin + side, elbow, lower, 1.0);
+            parts[RELAXED + side] = hidden(RELAXED + side);
 
             let hip = hips + rotate(pelvis, Vec3::new(0.084 * mirror, -0.03, 0.006));
             let placed = player.position + rotate(yaw_only, ankles[side]);
@@ -2738,6 +2811,7 @@ mod tests {
             assert!((500..400_000).contains(&surfels.len()), "{name} has {}", surfels.len());
             assert!(surfels.iter().all(|s| (s.normal.length() - 1.0).abs() < 1.0e-3 && s.position.length() < 1.3), "{name}");
         }
+        println!("total {total}");
         assert!(total < 1_800_000, "{total}");
     }
 
@@ -2949,6 +3023,18 @@ mod tests {
         }
         let fierce = brow_height(&hero);
         assert!(fierce < calm - 0.002, "calm {calm}, striking {fierce}");
+    }
+
+    #[test]
+    fn fingers_rest_until_there_is_something_to_hold() {
+        let terrain = Terrain::flat(64, 256.0, 5.0);
+        let player = Player::new(Vec3::new(0.0, 5.0, 0.0), 0.0);
+        let mut hero = Hero::new(std::array::from_fn(|part| part as u32));
+        hero.animate(1.0 / 60.0, &player, (0.0, 0.0), Act::None, None, &terrain);
+        assert_eq!([hero.parts()[FOREARMS].root, hero.parts()[FOREARMS + 1].root], [RELAXED as u32, RELAXED as u32 + 1]);
+        let act = Act::Strike { t: 0.1, forward: -BACK, side: RIGHT };
+        hero.animate(1.0 / 60.0, &player, (0.0, 0.0), act, None, &terrain);
+        assert_eq!([hero.parts()[FOREARMS].root, hero.parts()[FOREARMS + 1].root], [FOREARMS as u32, FOREARMS as u32 + 1]);
     }
 
     #[test]
