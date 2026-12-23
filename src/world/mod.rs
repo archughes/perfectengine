@@ -14,6 +14,7 @@ pub mod collide;
 pub mod doodads;
 pub mod gpu;
 pub mod hero;
+pub mod holes;
 pub mod noise;
 pub mod play;
 pub mod player;

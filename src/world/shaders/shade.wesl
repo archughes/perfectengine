@@ -121,18 +121,59 @@ fn light_cloud(s: Surface) -> vec3<f32> {
     let direction = normalize(s.position - view.position.xyz);
     let thin = s.albedo.r;
     let ice = s.albedo.b;
+    // Close by the puffs show some grain, which drifts along with them.
+    var grain = 1.0;
+    let distance = length(s.position - view.position.xyz);
+    if (distance < 700.0 && ice < 0.2) {
+        let p = s.position - vec3<f32>(globals.wind.x, 0.0, globals.wind.y) * 7.0 * globals.wind.w;
+        grain += 0.55 * fbm2(vec2<f32>(p.x + 0.6 * p.y, p.z - 0.7 * p.y) * 0.03, 3, 245u) * (1.0 - smoothstep(250.0, 700.0, distance));
+    }
     // Starting a little way out, or every puff would shade itself.
     let open = mix(cloud_shadow(s.position + l * 110.0), 1.0, max(ice, 0.6 * thin));
     let wrapped = mix(smoothstep(-0.7, 1.0, dot(s.normal, l)), 0.7, ice);
     let toward = dot(direction, l);
     let forward = 0.1 / pow(1.3 - 1.2 * toward, 1.5);
     let edge = pow(1.0 - abs(dot(s.normal, direction)), 3.0);
-    let direct = 0.36 * wrapped * open * mix(0.45, 1.0, s.ao) + 0.035 * s.ao
+    // Next to nothing reaches the bottom of a hole.
+    let direct = 0.36 * wrapped * open * grain * mix(0.45, 1.0, s.ao) * smoothstep(-0.05, 0.09, s.ao) + 0.035 * s.ao
         + forward * mix(0.025 + 0.6 * edge, 0.9, thin * thin) * mix(0.4, 1.0, open);
     // From up there the ground is as blue as the distance.
     let below = ambient[2].rgb * 0.5 + ambient[3].rgb * 0.3;
-    let around = mix(ambient_light(s.normal) / PI, below, smoothstep(0.3, -0.7, s.normal.y)) * mix(0.45, 1.05, s.ao);
+    let around = mix(ambient_light(s.normal) / PI, below, smoothstep(0.3, -0.7, s.normal.y)) * mix(0.45, 1.05, s.ao) * mix(0.45, 1.0, smoothstep(0.0, 0.09, s.ao));
     return globals.light_color.rgb * direct + around;
+}
+
+// How far a point is from the nearest hole in the clouds, in radii.
+fn hole_distance(p: vec3<f32>) -> f32 {
+    var ratio = 1.0e6;
+    for (var i = 1u; i < u32(globals.vapour.y); i++) {
+        if (globals.holes[i * 3u + 1u].z > 0.0) {
+            let a = globals.holes[i * 3u - 3u];
+            let b = globals.holes[i * 3u];
+            let ab = b.xyz - a.xyz;
+            let t = clamp(dot(p - a.xyz, ab) / max(dot(ab, ab), 0.01), 0.0, 1.0);
+            ratio = min(ratio, length(p - a.xyz - ab * t) / max(mix(a.w, b.w, t), 0.05));
+        }
+    }
+    return ratio;
+}
+
+// Inside a cloud everything drowns in white after a few dozen metres, except
+// along a hole.
+fn white_out(origin: vec3<f32>, direction: vec3<f32>, distance: f32, color: vec3<f32>, noise: f32) -> vec3<f32> {
+    let far = min(distance, 160.0);
+    var depth = 0.0;
+    var previous = 0.0;
+    for (var i = 1; i <= 6; i++) {
+        let next = far * f32(i * i) / 36.0;
+        depth += (next - previous) * smoothstep(0.7, 1.25, hole_distance(origin + direction * mix(previous, next, noise)));
+        previous = next;
+    }
+    let l = globals.light_direction.xyz;
+    let open = cloud_shadow(origin + l * 60.0);
+    let glow = globals.light_color.rgb * open * (0.13 + 0.05 * direction.y + 0.12 * pow(max(dot(direction, l), 0.0), 6.0));
+    let white = glow + mix(ambient[3].rgb, ambient[2].rgb, 0.5 + 0.5 * direction.y) * 0.75;
+    return mix(white, color, exp(-depth * globals.vapour.x / 30.0));
 }
 
 fn sky_radiance(direction: vec3<f32>) -> vec3<f32> {
@@ -867,6 +908,9 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
     } else {
         let veil = haze(origin, direction, distance, noise);
         color = color * veil.through + veil.light;
+    }
+    if (globals.vapour.x > 0.0) {
+        color = white_out(origin, direction, distance, color, noise);
     }
     if (globals.sun_direction.y < 0.45) {
         color += lamp_glow(origin, direction, distance);

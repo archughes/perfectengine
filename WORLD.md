@@ -68,6 +68,7 @@ cargo run --release --bin world -- scene=grow age=0.02..1 orbit=0..70 frames=120
 - **Garden** (`props.rs`). Flower borders and round beds, planted flower by flower in drill rows inside clipped box hedges.
 - **Rocks, ruin and lanterns** (`props.rs`). The ruin is CSG built with the engine's own `FieldProgram`. The teapot is `mesh_output.msh`.
 - **Clouds** (`clouds.rs`). Ten surfel assets: heaped cumulus, sheets of ripples and streaks of ice. A few hundred copies drift with the wind.
+- **Holes in the clouds** (`holes.rs`, `shaders/holes.wesl`). Flying through a cloud leaves a trail of up to 24 points that drifts with it. The shaders push the puffs near the trail aside, in the picture and in the cloud shadow map, and add loose vapour along it. A hole is 6 m to 40 m in radius, depending on speed, and closes after about half a minute. `study=pierce` films one.
 - **Forest** (`scatter.rs`). Placement follows height, slope, moisture and light, so willows line wet ground and spruces climb.
 
 ## Character, collisions and cutting

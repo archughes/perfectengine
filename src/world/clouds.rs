@@ -9,6 +9,7 @@ use std::f32::consts::TAU;
 
 use crate::geometry::implicit::Vec3;
 use super::asset::{Material, Shape, SourceSurfel, SurfelAsset};
+use super::holes::Body;
 use super::noise::{fbm2, fbm3, hash3, smoothstep, value3, Rng};
 use super::parallel_map;
 use super::props::sample_shell;
@@ -21,10 +22,31 @@ pub const MAX_CLOUDS: usize = SHEETS[0].count() + SHEETS[1].count() + SHEETS[2].
 /// Height of the flat undersides of the lowest clouds.
 pub const BASE: f32 = 700.0;
 
+/// The most clouds whose insides are drawn at once.
+pub const MAX_FILLINGS: usize = 8;
+
 /// Root clusters of the shapes a sky is put together from, one list per sheet:
 /// cumulus, mackerel ripples, cirrus.
 #[derive(Clone, Debug, Default)]
-pub struct Shapes(pub [Vec<u32>; 3]);
+pub struct Shapes {
+    pub roots: [Vec<u32>; 3],
+    /// By root: what it is filled with, if anything, and where its surface is.
+    pub insides: Vec<(u32, Option<u32>, Body)>,
+}
+
+impl Shapes {
+    fn inside(&self, root: u32) -> Option<&(u32, Option<u32>, Body)> {
+        self.insides.iter().find(|inside| inside.0 == root)
+    }
+
+    pub fn body(&self, root: u32) -> Option<&Body> {
+        self.inside(root).map(|inside| &inside.2)
+    }
+
+    pub fn filling(&self, root: u32) -> Option<u32> {
+        self.inside(root)?.1
+    }
+}
 
 /// One layer of clouds. They stand on a square lattice that drifts with the
 /// wind and repeats itself around the camera.
@@ -66,12 +88,18 @@ fn cover(sheet: usize, environment: &Environment) -> f32 {
     (wish + (swing * mood - bias) * live).clamp(0.0, 1.0) * smoothstep(0.0, 0.05, wish)
 }
 
+/// Metres per second that a cloud moves with its sheet.
+pub fn drift(seed: u32, environment: &Environment) -> Vec3 {
+    let (sin, cos) = environment.wind_heading.sin_cos();
+    Vec3::new(cos, 0.0, sin) * SHEETS[(seed >> 16) as usize % SHEETS.len()].speed
+}
+
 /// Every cloud that can be seen from `eye` at this moment, in the order of
 /// their seeds, which never change hands.
 pub fn drifting(shapes: &Shapes, environment: &Environment, eye: Vec3) -> Vec<Instance> {
     let mut clouds = Vec::new();
     let (sin, cos) = environment.wind_heading.sin_cos();
-    for (index, (sheet, roots)) in SHEETS.iter().zip(&shapes.0).enumerate() {
+    for (index, (sheet, roots)) in SHEETS.iter().zip(&shapes.roots).enumerate() {
         let cover = cover(index, environment);
         if cover <= 0.0 || roots.is_empty() {
             continue;
@@ -120,16 +148,28 @@ pub fn drifting(shapes: &Shapes, environment: &Environment, eye: Vec3) -> Vec<In
     clouds
 }
 
-/// Builds every shape, tagged with the sheet it belongs to.
-pub fn assets(seed: u64) -> Vec<(usize, SurfelAsset)> {
+/// One shape of cloud, ready to be stored.
+pub struct Cloud {
+    pub sheet: usize,
+    pub shell: SurfelAsset,
+    /// Looser puffs for its inside, only drawn when that can be seen.
+    pub filling: Option<SurfelAsset>,
+    pub body: Body,
+}
+
+/// Builds every shape.
+pub fn assets(seed: u64) -> Vec<Cloud> {
     let jobs: Vec<(usize, u64)> = [6, 2, 2].iter().enumerate().flat_map(|(sheet, &count)| (0..count).map(move |index| (sheet, index))).collect();
     parallel_map(&jobs, |&(sheet, index)| {
         let seed = seed * 53 + index;
-        (sheet, match sheet {
-            0 => SurfelAsset::build("cumulus", cumulus(seed, index as f32 / 5.0)),
-            1 => SurfelAsset::build("mackerel", mackerel(seed)),
-            _ => SurfelAsset::build("cirrus", cirrus(seed)),
-        })
+        if sheet == 0 {
+            let (shell, filling, body) = cumulus(seed, index as f32 / 5.0);
+            let filling = Some(SurfelAsset::build("cloud filling", filling));
+            return Cloud { sheet, shell: SurfelAsset::build("cumulus", shell), filling, body };
+        }
+        let (name, puffs) = if sheet == 1 { ("mackerel", mackerel(seed)) } else { ("cirrus", cirrus(seed)) };
+        let body = Body::around(&puffs, 50.0);
+        Cloud { sheet, shell: SurfelAsset::build(name, puffs), filling: None, body }
     })
 }
 
@@ -158,8 +198,9 @@ fn blend(a: f32, b: f32, k: f32) -> f32 {
 }
 
 /// A heap: billows upon billows, on a flat bottom at y = 0. The first ones are
-/// low and ragged, the last ones tower.
-fn cumulus(seed: u64, build: f32) -> Vec<SourceSurfel> {
+/// low and ragged, the last ones tower. Returns its skin, what fills it, and
+/// where its surface is.
+fn cumulus(seed: u64, build: f32) -> (Vec<SourceSurfel>, Vec<SourceSurfel>, Body) {
     let mut rng = Rng::new(seed ^ 0xC0_0001);
     let length = rng.range(230.0, 330.0) + 90.0 * build;
     let count = 7 + rng.index(4);
@@ -246,7 +287,25 @@ fn cumulus(seed: u64, build: f32) -> Vec<SourceSurfel> {
             puffs.push(puff(out, facing, SPACING * rng.range(0.6, 1.4), faint, [0.12 + 0.38 * height, (open * 1.2).min(1.0), 0.0]));
         }
     }
-    puffs
+    let (low, high) = puffs.iter().fold((Vec3::ZERO, Vec3::ZERO), |(low, high), puff| (low.min(puff.position), high.max(puff.position)));
+    let body = Body::sample(low, high, 25.0, distance);
+    let mut filling = Vec::new();
+    const GAP: f32 = 23.0;
+    let steps = |low: f32, high: f32| (low / GAP) as i32..=(high / GAP) as i32;
+    for (x, y, z) in steps(low.x, high.x).flat_map(|x| steps(low.y, high.y).flat_map(move |y| steps(low.z, high.z).map(move |z| (x, y, z)))) {
+        let jitter = Vec3::new(rng.signed(), rng.signed(), rng.signed()) * 0.45;
+        let p = (Vec3::new(x as f32, y as f32, z as f32) + jitter) * GAP;
+        let depth = -body.distance(p);
+        // Denser and thinner stretches, or it would be a plain wall of white.
+        let dense = smoothstep(-0.45, 0.3, fbm3((p + shift) / 60.0, 2, 43));
+        if depth < 16.0 || rng.unit() > 0.35 + 0.65 * dense {
+            continue;
+        }
+        let up = Vec3::new(rng.signed() * 0.6, 1.0, rng.signed() * 0.6).normalized_or(Vec3::new(0.0, 1.0, 0.0));
+        let open = (0.35 + 0.65 * smoothstep(-0.05, 0.8, p.y / top)) * (1.0 - 0.35 * smoothstep(20.0, 90.0, depth));
+        filling.push(puff(p, up, GAP * rng.range(0.55, 1.15), 0.3 + 0.45 * dense, [0.2, open, 0.0]));
+    }
+    (puffs, filling, body)
 }
 
 /// Ripples: rows across the wind, which blows along x, torn into small tufts.
@@ -323,7 +382,7 @@ mod tests {
     use super::*;
 
     fn shapes() -> Shapes {
-        Shapes([vec![1, 2, 3], vec![4], vec![5, 6]])
+        Shapes { roots: [vec![1, 2, 3], vec![4], vec![5, 6]], insides: Vec::new() }
     }
 
     fn sky(cloudiness: f32, time: f32, eye: Vec3) -> Vec<Instance> {
@@ -345,7 +404,7 @@ mod tests {
 
     #[test]
     fn there_is_always_room_for_every_cloud() {
-        assert!(MAX_CLOUDS + super::super::renderer::MAX_PARTS <= super::super::renderer::MAX_LIVE);
+        assert!(MAX_CLOUDS + MAX_FILLINGS + super::super::renderer::MAX_PARTS <= super::super::renderer::MAX_LIVE);
         for step in 0..40 {
             let clouds = sky(1.0, step as f32 * 77.0, Vec3::new(step as f32 * 300.0, 50.0, 0.0));
             assert!(clouds.len() <= MAX_CLOUDS);
@@ -380,11 +439,14 @@ mod tests {
 
     #[test]
     fn shapes_are_light_and_the_heaps_have_flat_bottoms() {
-        for (sheet, asset) in assets(7) {
+        for Cloud { sheet, shell: asset, filling, body } in assets(7) {
             assert!((400..60_000).contains(&asset.source_count), "{}: {}", asset.name, asset.source_count);
             if sheet == 0 {
                 let root = asset.nodes[0];
                 assert!(root.origin[1] > -60.0 && root.bound_radius < 900.0);
+                let filling = filling.unwrap();
+                assert!((100..60_000).contains(&filling.source_count), "{}", filling.source_count);
+                assert!(body.distance(Vec3::new(0.0, 60.0, 0.0)) < -10.0 && body.distance(Vec3::new(0.0, -60.0, 0.0)) > 20.0);
             }
         }
     }

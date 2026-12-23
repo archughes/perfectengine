@@ -166,9 +166,11 @@ impl World {
         let pot = self.tea.map_or(0, |tea| tea.pot);
         let roots: Vec<u32> = parts.iter().map(|part| if part.is_empty() { pot } else { self.add_asset(part) }).collect();
         self.hero = Hero::new(std::array::from_fn(|part| roots[part]));
-        for (sheet, asset) in clouds::assets(seed) {
-            let root = self.add_asset(&asset);
-            self.clouds.0[sheet].push(root);
+        for cloud in clouds::assets(seed) {
+            let root = self.add_asset(&cloud.shell);
+            let filling = cloud.filling.map(|filling| self.add_asset(&filling));
+            self.clouds.roots[cloud.sheet].push(root);
+            self.clouds.insides.push((root, filling, cloud.body));
         }
         let (mut position, yaw) = self.start;
         position.y = self.terrain.surface(position.x, position.z).0;

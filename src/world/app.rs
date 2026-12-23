@@ -39,6 +39,8 @@ Character
   study=walk|run|sprint|jump|slash|face|rest  (at= and look= say where)
                       film her moving, up close: with frames=N movie=DIR;
                     view it from orbit=degrees
+  study=pierce      film her flying up through a cloud, and the hole she leaves
+                    (tour=a..b picks a part of it)
   tour=a..b         film the scripted tour between two moments (seconds):
                     tea, sword practice, a giant leap, a surge
                     and a flight
@@ -168,7 +170,7 @@ impl Options {
             if options.movie.is_none() {
                 return Err("study=MOVEMENT also needs movie=DIR and frames=N.".to_owned());
             }
-            if options.shot.is_some() || options.bench.is_some() || options.tour.is_some() {
+            if options.shot.is_some() || options.bench.is_some() || (options.tour.is_some() && options.study.as_deref() != Some("pierce")) {
                 return Err("study can't be combined with shot, bench or tour.".to_owned());
             }
         }
@@ -236,7 +238,7 @@ impl Options {
             "hero" => self.hero = switch(value)?,
             "wait" => self.wait = positive(value, 0.0, 600.0)?,
             "study" => match value {
-                "walk" | "run" | "sprint" | "jump" | "slash" | "face" | "rest" => (self.study, self.hero) = (Some(value.to_owned()), true),
+                "walk" | "run" | "sprint" | "jump" | "slash" | "face" | "rest" | "pierce" => (self.study, self.hero) = (Some(value.to_owned()), true),
                 _ => return Err(format!("unknown movement '{value}'")),
             },
             "tour" => {
@@ -377,8 +379,12 @@ async fn headless(options: &Options, world: &World) -> Result<(), String> {
     if let Some(frames) = options.bench {
         return benchmark(options, world, &mut renderer, frames);
     }
+    if options.study.as_deref() == Some("pierce") {
+        let (tour, length) = Tour::pierce(world, &options.environment(0.0, 10.0)).ok_or("there is no cloud to fly through; try clouds=0.5")?;
+        return film_tour(options, world, &mut renderer, tour, options.tour.unwrap_or(Sweep(0.0, length)));
+    }
     if let Some(span) = options.tour {
-        return film_tour(options, world, &mut renderer, span);
+        return film_tour(options, world, &mut renderer, Tour::new(world), span);
     }
     if let Some(motion) = &options.study {
         return film_study(options, world, &mut renderer, motion);
@@ -501,6 +507,7 @@ fn film_study(options: &Options, world: &World, renderer: &mut WorldRenderer, mo
         let camera = Camera::looking_at(middle + away, middle, options.fov.unwrap_or(42.0));
         let time = 10.0 + step as f32 / 60.0;
         play.wildlife.sense(&options.environment(t, time), &camera);
+        play.part_clouds(&options.environment(t, time), world);
         renderer.apply(&play.edits());
         let encoder = renderer.render(&camera, &options.environment(t, time), &play.live(world, &camera, time, true), false);
         renderer.submit(encoder);
@@ -515,14 +522,19 @@ fn film_study(options: &Options, world: &World, renderer: &mut WorldRenderer, mo
 
 /// Plays the scripted tour, rendering every simulation step from shortly
 /// before `span` so that temporal filtering and motion look as they do live.
-fn film_tour(options: &Options, world: &World, renderer: &mut WorldRenderer, span: Sweep) -> Result<(), String> {
-    let mut tour = Tour::new(world);
+fn film_tour(options: &Options, world: &World, renderer: &mut WorldRenderer, mut tour: Tour, span: Sweep) -> Result<(), String> {
     tour.play.player.sea = options.environment(0.0, 0.0).sea_level();
+    let mut seen = Vec3::ZERO;
     let mut advance = |renderer: Option<&mut WorldRenderer>| {
         let camera = tour.advance(world);
         let t = ((tour.clock() - span.0) / (span.1 - span.0).max(1.0e-6)).clamp(0.0, 1.0);
+        let time = 10.0 + tour.clock();
+        tour.play.part_clouds(&options.environment(t, time), world);
         if let Some(renderer) = renderer {
-            let time = 10.0 + tour.clock();
+            // Nothing of the last picture is of use after a jump.
+            if (camera.position - std::mem::replace(&mut seen, camera.position)).length() > 30.0 {
+                renderer.cut();
+            }
             tour.play.wildlife.sense(&options.environment(t, time), &camera);
             renderer.apply(&tour.play.edits());
             let live = tour.play.live(world, &camera, time, true);
@@ -887,6 +899,7 @@ async fn interactive(options: &Options, world: &World) -> Result<(), String> {
         }
         play.player.sea = environment.sea_level();
         play.wildlife.sense(&environment, &camera);
+        play.part_clouds(&environment, world);
         let view = play.update(step, &controls, world);
         camera = if following { view } else { free };
         renderer.apply(&play.edits());
