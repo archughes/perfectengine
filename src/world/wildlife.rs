@@ -2015,7 +2015,8 @@ impl Deer {
             let rate = if bolting { 4.2 } else { 1.3 };
             let turned = (off * ease(5.0)).clamp(-rate * TICK, rate * TICK);
             self.yaw = (self.yaw + turned).rem_euclid(TAU);
-            self.lean += (turned / TICK * self.speed / GRAVITY * 0.5 - self.lean) * ease(6.0);
+            let tilt = (turned / TICK * self.speed / GRAVITY * 0.5).clamp(-0.32, 0.32);
+            self.lean += (tilt - self.lean) * ease(6.0);
         } else {
             self.lean *= 1.0 - ease(6.0);
         }
@@ -2142,7 +2143,9 @@ impl Deer {
             hoof = flat(hoof) * (0.62 * self.size / aside.max(1.0e-3)).min(1.0) + UP * hoof.y.min(-0.32 * self.size);
             let wanted = (joint + hoof).lerp(slack, smoothstep(0.0, 0.6, fall));
             // Knees bend forwards and hocks backwards, wherever the leg points.
-            let hinge = rotate(body.turn, if leg < 2 { RIGHT } else { -RIGHT });
+            // The hinge ignores the lean: lined up with the leg, it would flip.
+            let level = attitude(self.yaw, 0.0, 1.42 * fall * self.fall.1.x);
+            let hinge = rotate(level, if leg < 2 { RIGHT } else { -RIGHT });
             let (knee, foot) = reach(joint, wanted, lengths.0 * self.size, lengths.1 * self.size, hinge.cross(wanted - joint));
             let front = rotate(body.turn, -BACK);
             out.push(moving(parts[0], joint, hang(joint, knee, front), self.size));
