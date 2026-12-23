@@ -11,3 +11,7 @@ pub mod operations;
 #[allow(dead_code)]
 #[path = "../../graphics/surfel_renderer.rs"]
 pub mod surfel_renderer;
+
+#[allow(dead_code)]
+#[path = "../../graphics/brdf.rs"]
+pub mod brdf;

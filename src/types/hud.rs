@@ -102,7 +102,8 @@ impl HudState {
         let visible_rows = self.options.len().min(12);
         let maximum_offset = self.options.len().saturating_sub(visible_rows);
         if delta < 0 {
-            self.scroll_offset = self.scroll_offset
+            self.scroll_offset = self
+                .scroll_offset
                 .saturating_add(delta.unsigned_abs() as usize)
                 .min(maximum_offset);
         } else {
@@ -142,7 +143,6 @@ mod tests {
         assert_eq!(state.selected_index, 1);
         assert!(!state.dropdown_open);
     }
-
 
     #[test]
     fn first_dropdown_row_can_be_selected_after_switching_scenes() {
