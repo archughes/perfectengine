@@ -196,6 +196,17 @@ impl Gpu {
         entry_point: &str,
         layouts: &[&wgpu::BindGroupLayout],
     ) -> wgpu::ComputePipeline {
+        self.kernel_with(module, entry_point, layouts, &[])
+    }
+
+    /// A kernel with some of its `override` constants set.
+    pub fn kernel_with(
+        &self,
+        module: &wgpu::ShaderModule,
+        entry_point: &str,
+        layouts: &[&wgpu::BindGroupLayout],
+        constants: &[(&str, f64)],
+    ) -> wgpu::ComputePipeline {
         let layout = self.device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some(entry_point),
             bind_group_layouts: layouts,
@@ -207,6 +218,7 @@ impl Gpu {
             module,
             entry_point: Some(entry_point),
             compilation_options: wgpu::PipelineCompilationOptions {
+                constants,
                 // Every workgroup variable here is written before it is read.
                 zero_initialize_workgroup_memory: false,
                 ..Default::default()

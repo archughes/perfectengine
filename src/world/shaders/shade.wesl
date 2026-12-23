@@ -30,6 +30,11 @@ import super::tidepool::{pool_calm, pool_level};
 // Where a reflected ray is taken to meet the clouds.
 const CLOUD_HEIGHT = 900.0;
 
+// Quality: whether the haze has shadows in it, and whether water and polished
+// things mirror more than the sky.
+override SHAFTS: bool = true;
+override REFLECTIONS: bool = true;
+
 fn shadow_texel(cascade: u32, at: vec2<i32>) -> f32 {
     let size = i32(cascades[cascade].size.x);
     let p = clamp(at, vec2<i32>(0), vec2<i32>(size - 1));
@@ -601,7 +606,11 @@ fn haze(origin: vec3<f32>, direction: vec3<f32>, distance: f32, noise: f32) -> H
         previous = next;
         let local = density * exp(-max(p.y, 0.0) * falloff);
         let segment = exp(-local * step);
-        let sun = globals.light_color.rgb * phase * sun_visibility(p, vec3<f32>(0.0), 0.0, 0.0);
+        var open = 0.7;
+        if (SHAFTS) {
+            open = sun_visibility(p, vec3<f32>(0.0), 0.0, 0.0);
+        }
+        let sun = globals.light_color.rgb * phase * open;
         light += through * (1.0 - segment) * (sun + skylight);
         through *= segment;
     }
@@ -667,6 +676,9 @@ fn wave_normal(water: vec3<f32>, xz: vec2<f32>, distance: f32) -> vec3<f32> {
 // Screen-space reflection against the depth buffer, coloured by last frame.
 // Nothing below `lowest` counts: it lies under water.
 fn reflect_scene(origin: vec3<f32>, direction: vec3<f32>, lowest: f32, noise: f32) -> vec4<f32> {
+    if (!REFLECTIONS) {
+        return vec4<f32>(0.0);
+    }
     var travel = 0.6;
     var previous = 0.0;
     for (var i = 0; i < 26; i++) {

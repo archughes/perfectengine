@@ -97,6 +97,8 @@ struct GlobalUniform {
     pools: [[f32; 4]; tidepool::MAX_POOLS],
     /// Hull position (w: present), its turn, the blade tips, drift and splash.
     boat: [[f32; 4]; 4],
+    /// Share of the snowflakes and the spray.
+    detail: [f32; 4],
 }
 
 unsafe impl bytemuck::Zeroable for GlobalUniform {}
@@ -193,6 +195,19 @@ pub struct Quality {
     pub shadows: bool,
     pub grass: bool,
     pub temporal: bool,
+    /// Share of the distance that grass is drawn to.
+    pub grass_distance: f32,
+    /// Frames from one drawing of the near shadows to the next. Those further
+    /// away wait longer in proportion.
+    pub shadow_every: u32,
+    /// Lanterns and fireflies that give light, nearest first.
+    pub lamps: u32,
+    /// Shadows in the haze.
+    pub shafts: bool,
+    /// The scene in water and polished things; without it, only the sky.
+    pub reflections: bool,
+    /// Share of the snowflakes and of the spray.
+    pub flakes: f32,
 }
 
 impl Quality {
@@ -204,6 +219,10 @@ impl Quality {
     /// For older GPUs.
     pub fn low() -> Self {
         Self { lod_pixels: 1.7, shadow_resolution: 1024, shadow_lod_pixels: 5.0, ..Self::default() }
+    }
+
+    pub fn medium() -> Self {
+        Self { lod_pixels: 1.3, shadow_resolution: 1280, shadow_lod_pixels: 4.5, ..Self::default() }
     }
 
     /// For those that can't keep up with that either.
@@ -223,6 +242,12 @@ impl Default for Quality {
             shadows: true,
             grass: true,
             temporal: true,
+            grass_distance: 1.0,
+            shadow_every: 1,
+            lamps: MAX_LIGHTS as u32,
+            shafts: true,
+            reflections: true,
+            flakes: 1.0,
         }
     }
 }
@@ -345,6 +370,8 @@ struct Kernels {
     sky_lut: wgpu::ComputePipeline,
     sky_ambient: wgpu::ComputePipeline,
     shade: [wgpu::ComputePipeline; 3],
+    /// What `shade` is made from again when shafts or reflections change.
+    shade_module: wgpu::ShaderModule,
     temporal: wgpu::ComputePipeline,
     bloom_down: wgpu::ComputePipeline,
     bloom_up: wgpu::ComputePipeline,
@@ -505,7 +532,7 @@ impl WorldRenderer {
     pub fn new(gpu: Gpu, world: &World, width: u32, height: u32, quality: Quality) -> Result<Self, String> {
         let quality = quality.rounded();
         let layouts = create_layouts(&gpu);
-        let kernels = create_kernels(&gpu, &layouts);
+        let kernels = create_kernels(&gpu, &layouts, &quality);
         let copyable = wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST;
         let globals = gpu.buffer("World Globals", size_of::<GlobalUniform>() as u64, copyable);
         let views = gpu.buffer("World Views", UNIFORM_STRIDE * (2 + CASCADES as u64), copyable);
@@ -618,7 +645,11 @@ impl WorldRenderer {
         if quality.shadows != self.quality.shadows {
             self.cut();
         }
+        let relight = (quality.shafts, quality.reflections) != (self.quality.shafts, self.quality.reflections);
         self.quality = quality;
+        if relight {
+            self.kernels.shade = shade_kernels(&self.gpu, &self.layouts, &self.kernels.shade_module, &self.quality);
+        }
         if rebuild {
             let (width, height) = self.size();
             self.rebuild_targets(width, height)?;
@@ -802,7 +833,7 @@ impl WorldRenderer {
             sun_direction: xyzw(sun, night),
             wind: [cos, sin, environment.wind, environment.time],
             terrain: self.scene.terrain,
-            ground: [environment.sea_level(), self.scene.grass_distance, look.snow, look.leaves],
+            ground: [environment.sea_level(), self.scene.grass_distance * self.quality.grass_distance, look.snow, look.leaves],
             season: [look.autumn, look.spring, environment.cloudiness, environment.fog],
             counts: [self.instance_count(), self.scene.root_tiles, self.frame, self.debug as u32],
             hero,
@@ -811,17 +842,22 @@ impl WorldRenderer {
             shock: live.shock.unwrap_or([0.0, 1.0e6, 0.0, 0.0]),
             bound_levels: self.scene.bound_levels,
             hzb_levels: self.targets.hzb_levels,
-            lights: std::array::from_fn(|index| live.lights.get(index).copied().unwrap_or([0.0; 4])),
+            lights: std::array::from_fn(|index| match live.lights.get(index) {
+                Some(light) if index < self.quality.lamps as usize => *light,
+                _ => [0.0; 4],
+            }),
             pools: self.scene.pools,
             boat: live.boat,
+            detail: [self.quality.flakes, 0.0, 0.0, 0.0],
         };
         for cascade in 0..CASCADES {
-            // The nearest is always fresh; the others take turns.
+            // The nearest comes most often; the others take turns.
+            let every = self.quality.shadow_every;
             let due = match cascade {
-                0 => true,
-                1 => self.frame.is_multiple_of(2),
-                CLOUD_CASCADE => self.frame % FAR_CASCADE_INTERVAL == 5,
-                _ => self.frame % FAR_CASCADE_INTERVAL == 1,
+                0 => self.frame.is_multiple_of(every),
+                1 => self.frame % (2 * every) == every / 2,
+                CLOUD_CASCADE => self.frame % (FAR_CASCADE_INTERVAL * every) == 6 * every - 1,
+                _ => self.frame % (FAR_CASCADE_INTERVAL * every) == 2 * every - 1,
             };
             self.cascade_dirty[cascade] = due || self.previous.is_none() || self.cascade_stale;
             if self.cascade_dirty[cascade] {
@@ -918,7 +954,7 @@ impl WorldRenderer {
                     | if index == 0 && self.quality.grass { VIEW_GRASS } else { 0 }
                     // Only a cascade drawn afresh for every view may leave out
                     // what this one can't see; the others outlive a turn.
-                    | if index == 0 { VIEW_SWEEP } else { 0 }
+                    | if index == 0 && self.quality.shadow_every == 1 { VIEW_SWEEP } else { 0 }
                     | if index == CLOUD_CASCADE { VIEW_CLOUDS } else { 0 },
                 offset,
                 self.scene.scenery + self.parts.len() as u32,
@@ -1490,7 +1526,18 @@ fn create_layouts(gpu: &Gpu) -> Layouts {
     }
 }
 
-fn create_kernels(gpu: &Gpu, layouts: &Layouts) -> Kernels {
+/// Lighting for surfaces, water and air. What a quality leaves out is left out
+/// of the code: a question asked in every pixel costs time, and changes how
+/// the rest is rounded.
+fn shade_kernels(gpu: &Gpu, layouts: &Layouts, shade: &wgpu::ShaderModule, quality: &Quality) -> [wgpu::ComputePipeline; 3] {
+    let constants = |entry: &str| match entry {
+        "air" => ("SHAFTS", f64::from(u8::from(quality.shafts))),
+        _ => ("REFLECTIONS", f64::from(u8::from(quality.reflections))),
+    };
+    ["surfaces", "water", "air"].map(|entry| gpu.kernel_with(shade, entry, &[&layouts.shade], &[constants(entry)]))
+}
+
+fn create_kernels(gpu: &Gpu, layouts: &Layouts, quality: &Quality) -> Kernels {
     let traverse = gpu.module("World Traversal", include_wesl!("world_traverse"));
     let splat32 = gpu.module("World Splat (32-bit)", include_wesl!("world_splat_32"));
     let hzb = gpu.module("World Depth Pyramid", include_wesl!("world_hzb"));
@@ -1520,7 +1567,8 @@ fn create_kernels(gpu: &Gpu, layouts: &Layouts) -> Kernels {
         resolve_sea: gpu.kernel(&resolve, "resolve_sea", &[&layouts.scene, &layouts.resolve_sea]),
         sky_lut: gpu.kernel(&sky, "build_lut", &[&layouts.sky_lut]),
         sky_ambient: gpu.kernel(&sky, "build_ambient", &[&layouts.sky_ambient]),
-        shade: ["surfaces", "water", "air"].map(|entry| gpu.kernel(&shade, entry, &[&layouts.shade])),
+        shade: shade_kernels(gpu, layouts, &shade, quality),
+        shade_module: shade,
         temporal: gpu.kernel(&post, "temporal", &[&layouts.temporal]),
         bloom_down: gpu.kernel(&post, "bloom_down", &[&layouts.bloom_down]),
         bloom_up: gpu.kernel(&post, "bloom_up", &[&layouts.bloom_up]),
@@ -1885,7 +1933,7 @@ mod tests {
         assert_eq!(size_of::<ViewUniform>(), 13 * 16);
         assert_eq!(offset_of!(ViewUniform, size), 8 * 16);
         assert_eq!(offset_of!(ViewUniform, flags), 12 * 16);
-        assert_eq!(size_of::<GlobalUniform>(), (12 + 3 + HZB_LEVELS + MAX_LIGHTS + tidepool::MAX_POOLS + 4) * 16);
+        assert_eq!(size_of::<GlobalUniform>(), (12 + 3 + HZB_LEVELS + MAX_LIGHTS + tidepool::MAX_POOLS + 5) * 16);
         assert!(size_of::<ViewUniform>() as u64 <= UNIFORM_STRIDE);
     }
 

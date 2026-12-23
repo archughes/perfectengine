@@ -16,8 +16,9 @@ use super::terrain::Terrain;
 use super::tidepool::Pool;
 
 /// Everything that decides what a piece looks like.
-const SOURCES: [(&str, &[u8]); 18] = [
+const SOURCES: [(&str, &[u8]); 19] = [
     ("asset.rs", include_bytes!("asset.rs")),
+    ("boat.rs", include_bytes!("boat.rs")),
     ("cache.rs", include_bytes!("cache.rs")),
     ("clouds.rs", include_bytes!("clouds.rs")),
     ("collide.rs", include_bytes!("collide.rs")),

@@ -17,7 +17,7 @@ use super::collide::Shape;
 use super::gpu::Gpu;
 use super::play::{Play, Tour};
 use super::player::{Controls, Gait};
-use super::renderer::{DebugView, Environment, FrameStats, Live, Quality, WorldRenderer, OVERLAY_SIZE, STAGES};
+use super::renderer::{DebugView, Environment, FrameStats, Live, Quality, WorldRenderer, MAX_LIGHTS, OVERLAY_SIZE, STAGES};
 use super::scenes::{Scene, World};
 
 pub const USAGE: &str = "\
@@ -51,7 +51,7 @@ Output
   wait=SECONDS      let the animals live this long before the first image
   bench=N           time N headless frames
 Quality and debugging
-  preset=minimum|low|high|ultra
+  preset=minimum|low|medium|high|ultra
                     the lower, the faster; put it before other quality options
   scale=1.0         share of the window's width and height really drawn; the
                     rest is enlarged. Older GPUs lower it in full screen
@@ -277,13 +277,14 @@ impl Options {
                 self.quality = match value {
                     "minimum" => Quality::minimum(),
                     "low" => Quality::low(),
+                    "medium" => Quality::medium(),
                     "high" => Quality::default(),
                     "ultra" => Quality {
                         lod_pixels: 0.75,
                         shadow_resolution: 3072,
                         ..Quality::default()
                     },
-                    _ => return Err(format!("expected minimum, low, high or ultra, got '{value}'")),
+                    _ => return Err(format!("expected minimum, low, medium, high or ultra, got '{value}'")),
                 }
             }
             "scale" => (self.quality.scale, self.scaled) = (positive(value, 0.2, 1.0)?, true),
@@ -292,6 +293,12 @@ impl Options {
             "occlusion" => self.quality.occlusion_culling = switch(value)?,
             "shadows" => self.quality.shadows = switch(value)?,
             "grass" => self.quality.grass = switch(value)?,
+            "grass_distance" => self.quality.grass_distance = positive(value, 0.1, 1.0)?,
+            "shadow_every" => self.quality.shadow_every = integer(value, 1, 8)?,
+            "lamps" => self.quality.lamps = integer(value, 0, MAX_LIGHTS as u32)?,
+            "shafts" => self.quality.shafts = switch(value)?,
+            "reflections" => self.quality.reflections = switch(value)?,
+            "flakes" => self.quality.flakes = positive(value, 0.0, 1.0)?,
             "temporal" => self.quality.temporal = switch(value)?,
             "atomic64" => self.atomic64 = switch(value)?,
             "vsync" => self.vsync = switch(value)?,

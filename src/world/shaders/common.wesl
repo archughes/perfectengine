@@ -95,6 +95,8 @@ struct Globals {
     boat_turn: vec4<f32>,
     blades: vec4<f32>,
     boat_motion: vec4<f32>,
+    // Share of the snowflakes and the spray that is drawn.
+    detail: vec4<f32>,
 };
 
 struct ClusterNode {

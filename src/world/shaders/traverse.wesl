@@ -325,7 +325,16 @@ fn shed(index: u32) {
     }
 }
 
+// Lower quality leaves out some cells of snow and spray, always the same ones.
+fn left_out(cell: vec3<i32>) -> bool {
+    let own = hash_u32(bitcast<u32>(cell.x) + hash_u32(bitcast<u32>(cell.y) + hash_u32(bitcast<u32>(cell.z))));
+    return f32(own & 0xffffu) >= globals.detail.x * 65536.0;
+}
+
 fn process_snow(entry: vec2<u32>) {
+    if (left_out(vec3<i32>(snow_corner(entry.y)))) {
+        return;
+    }
     let center = (vec3<f32>(snow_corner(entry.y)) + 0.5) * SNOW_CELL + snow_drift(globals.wind.w);
     if (!cull(entry, center, SNOW_CELL * 0.9 + 0.25)) {
         push_visible(entry);
@@ -334,6 +343,9 @@ fn process_snow(entry: vec2<u32>) {
 
 fn process_spray(index: u32) {
     let corner = vec2<i32>(floor(view.position.xz / SPRAY_CELL)) + vec2<i32>(vec2<u32>(index % SPRAY_SIDE, index / SPRAY_SIDE)) - i32(SPRAY_SIDE / 2u);
+    if (left_out(vec3<i32>(corner, 0))) {
+        return;
+    }
     let middle = (vec2<f32>(corner) + 0.5) * SPRAY_CELL;
     let depth = globals.ground.x - terrain_base(middle).x;
     let center = vec3<f32>(middle.x, globals.ground.x + 1.0, middle.y);
