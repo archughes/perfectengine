@@ -11,6 +11,7 @@ pub mod asset;
 pub mod camera;
 pub mod clouds;
 pub mod collide;
+pub mod doodads;
 pub mod gpu;
 pub mod hero;
 pub mod noise;
