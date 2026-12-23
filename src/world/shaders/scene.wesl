@@ -735,7 +735,9 @@ fn grass_blade(entry: vec2<u32>, blade: u32) -> Blade {
     }
     let ground = terrain_surface(xz, 0.04);
     let distance = length(vec3<f32>(xz.x, ground.x, xz.y) - globals_eye());
-    let fade = 1.0 - smoothstep(0.55, 1.0, distance / globals.ground.y);
+    // Nothing grows where somebody has been digging.
+    let dug = sand_at(xz);
+    let fade = (1.0 - smoothstep(0.55, 1.0, distance / globals.ground.y)) * step(abs(dug.ground.x), 0.05) * step(dug.open, 0.5);
     let tuft = 0.5 + 0.5 * noise2(xz * 0.55, 90u).x;
     // Thin turf is short turf: a lawn is a meadow with less grass on it. Dune
     // grass is thin too, but stands tall.

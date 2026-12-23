@@ -812,7 +812,10 @@ impl Tools {
                 self.knock(at, 0.16, terrain);
                 let soft = self.softness(terrain, at);
                 self.lifted = self.cut(terrain, at, 0.2 + 0.045 * soft, 0.085 + 0.045 * soft);
-                let aside = at - side * 0.78 + rotate(quaternion(UP, -player.heading), BACK) * 0.12;
+                let back = rotate(quaternion(UP, -player.heading), BACK);
+                // Beside a heap that is high enough already.
+                let aside = [(0.78, 0.12), (1.12, 0.3), (0.9, -0.3), (1.3, -0.1), (1.5, 0.35)].map(|(out, behind)| at - side * out + back * behind)
+                    .into_iter().min_by_key(|spot| (terrain.sand.offset(spot.x, spot.z).max(0.12) * 20.0) as i32).unwrap_or(at);
                 self.toss = if keep { self.parking[1].0 + UP * 0.2 } else { Vec3::new(aside.x, terrain.surface(aside.x, aside.z).0, aside.z) };
             }
             Job::Bore { slope, .. } => {
@@ -1447,7 +1450,8 @@ impl Script {
                 // With the sea on her left.
                 play.player.position = match study {
                     "castle" => damp_spot(at, play, &world.terrain),
-                    _ => at - Vec3::new(-gz, 0.0, gx).normalized_or(UP) * 5.0,
+                    // Up the beach, clear of what the tide left.
+                    _ => at + Vec3::new(gx, 0.0, gz).normalized_or(UP) * 5.0,
                 };
                 play.face(gx.atan2(-gz) - FRAC_PI_2, world);
                 if let Some((foot, heading)) = steepest_bank(at, play.player.sea, &world.terrain).filter(|_| study == "tunnel") {
