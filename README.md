@@ -12,7 +12,7 @@ A procedural island with growing trees, seasons, weather and a day-night cycle, 
 
 <img src="./docs/world/summer.jpg" alt="Morning in the glade: an oak, a ruin, lanterns and birches in light shafts">
 
-See [WORLD.md](WORLD.md) for controls, scenes, how it works and measurements.
+The world is playable: you are Argent, a silver android swordswoman who can walk, fly, cut things with her sword and take tea in the glade. [WORLD.md](WORLD.md) has the controls, scenes, how it works and measurements.
 
 ## Original engine
 

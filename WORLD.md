@@ -28,7 +28,7 @@ You are Argent, a silver android swordswoman. You start in a glade beside a form
 | Left click | cut whatever is in reach; keep clicking for a three-cut combination |
 | Right click | throw the cut up to 26 m |
 | `Q` | dash |
-| `E` | take tea, at the red umbrella. For 90 seconds afterwards she runs 25% faster |
+| `E` | take tea, at the red umbrella. For 90 seconds afterwards she runs 25% faster, the boost fading over the last four |
 | `R` | start over with everything mended |
 | `B` | free camera |
 
@@ -45,6 +45,12 @@ To film the scripted tour (tea, sword practice, leap, surge, flight):
 
 ```
 cargo run --release --bin world -- tour=0..60 frames=1440 movie=frames
+```
+
+To film her moving up close, use `study=walk|run|sprint|jump|slash` with `frames=N movie=DIR`. `orbit=` sets the angle around her:
+
+```
+cargo run --release --bin world -- study=run frames=240 movie=frames orbit=0..90
 ```
 
 `hour`, `season`, `wind`, `clouds`, `fog`, `age` and `orbit` accept ranges, so a film is one command:
@@ -64,7 +70,8 @@ cargo run --release --bin world -- scene=grow age=0.02..1 orbit=0..70 frames=120
 
 ## Character, collisions and cutting
 
-- **Argent** (`hero.rs`) is 26 ordinary surfel assets whose transforms change every frame. Walking is inverse kinematics driven by distance covered, so planted feet do not slide. Kimono, cape and hair are panels bent in the shader towards a damped pendulum. See-through cloth is dithered per pixel and resolved by the temporal filter.
+- **Argent** (`hero.rs`) is 33 parts (`PARTS`), each a surfel asset whose transform changes every frame. Walking is inverse kinematics driven by distance covered, so planted feet do not slide. Arms, head, and the hips' twist and sway are sprung, so they lag, overshoot and settle. Kimono, cape and hair are panels bent in the shader towards a damped pendulum. See-through cloth is dithered per pixel and resolved by the temporal filter.
+- **Face.** She blinks. Her lips, eyebrows and eyelids move to show how she feels (see `feeling`): pleased, worried, amused or squinting into the wind. In a great leap she somersaults once on the way up.
 - **Colliders** (`collide.rs`) are simple shapes on a uniform grid: capsules for limbs, star-shaped radius maps for rocks and the teapot, boxes for the pavilion, the ruin's own distance field. Leaves, bushes and flowers do not collide.
 - **Cutting** (`sunder.rs`) never edits surfels. A cut is a plane inside a sphere attached to an instance; the GPU drops what lies on the wrong side, and a second instance of the same asset draws the other half. The fallen half becomes a rigid body, and the exposed face is filled with wood rings or stone. 512 cuts can exist at once, after which the oldest are recycled.
 - **Falling leaves** are procedural surfels like the grass. They fall in autumn, blossom falls in spring, and struck trees shed at any time.
@@ -72,21 +79,24 @@ cargo run --release --bin world -- scene=grow age=0.02..1 orbit=0..70 frames=120
 ## How it stays fast
 
 1. **Cluster hierarchy** (`asset.rs`). Surfels are grouped 64 to a cluster. Four clusters merge into one parent of 64 larger surfels with the same total area, and so on up to a single root. Unlike triangle LODs, neighbouring clusters may use different levels without cracks, because surfels overlap instead of sharing edges.
-2. **GPU traversal** (`traverse.wesl`). Each frame walks the trees breadth-first with indirect dispatches and stops where surfels reach the target size in pixels.
-3. **Two-phase occlusion culling**. Clusters are tested against last frame's depth pyramid. Rejected ones are retested against this frame's, so nothing goes missing when the camera moves.
-4. **Stochastic simplification**. When a whole tree needs fewer than 16 surfels, a stable random subset of trees is drawn, enlarged to cover for the rest. Cost then grows with the logarithm of the view distance.
-5. **Visibility buffer** (`splat.wesl`). Depth and identity go into one 64-bit atomic. GPUs without those atomics get a two-pass 32-bit path. Shading happens once per pixel.
-6. **Shadow cascades** skip casters whose shadow cannot reach the view, and the widest cascade is redrawn every eighth frame.
+2. **Continuous detail** (`asset.rs`, `scene.wesl`). Between two tree levels the shader draws only part of each cluster, at least 16 surfels where it has them, and enlarges the ones it draws to keep the same area. Nothing extra is stored.
+3. **GPU traversal** (`traverse.wesl`). Each frame walks the trees breadth-first with indirect dispatches and stops where surfels reach the target size in pixels.
+4. **Two-phase occlusion culling**. Clusters are tested against last frame's depth pyramid. Rejected ones are retested against this frame's, so nothing goes missing when the camera moves.
+5. **Stochastic simplification**. When a whole tree needs fewer than 16 surfels, a stable random subset of trees is drawn, enlarged to cover for the rest. Cost then grows with the logarithm of the view distance.
+6. **Visibility buffer** (`splat.wesl`). Depth and identity go into one 64-bit atomic. On that path a surfel first reads the pixel and writes only if it would win, so most surfels never take exclusive access. GPUs without those atomics get a two-pass 32-bit path. Shading happens once per pixel.
+7. **Shadow cascades** (`renderer.rs`). Casters whose shadow cannot reach the view are skipped. The nearest cascade is redrawn every frame, the middle one every second frame, and the widest every eighth frame.
 
 A stored surfel takes 16 bytes.
 
 ## Lighting
 
-Single-scattering atmosphere, ray-marched clouds that also shade the ground, height fog with sun shafts, light through leaves, an analytic ray-traced sea with screen-space reflections, moonlight, stars, lanterns and fireflies. Ground-truth ambient occlusion, short contact shadows and caustics on the sea bed fill in what the shadow maps miss. Lanterns throw light through their windows in spokes. Temporal antialiasing, bloom, sun shafts, local exposure and AgX tone mapping finish the image.
+Single-scattering atmosphere, ray-marched clouds that also shade the ground, height fog with sun shafts, light through leaves, an analytic ray-traced sea with screen-space reflections, moonlight, stars, lanterns and fireflies.
+
+Clouds come in three layers: cumulus, a sheet of small ripples halfway up the sky, and high streaks of cirrus. The cloud cover wanders around the amount set by `clouds`, so a clear sky can gather clouds and lose them again. The sea has a long swell with sharpened crests, and a glitter path of facets that flash one at a time. Its reflections come from the screen and the sky. Ground-truth ambient occlusion, short contact shadows and caustics on the sea bed fill in what the shadow maps miss. Lanterns throw light through their windows in spokes. Temporal antialiasing, bloom, sun shafts, local exposure and AgX tone mapping finish the image.
 
 ## Measurements
 
-**These come from a software GPU**: llvmpipe, which runs Vulkan on the CPU, with four 2.3 GHz Xeon cores. They show how the work scales. They do not predict frame rates on a real GPU, where this has not been measured yet. Median frame times at 1280x720:
+**These come from a software GPU**: llvmpipe, which runs Vulkan on the CPU, with four 2.3 GHz Xeon cores. They show how the work scales. They do not predict frame rates on a real GPU, where this has not been measured yet. The tables are older than the continuous detail, shadow schedule, cloud, sea and character changes above, so their numbers may not match the current build. Median frame times at 1280x720:
 
 | Forest (`scene=stress:N`) | Virtual surfels | Clusters drawn | Frame |
 |---:|---:|---:|---:|
