@@ -529,7 +529,7 @@ const PERCH: f32 = 0.185;
 const CRUISE: f32 = 9.5;
 
 const WHITE: [f32; 3] = [0.78, 0.78, 0.76];
-const MANTLE: [f32; 3] = [0.33, 0.36, 0.41];
+const MANTLE: [f32; 3] = [0.22, 0.24, 0.28];
 const SOOT: [f32; 3] = [0.03, 0.03, 0.034];
 
 fn gull_body() -> Vec<SourceSurfel> {
@@ -551,8 +551,8 @@ fn gull_body() -> Vec<SourceSurfel> {
 
 fn gull_head() -> Vec<SourceSurfel> {
     let bill = |p: Vec3| {
-        let upper = capsule(p, Vec3::new(0.0, 0.0, -0.03), Vec3::new(0.0, -0.001, -0.077), 0.0115, 0.0068);
-        upper.min(capsule(p, Vec3::new(0.0, -0.003, -0.075), Vec3::new(0.0, -0.011, -0.086), 0.0066, 0.003))
+        let upper = capsule(p, Vec3::new(0.0, 0.0, -0.03), Vec3::new(0.0, -0.001, -0.088), 0.0135, 0.0078);
+        upper.min(capsule(p, Vec3::new(0.0, -0.003, -0.086), Vec3::new(0.0, -0.013, -0.098), 0.0076, 0.0034))
     };
     let shape = |p: Vec3| {
         let skull = ellipsoid(p, Vec3::new(0.0, 0.006, 0.0), Vec3::new(0.034, 0.036, 0.047));
@@ -562,9 +562,9 @@ fn gull_head() -> Vec<SourceSurfel> {
     sculpt(shape, Vec3::new(0.0, -0.04, 0.0), 0.15, 0.0062, |p, _| {
         let eye = Vec3::new(p.x.abs() - 0.031, p.y - 0.013, p.z + 0.018).length();
         if bill(p) < 0.0015 {
-            let spot = p.y < -0.004 && (-0.074..-0.058).contains(&p.z);
-            (if spot { [0.62, 0.05, 0.02] } else { [0.8, 0.5, 0.06] }, Material::Solid, 0.0)
-        } else if eye < 0.0075 {
+            let spot = p.y < -0.004 && (-0.086..-0.068).contains(&p.z);
+            (if spot { [0.5, 0.06, 0.03] } else { [0.72, 0.43, 0.07] }, Material::Solid, 0.0)
+        } else if eye < 0.0092 {
             (SOOT, Material::Metal, 0.0)
         } else {
             soft(WHITE)
@@ -577,7 +577,7 @@ fn gull_arm(side: f32) -> Vec<SourceSurfel> {
     feathered(
         ARM, 0.0072, side, 0.02, 0.07,
         |s| (0.055 + 0.045 * s, -0.1 + 0.025 * s),
-        |_, c, upper| if !upper { WHITE } else if c > 0.86 { WHITE } else { mix(MANTLE, [0.27, 0.3, 0.35], smoothstep(0.45, 0.7, c)) },
+        |_, c, upper| if !upper { WHITE } else if c > 0.86 { WHITE } else { mix(MANTLE, [0.17, 0.19, 0.225], smoothstep(0.45, 0.7, c)) },
     )
 }
 
@@ -597,6 +597,30 @@ fn gull_hand(side: f32) -> Vec<SourceSurfel> {
         if spot { WHITE } else { mix(plain, SOOT, dark) }
     };
     shrunk(feathered(HAND, 0.0072, side, 0.011, 0.05, edges, paint), HAND_SCALE)
+}
+
+/// Both wings folded: a rounded shell over the back that tapers into black
+/// tips, which cross above the tail. Shown instead of the spread ones.
+fn gull_folded() -> Vec<SourceSurfel> {
+    let wing = |p: Vec3, side: f32| {
+        let q = Vec3::new(p.x * side, p.y - 0.004 * side, p.z);
+        let shell = ellipsoid(q, Vec3::new(0.038, 0.016, -0.028), Vec3::new(0.043, 0.057, 0.122));
+        let middle = capsule(q, Vec3::new(0.034, 0.02, 0.0), Vec3::new(0.018, 0.028, 0.17), 0.05, 0.022);
+        let tip = capsule(q, Vec3::new(0.02, 0.027, 0.14), Vec3::new(-0.024, 0.043, 0.335), 0.024, 0.0045);
+        blend(blend(shell, middle, 0.03), tip, 0.02)
+    };
+    sculpt(|p| wing(p, 1.0).min(wing(p, -1.0)), Vec3::new(0.0, 0.02, 0.09), 0.27, 0.0066, |p, n| {
+        // Long feathers lie along the wing, one over the other.
+        let quill = ((p.y * 1.0 - p.z * 0.22 - p.x.abs() * 0.5) * 78.0).fract();
+        let line = smoothstep(0.02, 0.06, p.z) * smoothstep(0.16, 0.05, quill);
+        let mut color = mix(MANTLE, [0.14, 0.155, 0.185], line * 0.8);
+        // The pale edge of the inner feathers, then black with white tips.
+        let hem = smoothstep(0.085, 0.1, p.z) * smoothstep(0.15, 0.135, p.z);
+        color = mix(color, WHITE, hem.max(smoothstep(-0.55, -0.8, n.y) * smoothstep(0.16, 0.14, p.z)));
+        let dark = smoothstep(0.15, 0.158, p.z);
+        let spot = [0.236, 0.29].into_iter().any(|at| (p.z - at).abs() < 0.0035);
+        soft(if spot { WHITE } else { mix(color, SOOT, dark) })
+    })
 }
 
 fn gull_leg() -> Vec<SourceSurfel> {
@@ -659,7 +683,7 @@ impl Gull {
         Self {
             life: Life::Well,
             flock: index % FLOCKS,
-            size: rng.range(0.93, 1.1),
+            size: rng.range(1.12, 1.32),
             at: Vec3::ZERO,
             velocity: Vec3::ZERO,
             yaw: 0.0,
@@ -879,7 +903,7 @@ impl Gull {
         self.pitch *= 1.0 - ease(6.0);
         // Look about, take a few steps, pick something up.
         let mood = (here.time * 0.11 + self.orbit.0 * 3.0).sin();
-        let glance = ((here.time * 0.7 + self.orbit.1).sin() * 2.0).clamp(-1.0, 1.0) * 0.8;
+        let glance = ((here.time * 0.7 + self.orbit.1).sin() * 2.0).clamp(-1.0, 1.0) * 0.5;
         self.gaze += (if here.night { 0.0 } else { glance } - self.gaze) * ease(3.0);
         let walking = mood > 0.72 && !here.night;
         let pecking = (0.45..0.6).contains(&mood) && !here.night;
@@ -929,7 +953,12 @@ impl Gull {
         let lift = 0.13 + 0.62 * work * stroke - 0.5 * limp;
         let flex = lift - 0.24 + 0.1 * work + 0.52 * work * trail;
         let curl = -0.9 + 2.4 * work * -(self.beat - 0.5).cos() + if self.mode == Flight::Soar { 0.35 * self.bank.abs() } else { 0.0 };
-        for (index, side) in [(0, 1.0), (1, -1.0)] {
+        let shut = self.fold > 0.93 && limp <= 0.0;
+        if shut {
+            out.push(body.part(roots[7], Vec3::ZERO, [0.0, 0.0, 0.0, 1.0]));
+            out.extend([4, 3, 5].map(|part| Instance { flags: Instance::HIDDEN, ..body.part(roots[part], Vec3::ZERO, [0.0, 0.0, 0.0, 1.0]) }));
+        }
+        for (index, side) in [(0, 1.0), (1, -1.0)].into_iter().filter(|_| !shut) {
             let shoulder = Vec3::new(0.042 * side, 0.034, -0.055);
             let open = |angle: f32, sweep: f32| Vec3::new(side * angle.cos() * sweep.cos(), angle.sin(), sweep.sin());
             let over = |angle: f32| Vec3::new(-side * angle.sin(), angle.cos(), 0.0);
@@ -984,7 +1013,7 @@ const BELLY: f32 = 0.047;
 
 fn crab_paint(p: Vec3, normal: Vec3) -> ([f32; 3], Material, f32) {
     let speckle = fbm3(p * 90.0, 3, 5);
-    let shell = mix([0.2, 0.045, 0.022], [0.5, 0.15, 0.05], smoothstep(-0.25, 0.3, speckle));
+    let shell = mix([0.17, 0.05, 0.028], [0.4, 0.14, 0.06], smoothstep(-0.25, 0.3, speckle));
     let pale = smoothstep(-0.1, -0.7, normal.y);
     (mix(shell, [0.66, 0.5, 0.36], pale), Material::Solid, 0.0)
 }
@@ -1221,49 +1250,71 @@ const TOES: f32 = 0.062;
 const PERCHES: usize = 48;
 const GROVE: f32 = 26.0;
 
-/// Two kinds: a rusty-breasted brown one, and a blue and yellow one.
-fn finch_body(kind: usize) -> Vec<SourceSurfel> {
-    let bill = |p: Vec3| capsule(p, Vec3::new(0.0, 0.034, -0.062), Vec3::new(0.0, 0.031, -0.081), 0.0062, 0.0015);
-    let legs = |p: Vec3| capsule(Vec3::new(p.x.abs(), p.y, p.z), Vec3::new(0.013, -0.025, 0.012), Vec3::new(0.014, -TOES, 0.004), 0.004, 0.0026);
-    let shape = |p: Vec3| {
-        let trunk = ellipsoid(p, Vec3::ZERO, Vec3::new(0.031, 0.033, 0.05));
-        let head = ellipsoid(p, Vec3::new(0.0, 0.034, -0.042), Vec3::new(0.0235, 0.0235, 0.0265));
-        let t = ((p.z - 0.03) / 0.08).clamp(0.0, 1.0);
-        let notch = p.z - 0.118 + 0.014 * (1.0 - (p.x.abs() / 0.012).min(1.0));
-        let tail = (p.x.abs() - 0.011 - 0.007 * t).max((p.y - 0.004).abs() - 0.0038).max(notch).max(0.03 - p.z);
-        blend(blend(trunk, head, 0.022), tail * 0.9, 0.012).min(bill(p)).min(legs(p))
+/// Two kinds: a rusty-breasted brown one, and a blue and yellow one. In flight
+/// (not `perched`) the legs are drawn up out of sight.
+fn finch_body(kind: usize, perched: bool) -> Vec<SourceSurfel> {
+    let bill = |p: Vec3| {
+        let upper = capsule(p, Vec3::new(0.0, 0.041, -0.068), Vec3::new(0.0, 0.037, -0.09), 0.0068, 0.0012);
+        upper.min(capsule(p, Vec3::new(0.0, 0.037, -0.066), Vec3::new(0.0, 0.0352, -0.086), 0.005, 0.001))
     };
-    sculpt(shape, Vec3::new(0.0, 0.0, 0.02), 0.11, 0.0034, |p, n| {
-        let eye = Vec3::new(p.x.abs() - 0.0205, p.y - 0.038, p.z + 0.052).length();
-        if eye < 0.0044 {
+    let shape = |p: Vec3| {
+        let trunk = ellipsoid(p, Vec3::new(0.0, 0.0, 0.002), Vec3::new(0.03, 0.032, 0.05));
+        let head = ellipsoid(p, Vec3::new(0.0, 0.041, -0.047), Vec3::new(0.0238, 0.024, 0.027));
+        // A thin fan with a shallow fork.
+        let t = ((p.z - 0.035) / 0.095).clamp(0.0, 1.0);
+        let fork = p.z - 0.128 + 0.017 * (1.0 - (p.x.abs() / 0.02).min(1.0));
+        let sag = p.y - 0.004 + 9.0 * p.x * p.x * t;
+        let tail = (p.x.abs() - 0.0085 - 0.0165 * t * t).max(sag.abs() - 0.0025).max(fork).max(0.03 - p.z);
+        let rump = capsule(p, Vec3::new(0.0, 0.002, 0.03), Vec3::new(0.0, 0.004, 0.068), 0.021, 0.006);
+        blend(blend(blend(trunk, head, 0.017), rump, 0.02), tail * 0.85, 0.006).min(bill(p))
+    };
+    let mut surfels = sculpt(shape, Vec3::new(0.0, 0.0, 0.02), 0.115, 0.0032, |p, _| {
+        let eye = Vec3::new(p.x.abs() - 0.0205, p.y - 0.046, p.z + 0.058).length();
+        if eye < 0.0048 {
             return (SOOT, Material::Metal, 0.0);
         }
-        if legs(p) < 0.0006 && p.y < -0.031 {
-            return ([0.16, 0.1, 0.07], Material::Solid, 0.0);
-        }
         if bill(p) < 0.0008 {
-            return ([0.1, 0.085, 0.07], Material::Solid, 0.0);
+            return (if kind == 0 { [0.12, 0.09, 0.06] } else { [0.06, 0.06, 0.065] }, Material::Solid, 0.0);
         }
-        let (back, breast, belly, cap) = if kind == 0 {
-            ([0.13, 0.085, 0.05], [0.68, 0.2, 0.045], [0.6, 0.55, 0.47], [0.12, 0.08, 0.05])
+        let (back, breast, belly) = if kind == 0 {
+            ([0.14, 0.1, 0.065], [0.48, 0.17, 0.055], [0.5, 0.46, 0.4])
         } else {
-            ([0.1, 0.2, 0.26], [0.74, 0.58, 0.09], [0.76, 0.68, 0.3], [0.03, 0.13, 0.42])
+            ([0.13, 0.18, 0.15], [0.56, 0.47, 0.15], [0.58, 0.53, 0.32])
         };
-        let front = smoothstep(0.012, -0.03, p.z);
+        let front = smoothstep(0.014, -0.028, p.z);
         let under = smoothstep(0.012, -0.008, p.y - 0.25 * (-p.z - 0.02).max(0.0) - 0.012);
         let mut color = mix(back, mix(belly, breast, front), under);
-        if p.y > 0.043 && p.z < -0.02 {
-            color = cap;
-        } else if kind == 1 && p.z < -0.035 && p.y > 0.026 {
-            // White cheeks, and a dark line through the eye.
-            color = if (p.y - 0.0385).abs() < 0.0035 { SOOT } else { WHITE };
+        if p.z < -0.026 && p.y > 0.022 {
+            if kind == 0 {
+                // The red reaches up over the face, as far as the eye.
+                let face = smoothstep(-0.052, -0.06, p.z) * smoothstep(0.058, 0.052, p.y);
+                color = mix(back, breast, face.max(smoothstep(0.034, 0.026, p.y) * front));
+            } else if p.y > 0.0535 {
+                color = [0.07, 0.15, 0.3];
+            } else if p.y > 0.028 {
+                // White cheeks, and a dark line through the eye.
+                color = if (p.y - 0.046).abs() < 0.0028 { SOOT } else { [0.66, 0.66, 0.62] };
+            }
         }
-        if p.z > 0.05 {
-            color = mix(color, SOOT, 0.55);
+        if p.z > 0.066 {
+            let feather = ((p.x.abs() * 230.0).fract() - 0.5).abs() * 0.5;
+            color = mix(color, if kind == 0 { [0.075, 0.055, 0.04] } else { [0.06, 0.1, 0.16] }, 0.6 + feather);
         }
-        let shade = 1.0 + 0.12 * n.y;
-        soft(color.map(|c| c * shade))
-    })
+        soft(color)
+    });
+    if perched {
+        let toes = |p: Vec3| {
+            let q = Vec3::new(p.x.abs(), p.y, p.z);
+            let (hip, hock, foot) = (Vec3::new(0.012, -0.024, 0.006), Vec3::new(0.0125, -0.041, 0.0165), Vec3::new(0.0135, 0.0025 - TOES, 0.003));
+            let shank = capsule(q, hip, hock, 0.0052, 0.0019).min(capsule(q, hock, foot, 0.0016, 0.0015));
+            let grip = [Vec3::new(-0.005, -0.001, -0.012), Vec3::new(0.001, -0.001, -0.014), Vec3::new(0.007, -0.001, -0.011), Vec3::new(0.0, -0.001, 0.01)];
+            grip.into_iter().map(|toe| capsule(q, foot, foot + toe, 0.0014, 0.0009)).fold(shank, f32::min)
+        };
+        surfels.extend(sculpt(toes, Vec3::new(0.0, -0.043, 0.004), 0.032, 0.0013, |p, _| {
+            if p.y > -0.034 { soft(if kind == 0 { [0.4, 0.34, 0.28] } else { [0.5, 0.45, 0.25] }) } else { ([0.15, 0.1, 0.075], Material::Solid, 0.0) }
+        }));
+    }
+    surfels
 }
 
 fn finch_wing(kind: usize, side: f32) -> Vec<SourceSurfel> {
@@ -1273,7 +1324,7 @@ fn finch_wing(kind: usize, side: f32) -> Vec<SourceSurfel> {
         (front, front - 0.056 * (1.0 - s).powf(0.42) * (1.0 - 0.15 * s) - 0.004 - step)
     };
     feathered(FINCH_WING, 0.0036, side, 0.006, 0.07, edges, |s, c, upper| {
-        let (coat, bar, edge) = if kind == 0 { ([0.15, 0.1, 0.06], [0.62, 0.5, 0.36], [0.06, 0.045, 0.035]) } else { ([0.05, 0.16, 0.4], WHITE, [0.04, 0.07, 0.13]) };
+        let (coat, bar, edge) = if kind == 0 { ([0.14, 0.1, 0.066], [0.36, 0.28, 0.2], [0.065, 0.05, 0.038]) } else { ([0.075, 0.15, 0.26], [0.62, 0.63, 0.6], [0.05, 0.075, 0.11]) };
         if !upper {
             return mix(coat, [0.5, 0.48, 0.45], 0.7);
         }
@@ -1511,8 +1562,10 @@ impl Finch {
         let size = self.size * self.life.size();
         let body = Frame { at: self.at, turn: attitude(self.yaw, self.pitch, self.bank), scale: size };
         let start = out.len();
-        let kind = &roots[self.kind * 3..self.kind * 3 + 3];
-        out.push(body.part(kind[0], Vec3::ZERO, [0.0, 0.0, 0.0, 1.0]));
+        let kind = &roots[self.kind * 4..self.kind * 4 + 4];
+        // Legs come down just before landing.
+        let legs = self.sitting || limp > 0.0 || self.fright.0 <= 0.0 && (self.seat() - self.at).length() < 0.5;
+        out.push(body.part(kind[usize::from(!legs)], Vec3::ZERO, [0.0, 0.0, 0.0, 1.0]));
         let stroke = self.beat.sin() * self.effort * (1.0 - limp);
         let lift = 0.2 + 0.95 * stroke - 0.5 * limp;
         for (index, side) in [(0, 1.0f32), (1, -1.0)] {
@@ -1522,7 +1575,7 @@ impl Finch {
             let span = open.lerp(Vec3::new(-side * 0.05, -0.1, 1.0), f).normalized_or(BACK);
             let top = Vec3::new(-side * lift.sin(), lift.cos(), 0.0).lerp(Vec3::new(side, 0.9, 0.0), f);
             let joint = Vec3::new(side * 0.02, 0.014, -0.014).lerp(Vec3::new(side * 0.018, 0.016, -0.026), f);
-            out.push(body.part(kind[1 + index], joint, spread_wing(span, top)));
+            out.push(body.part(kind[2 + index], joint, spread_wing(span, top)));
         }
         if size <= 0.0 {
             out[start..].iter_mut().for_each(|part| part.flags |= Instance::HIDDEN);
@@ -1555,7 +1608,7 @@ const FOREFOOT: Vec3 = Vec3::new(0.09, -BARREL, -0.31);
 const HINDFOOT: Vec3 = Vec3::new(0.095, -BARREL, 0.37);
 const THROAT: Vec3 = Vec3::new(0.0, 0.11, -0.44);
 
-const COAT: [f32; 3] = [0.29, 0.145, 0.058];
+const COAT: [f32; 3] = [0.24, 0.135, 0.068];
 const SPINE: [f32; 3] = [0.13, 0.07, 0.035];
 const CREAM: [f32; 3] = [0.6, 0.5, 0.38];
 const HOOF: [f32; 3] = [0.035, 0.028, 0.022];
@@ -1981,7 +2034,7 @@ impl Deer {
         }
         let ahead = toward(self.yaw, 0.0) * (0.33 * self.size);
         let (front, back) = (here.ground(self.at + ahead), here.ground(self.at - ahead));
-        self.at.y += ((front + back) * 0.5 - self.at.y) * ease(14.0);
+        self.at.y += ((front + back) * 0.5 - self.at.y) * ease(14.0 + 2.0 * self.speed);
         self.slope += ((front - back).atan2(0.66 * self.size) - self.slope) * ease(8.0);
         let run = smoothstep(1.5, 6.0, self.speed);
         let beat = (0.35 + 0.85 * self.speed / self.size).min(1.15) * (1.0 - run) + 2.35 * run;
@@ -2068,7 +2121,11 @@ impl Deer {
             let joint = body.point(mirror(root));
             // Lying down, the legs stay straight out from the body.
             let slack = body.point(mirror(Vec3::new(rest.x * 0.6, -0.7, rest.z * if leg < 2 { 1.45 } else { 1.3 })));
-            let wanted = self.hooves[leg].at.lerp(slack, smoothstep(0.0, 0.6, fall));
+            // On steep ground a hoof may be out of reach: it lifts off early.
+            let mut hoof = self.hooves[leg].at - joint;
+            let aside = flat(hoof).length();
+            hoof = flat(hoof) * (0.62 * self.size / aside.max(1.0e-3)).min(1.0) + UP * hoof.y.min(-0.32 * self.size);
+            let wanted = (joint + hoof).lerp(slack, smoothstep(0.0, 0.6, fall));
             // Knees bend forwards and hocks backwards, wherever the leg points.
             let hinge = rotate(body.turn, if leg < 2 { RIGHT } else { -RIGHT });
             let (knee, foot) = reach(joint, wanted, lengths.0 * self.size, lengths.1 * self.size, hinge.cross(wanted - joint));
@@ -2142,10 +2199,10 @@ fn butterfly_half(kind: usize, side: f32) -> Vec<SourceSurfel> {
         let dots = edge > 0.88 && (angle * 21.0).sin() > 0.5;
         let color = match kind {
             // Orange with black veins and white dots in the border.
-            0 => if dots { WHITE } else if vein { SOOT } else { mix([0.8, 0.2, 0.015], [0.85, 0.36, 0.03], edge) },
+            0 => if dots { WHITE } else if vein { SOOT } else { mix([0.6, 0.17, 0.03], [0.66, 0.28, 0.05], edge) },
             1 => if angle < -0.55 && edge > 0.8 { SOOT } else if (x - 0.026).hypot(z + 0.012) < 0.0035 { SOOT } else { [0.84, 0.84, 0.76] },
-            2 => if edge > 0.93 { WHITE } else if edge > 0.86 { SOOT } else { mix([0.12, 0.3, 0.85], [0.05, 0.16, 0.7], edge) },
-            _ => if (x - 0.022).hypot(z - 0.014) < 0.003 { [0.8, 0.25, 0.02] } else { mix([0.85, 0.72, 0.08], [0.72, 0.68, 0.16], edge) },
+            2 => if edge > 0.93 { WHITE } else if edge > 0.86 { SOOT } else { mix([0.16, 0.28, 0.58], [0.09, 0.16, 0.42], edge) },
+            _ => if (x - 0.022).hypot(z - 0.014) < 0.003 { [0.8, 0.25, 0.02] } else { mix([0.66, 0.6, 0.16], [0.58, 0.57, 0.24], edge) },
         };
         let p = Vec3::new(x * side, 0.0, z);
         surfels.push(SourceSurfel { closed: false, ..SourceSurfel::disc(p, UP, spacing * 0.8, color, Material::Silk) });
@@ -2325,34 +2382,41 @@ impl Butterfly {
 // ---------------------------------------------------------------------- fish
 
 const FISH: usize = 36;
-const FISH_LENGTH: f32 = 0.2;
+const FISH_LENGTH: f32 = 0.165;
 const FISH_SCALE: f32 = FISH_LENGTH / 0.12;
 
 /// Hangs along -y from its nose with its back towards +z, so that the cloth
 /// bend sweeps the tail from side to side.
 fn fish() -> Vec<SourceSurfel> {
     let shape = |p: Vec3| {
-        let s = -p.y / FISH_LENGTH;
-        let trunk = ellipsoid(p, Vec3::new(0.0, -0.085, 0.0), Vec3::new(0.0155, 0.086, 0.029));
-        let stem = capsule(p, Vec3::new(0.0, -0.11, 0.0), Vec3::new(0.0, -0.168, 0.0), 0.0105, 0.0055);
-        // A forked tail and a fin along the back.
-        let spread = ((s - 0.8) / 0.2).clamp(0.0, 1.0);
-        let fork = 0.2 - 0.022 * (1.0 - (p.z.abs() / 0.03).min(1.0));
-        let tail = (p.z.abs() - 0.006 - 0.03 * spread).max(-p.y - fork).max(0.155 + p.y).max(p.x.abs() - 0.0022);
-        let fin = (p.z - 0.042 + 0.9 * (-p.y - 0.06).max(0.0) * 0.4).max(0.015 - p.z).max(0.055 + p.y).max(-p.y - 0.115).max(p.x.abs() - 0.002);
-        blend(trunk, stem, 0.018).min(tail).min(fin)
+        let s = -p.y;
+        // Deepest a third of the way back, drawn out to a narrow wrist.
+        let trunk = ellipsoid(p, Vec3::new(0.0, -0.058, 0.0), Vec3::new(0.0125, 0.059, 0.0305));
+        let stem = capsule(p, Vec3::new(0.0, -0.075, 0.0), Vec3::new(0.0, -0.13, 0.0), 0.0105, 0.004);
+        let spread = ((s - 0.122) / 0.04).clamp(0.0, 1.0);
+        let fork = s - FISH_LENGTH + 0.03 * (1.0 - (p.z.abs() / 0.031).min(1.0));
+        let tail = (p.z.abs() - 0.005 - 0.03 * spread).max(fork).max(0.122 - s).max(p.x.abs() - 0.0018);
+        let ridge = (p.z - 0.044 + 0.42 * (s - 0.045)).max(0.014 - p.z).max(0.043 - s).max(s - 0.09).max(p.x.abs() - 0.0016);
+        let vent = (-p.z - 0.036 + 0.5 * (s - 0.082)).max(0.01 + p.z).max(0.08 - s).max(s - 0.108).max(p.x.abs() - 0.0016);
+        blend(trunk, stem, 0.02).min(tail).min(ridge).min(vent)
     };
-    let surfels = sculpt(shape, Vec3::new(0.0, -0.1, 0.0), 0.11, 0.0042, |p, n| {
-        let eye = Vec3::new(p.x.abs() - 0.0085, p.y + 0.02, p.z - 0.004).length();
-        if eye < 0.0045 {
+    let surfels = sculpt(shape, Vec3::new(0.0, -0.083, 0.0), 0.09, 0.0033, |p, n| {
+        let eye = Vec3::new(p.x.abs() - 0.0078, p.y + 0.0165, p.z - 0.005).length();
+        if eye < 0.0048 {
             return (SOOT, Material::Metal, 0.0);
         }
-        let back = smoothstep(0.004, 0.013, p.z);
-        if back > 0.5 || p.y < -0.16 {
-            return (mix([0.05, 0.13, 0.15], [0.12, 0.2, 0.16], back), Material::Solid, 0.0);
+        if p.x.abs() < 0.003 && (p.z.abs() > 0.031 || p.y < -0.124) {
+            return ([0.13, 0.15, 0.14], Material::Solid, 0.0);
         }
-        let stripe = (p.z - 0.002).abs() < 0.0025;
-        if stripe { ([0.75, 0.55, 0.12], Material::Solid, 0.0) } else { ([0.7, 0.75, 0.76], if n.x.abs() > 0.5 { Material::Metal } else { Material::Solid }, 0.0) }
+        // Dark from above, bright from the side, pale from below.
+        let scales = 0.9 + 0.1 * (p.y * 900.0).sin() * (p.z * 900.0).sin();
+        let gill = ((p.y + 0.036).abs() < 0.0016 && p.z.abs() < 0.016) as u32 as f32;
+        let back = smoothstep(0.009, 0.016, p.z + 0.002 * (p.y * 260.0).sin());
+        if back > 0.5 {
+            return ([0.04, 0.062, 0.06].map(|c| c * scales), Material::Solid, 0.0);
+        }
+        let silver = mix([0.6, 0.64, 0.64], [0.2, 0.22, 0.22], gill).map(|c| c * scales);
+        (silver, if n.x.abs() > 0.55 { Material::Metal } else { Material::Solid }, 0.0)
     });
     shrunk(surfels, FISH_SCALE)
 }
@@ -2367,6 +2431,8 @@ struct Fish {
     facing: Vec3,
     /// Place in the shoal.
     station: Vec3,
+    /// Leans into turns, which shows its silver side.
+    roll: f32,
     beat: f32,
     scare: (f32, Vec3),
 }
@@ -2408,7 +2474,7 @@ impl Shoal {
             self.at = next;
         }
         let bed = here.terrain.height(self.at.x, self.at.z);
-        self.at.y += (bed * 0.55 - self.at.y) * ease(1.5);
+        self.at.y += (bed * 0.45 - self.at.y) * ease(1.5);
     }
 }
 
@@ -2423,6 +2489,7 @@ impl Fish {
             velocity: Vec3::ZERO,
             facing: -BACK,
             station: Vec3::new(d.x * 0.85, d.y * 0.3, d.z * 1.45),
+            roll: 0.0,
             beat: rng.unit() * TAU,
             scare: (0.0, Vec3::ZERO),
             rng,
@@ -2495,8 +2562,12 @@ impl Fish {
         }
         let bed = here.ground(self.at);
         let level = self.at.y.min(-0.24).max((bed + 0.1).min(-0.1));
-        self.at.y += (level - self.at.y).clamp(-0.8 * TICK, 0.8 * TICK);
+        self.at.y += (level - self.at.y).clamp(-0.8 * TICK, (0.8 + 2.5 * self.velocity.length()) * TICK);
+        let was = self.facing;
         self.facing = self.facing.lerp(self.velocity.normalized_or(self.facing), ease(8.0)).normalized_or(self.facing);
+        let turned = turn_between(yaw_of(was), yaw_of(self.facing)) / TICK;
+        let glint = 0.55 * smoothstep(0.55, 1.0, (here.time * 0.9 + self.size * 70.0).sin());
+        self.roll += ((turned * 0.45).clamp(-0.8, 0.8) + glint - self.roll) * ease(4.0);
         self.beat = (self.beat + TICK * (6.0 + 9.0 * self.velocity.length())).rem_euclid(TAU);
         false
     }
@@ -2508,7 +2579,7 @@ impl Fish {
         // The head swings a little against the tail.
         let level = Vec3::new(-self.facing.z, 0.0, self.facing.x).normalized_or(RIGHT);
         let forward = (self.facing + level * (0.13 * wag)).normalized_or(self.facing);
-        let up = UP.lerp(level, 0.95 * limp);
+        let up = (UP + level * self.roll.tan()).lerp(level, 0.95 * limp);
         let up = (up - forward * up.dot(forward)).normalized_or(UP);
         let size = self.size * self.life.size();
         let nose = self.at + forward * (FISH_LENGTH * 0.45 * self.size);
@@ -2609,15 +2680,18 @@ impl Wildlife {
             ("gull hand", || gull_hand(1.0)),
             ("gull hand", || gull_hand(-1.0)),
             ("gull leg", gull_leg),
+            ("gull folded", gull_folded),
             ("crab", crab_body),
             ("crab legs", || crab_legs(0)),
             ("crab legs", || crab_legs(1)),
             ("crab legs", || mirrored(&crab_legs(0))),
             ("crab legs", || mirrored(&crab_legs(1))),
-            ("robin", || finch_body(0)),
+            ("robin", || finch_body(0, true)),
+            ("robin aloft", || finch_body(0, false)),
             ("robin wing", || finch_wing(0, 1.0)),
             ("robin wing", || finch_wing(0, -1.0)),
-            ("tit", || finch_body(1)),
+            ("tit", || finch_body(1, true)),
+            ("tit aloft", || finch_body(1, false)),
             ("tit wing", || finch_wing(1, 1.0)),
             ("tit wing", || finch_wing(1, -1.0)),
             ("deer", deer_torso),
@@ -2648,12 +2722,12 @@ impl Wildlife {
         Self {
             roots: Arc::new(Roots {
                 petals: roots[0],
-                gull: roots[1..8].to_vec(),
-                crab: roots[8..13].to_vec(),
-                finch: roots[13..19].to_vec(),
-                deer: roots[19..28].to_vec(),
-                butterfly: roots[28..36].to_vec(),
-                fish: roots[36],
+                gull: roots[1..9].to_vec(),
+                crab: roots[9..14].to_vec(),
+                finch: roots[14..22].to_vec(),
+                deer: roots[22..31].to_vec(),
+                butterfly: roots[31..39].to_vec(),
+                fish: roots[39],
             }),
             gulls: (0..GULLS).map(|index| Gull::hatch(index, seed)).collect(),
             crabs: (0..CRABS).map(|index| Crab::hatch(index, seed)).collect(),
@@ -2863,7 +2937,7 @@ impl Wildlife {
             if let Some(site) = here.resettle(&here.sites.shallows, self.water, &[], RANGE * 0.7, 0.0, 90.0) {
                 self.water = Some(site);
                 self.shoal.at = here.sites.shallows[site];
-                self.shoal.at.y *= 0.55;
+                self.shoal.at.y *= 0.45;
                 for fish in self.fish.iter_mut().filter(|fish| fish.life.well()) {
                     fish.place(here, &self.shoal);
                 }
