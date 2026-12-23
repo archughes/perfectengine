@@ -24,6 +24,7 @@ use super::gpu::{Gpu, Slot};
 use super::scatter::Instance;
 use super::scenes::{AssetSlot, World};
 use super::sunder::Edit;
+use super::tidepool;
 
 const CASCADES: usize = 4;
 const CASCADE_RADII: [f32; CASCADES] = [17.0, 75.0, 520.0, 4000.0];
@@ -93,6 +94,7 @@ struct GlobalUniform {
     bound_levels: [[u32; 4]; 3],
     hzb_levels: [[u32; 4]; HZB_LEVELS],
     lights: [[f32; 4]; MAX_LIGHTS],
+    pools: [[f32; 4]; tidepool::MAX_POOLS],
 }
 
 unsafe impl bytemuck::Zeroable for GlobalUniform {}
@@ -277,6 +279,7 @@ struct SceneBuffers {
     smallest_cell: f32,
     bound_levels: [[u32; 4]; 3],
     grass_distance: f32,
+    pools: [[f32; 4]; tidepool::MAX_POOLS],
     traversal_levels: usize,
 }
 
@@ -730,6 +733,7 @@ impl WorldRenderer {
             bound_levels: self.scene.bound_levels,
             hzb_levels: self.targets.hzb_levels,
             lights: std::array::from_fn(|index| live.lights.get(index).copied().unwrap_or([0.0; 4])),
+            pools: self.scene.pools,
         };
         for cascade in 0..CASCADES {
             // The nearest is always fresh; the others take turns.
@@ -1343,6 +1347,7 @@ fn upload_scene(
         smallest_cell: terrain.smallest_cell(),
         bound_levels,
         grass_distance: world.grass_distance,
+        pools: tidepool::uniform(&terrain.pools),
         traversal_levels: terrain_levels.max(asset_levels).max(SEA_LEVELS + 1),
     })
 }
@@ -1550,7 +1555,7 @@ mod tests {
         assert_eq!(size_of::<ViewUniform>(), 13 * 16);
         assert_eq!(offset_of!(ViewUniform, size), 8 * 16);
         assert_eq!(offset_of!(ViewUniform, flags), 12 * 16);
-        assert_eq!(size_of::<GlobalUniform>(), (12 + 3 + HZB_LEVELS + MAX_LIGHTS) * 16);
+        assert_eq!(size_of::<GlobalUniform>(), (12 + 3 + HZB_LEVELS + MAX_LIGHTS + tidepool::MAX_POOLS) * 16);
         assert!(size_of::<ViewUniform>() as u64 <= UNIFORM_STRIDE);
     }
 

@@ -8,6 +8,7 @@ import super::common::{
     pixel_ray, oct_decode, screen_noise, luminance, hash_u32, unit, unit2, noise2, fbm2, to_view, to_previous_view, swell,
 };
 import super::sky::lut_uv;
+import super::tidepool::pool_calm;
 
 @group(0) @binding(0) var<uniform> globals: Globals;
 @group(0) @binding(1) var<uniform> view: View;
@@ -315,7 +316,7 @@ fn surroundings(eye: vec3<f32>, direction: vec3<f32>, noise: f32) -> vec3<f32> {
     // Broken cloud drifting through the reflection keeps it alive.
     let drift = noise2(flat * 2.3 + direction.y * 3.0 + globals.wind.xy * globals.wind.w * 0.02, 171u).x;
     seen *= 1.0 + 0.35 * drift * up;
-    let traced = reflect_scene(eye, direction, noise);
+    let traced = reflect_scene(eye, direction, globals.ground.x - 0.3, noise);
     return mix(seen, traced.rgb, traced.a * 0.8);
 }
 
@@ -436,7 +437,7 @@ fn light_surface(s: Surface, pixel: vec2<f32>, noise: f32) -> vec3<f32> {
         let shine = smoothstep(0.35, 0.5, s.wetness) * smoothstep(0.03, 0.06, gloss * rim * occlusion);
         if (shine > 0.0) {
             // Wet sand and stone show what stands behind them.
-            let traced = reflect_scene(s.position + s.normal * 0.05, bounced, noise);
+            let traced = reflect_scene(s.position + s.normal * 0.05, bounced, globals.ground.x - 0.3, noise);
             seen = mix(seen, traced.rgb, traced.a * shine);
         }
         color += seen * gloss * rim * occlusion;
@@ -645,7 +646,8 @@ fn wave_normal(water: vec3<f32>, xz: vec2<f32>, distance: f32) -> vec3<f32> {
 }
 
 // Screen-space reflection against the depth buffer, coloured by last frame.
-fn reflect_scene(origin: vec3<f32>, direction: vec3<f32>, noise: f32) -> vec4<f32> {
+// Nothing below `lowest` counts: it lies under water.
+fn reflect_scene(origin: vec3<f32>, direction: vec3<f32>, lowest: f32, noise: f32) -> vec4<f32> {
     var travel = 0.6;
     var previous = 0.0;
     for (var i = 0; i < 26; i++) {
@@ -661,7 +663,7 @@ fn reflect_scene(origin: vec3<f32>, direction: vec3<f32>, noise: f32) -> vec4<f3
         let surface = view_depth(vec2<i32>(at));
         if (c.z > surface && c.z - surface < (travel - previous) * 2.0 + 1.0) {
             let hit = view.position.xyz + pixel_ray(view, at) * surface;
-            if (hit.y > globals.ground.x - 0.3) {
+            if (hit.y > lowest) {
                 let old = to_previous_view(view, hit);
                 let uv = (view.size.xy * 0.5 + vec2<f32>(old.x, -old.y) / old.z * view.size.w) / view.size.xy;
                 let edge = min(min(uv.x, 1.0 - uv.x), min(uv.y, 1.0 - uv.y));
@@ -707,34 +709,37 @@ fn sea(origin: vec3<f32>, direction: vec3<f32>, distance: f32, beneath: vec3<f32
     let wave = swell(p.xz, distance / view.size.z * 4.0, globals.wind);
     let surface = oct_decode((vec2<f32>(f32(water & 0xfffu), f32((water >> 12u) & 0xfffu)) - 2048.0) / 2047.0);
     let surf = f32(water >> 24u) / 255.0;
-    let normal = wave_normal(surface, p.xz, distance);
+    // A pool left behind by the tide has no waves, so no surf or foam.
+    let calm = pool_calm(globals.pools, p.xz, globals.ground.x);
+    let normal = normalize(mix(wave_normal(surface, p.xz, distance), vec3<f32>(0.0, 1.0, 0.0), 0.85 * calm));
     let v = -direction;
     let cosine = max(dot(normal, v), 0.02);
     let fresnel = 0.02 + 0.98 * pow(1.0 - cosine, 5.0);
     var mirrored = reflect(direction, normal);
     mirrored.y = abs(mirrored.y);
     var reflected = reflected_sky(p, mirrored);
-    let traced = reflect_scene(p, mirrored, noise);
+    let traced = reflect_scene(p, mirrored, p.y - mix(0.3, 0.03, calm), noise);
     reflected = mix(reflected, traced.rgb, traced.a);
     let visible = sun_visibility(p, normal, 1.5, noise) * cloud_shadow(p);
     // Path length through water: view leg plus the light's way down.
     let depth = max(-bottom, 0.0);
     let path = depth / max(-direction.y, 0.12) + depth;
-    let absorb = exp(-path * vec3<f32>(0.46, 0.085, 0.075));
+    // A few decimetres of still water have next to no colour of their own.
+    let absorb = exp(-path * mix(vec3<f32>(0.46, 0.085, 0.075), vec3<f32>(0.12, 0.07, 0.07), calm));
     let murk = (ambient[2].rgb + globals.light_color.rgb * max(l.y, 0.0) * 0.3 * visible)
-        * vec3<f32>(0.008, 0.055, 0.062);
+        * vec3<f32>(0.008, 0.055, 0.062) * (1.0 - calm);
     // Light shines through the thin tops of waves that stand against the sun.
     let against = pow(max(dot(direction, normalize(vec3<f32>(l.x, -0.12, l.z))), 0.0), 3.0);
     let through = vec3<f32>(0.02, 0.2, 0.16) * globals.light_color.rgb * visible
-        * wave.w * wave.w * (0.12 + 0.6 * against) * exp(-distance * 0.008) * smoothstep(0.0, 0.25, l.y + 0.1);
+        * wave.w * wave.w * (0.12 + 0.6 * against) * exp(-distance * 0.008) * smoothstep(0.0, 0.25, l.y + 0.1) * (1.0 - calm);
     var color = beneath * absorb + murk * (1.0 - absorb);
     // Pale sand under clear shallows turns the water turquoise.
     let shallows = exp(-depth * 0.3) * (1.0 - exp(-depth * 1.4));
-    color += vec3<f32>(0.006, 0.075, 0.064) * (globals.light_color.rgb * max(l.y, 0.0) * 0.3 * visible + ambient[2].rgb) * shallows;
+    color += vec3<f32>(0.006, 0.075, 0.064) * (globals.light_color.rgb * max(l.y, 0.0) * 0.3 * visible + ambient[2].rgb) * shallows * (1.0 - calm);
     color = mix(color + through * smoothstep(0.1, 1.5, depth), reflected, fresnel);
     // The glitter path: a broad sheen, and facets that flash one by one.
     let sun = globals.light_color.rgb * visible;
-    color += sun * sun_spark(normal, v, l, mix(0.004, 0.02, smoothstep(5.0, 400.0, distance))) * fresnel * 1.6;
+    color += sun * sun_spark(normal, v, l, mix(0.004, 0.02, smoothstep(5.0, 400.0, distance))) * fresnel * 1.6 * (1.0 - 0.97 * calm);
     let grain = exp2(ceil(log2(max(distance / view.size.z * 2.5, 0.012))));
     // A turned lattice with a round facet somewhere in each cell, so that the
     // sparkle never lines up into a grid of squares.
@@ -748,7 +753,7 @@ fn sea(origin: vec3<f32>, direction: vec3<f32>, distance: f32, beneath: vec3<f32
     let flash = pow(max(dot(facet, normalize(l + v)), 0.0), 2600.0);
     let spot = fract(lattice) - 0.25 - 0.5 * unit2(hash_u32(own));
     let round = smoothstep(0.42, 0.18, length(spot));
-    color += sun * flash * round * 22.0 * (0.1 + fresnel) * smoothstep(0.0, 0.3, depth);
+    color += sun * flash * round * 22.0 * (0.1 + fresnel) * smoothstep(0.0, 0.3, depth) * (1.0 - calm);
     // Surf: foam on whatever the breakers have churned, torn to lace as it
     // settles, and a white hem where the water ends.
     let time = globals.wind.w;
@@ -768,7 +773,7 @@ fn sea(origin: vec3<f32>, direction: vec3<f32>, distance: f32, beneath: vec3<f32
     let foam_light = globals.light_color.rgb * max(l.y, 0.0) * visible / PI + ambient[2].rgb;
     // Thick foam is a heap of bubbles, not a sheet of paper.
     let bubbles = noise2(p.xz * 34.0, 136u).x * smoothstep(9.0, 2.0, distance) + 0.6 * noise2(p.xz * 11.0, 137u).x * smoothstep(30.0, 8.0, distance);
-    return mix(color, foam_light * (0.7 + 0.16 * bubbles), foam * 0.88);
+    return mix(color, foam_light * (0.7 + 0.16 * bubbles), foam * 0.88 * (1.0 - calm));
 }
 
 fn debug_color(id: vec2<u32>, s: Surface, water: f32) -> vec3<f32> {

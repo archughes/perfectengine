@@ -9,6 +9,7 @@ import super::common::{ NEAR,
     INSTANCE_LEAFY, INSTANCE_BLOSSOM, INSTANCE_KEEPS_LEAVES, INSTANCE_MOVING, INSTANCE_CLOTH, INSTANCE_CUT, INSTANCE_GHOST,
     INSTANCE_CLOUD, LIVE_CAPACITY, MAT_PLASMA, MAT_CLOUD, swell,
 };
+import super::tidepool::{pooled_ground, pooled_water};
 
 @group(0) @binding(0) var<uniform> globals: Globals;
 @group(0) @binding(1) var<uniform> view: View;
@@ -130,7 +131,7 @@ fn terrain_surface(xz: vec2<f32>, spacing: f32) -> vec3<f32> {
         wavelength *= 0.41;
         q += vec2<f32>(17.3, -9.1);
     }
-    return surface;
+    return pooled_ground(globals.pools, xz, surface);
 }
 
 fn terrain_map(xz: vec2<f32>) -> vec4<f32> {
@@ -434,6 +435,13 @@ struct Sheet {
 // gets shallow, waves line up with the beach, rise, lean forward until they
 // topple, and run up the sand as foam.
 fn sea_sheet(xz: vec2<f32>, spacing: f32, time: f32) -> Sheet {
+    let open = open_sheet(xz, spacing, time);
+    // Tide pools hold their own level and lie still.
+    let water = pooled_water(globals.pools, xz, open.offset, open.foam, globals.ground.x, time);
+    return Sheet(water.xyz, water.w);
+}
+
+fn open_sheet(xz: vec2<f32>, spacing: f32, time: f32) -> Sheet {
     let wave = swell(xz, spacing, vec4<f32>(globals.wind.xyz, time));
     var offset = vec3<f32>(0.0, wave.x, 0.0);
     if (spacing > 2.5) {

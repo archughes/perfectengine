@@ -8,6 +8,7 @@
 use crate::geometry::implicit::Vec3;
 use super::noise::{fbm2, ridged2, smoothstep, Rng};
 use super::parallel_map;
+use super::tidepool::{self, Pool};
 
 pub struct Terrain {
     /// Texels per side.
@@ -23,6 +24,8 @@ pub struct Terrain {
     pub bounds: Vec<[f32; 2]>,
     /// Offset of each mip level inside `bounds`.
     pub bound_levels: Vec<u32>,
+    /// Basins cut into the surface; see tidepool.rs.
+    pub pools: Vec<Pool>,
 }
 
 /// `noise2` from common.wesl, bit for bit: value in [-1, 1] and its gradient.
@@ -59,6 +62,7 @@ impl Terrain {
             maps: Vec::new(),
             bounds: Vec::new(),
             bound_levels: Vec::new(),
+            pools: Vec::new(),
         };
         let texel = terrain.texel();
         // Droplet count scales with area so the look is resolution independent.
@@ -79,6 +83,7 @@ impl Terrain {
             maps: Vec::new(),
             bounds: Vec::new(),
             bound_levels: Vec::new(),
+            pools: Vec::new(),
         };
         terrain.finish(0);
         terrain
@@ -209,6 +214,10 @@ impl Terrain {
     /// Surface height and gradient (dh/dx, dh/dz), matching the shader's
     /// bicubic Hermite patch without its sub-metre detail octaves.
     pub fn sample(&self, x: f32, z: f32) -> (f32, f32, f32) {
+        tidepool::carved(&self.pools, x, z, self.patch(x, z))
+    }
+
+    fn patch(&self, x: f32, z: f32) -> (f32, f32, f32) {
         let texel = self.texel();
         let limit = self.resolution as f32 - 1.001;
         let u = (x / texel + self.resolution as f32 * 0.5).clamp(0.0, limit);
@@ -232,7 +241,7 @@ impl Terrain {
     /// Like [`Self::sample`], plus the detail octaves the shader draws up close
     /// (`terrain_surface` in scene.wesl), so feet meet the visible ground.
     pub fn surface(&self, x: f32, z: f32) -> (f32, f32, f32) {
-        let (mut height, mut gx, mut gz) = self.sample(x, z);
+        let (mut height, mut gx, mut gz) = self.patch(x, z);
         let roughness = 0.022 + 0.085 * smoothstep(0.45, 1.0, (gx * gx + gz * gz).sqrt());
         let (mut wavelength, mut qx, mut qz) = (5.3, x, z);
         for octave in 0..5 {
@@ -244,7 +253,7 @@ impl Terrain {
             qx += 17.3;
             qz -= 9.1;
         }
-        (height, gx, gz)
+        tidepool::carved(&self.pools, x, z, (height, gx, gz))
     }
 
     /// Removes the grass around a point.

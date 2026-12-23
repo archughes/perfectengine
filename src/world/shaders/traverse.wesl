@@ -13,6 +13,8 @@ import super::scene::{
     root_need, entry_footprint, ROOT_MINIMUM, cut_away, cloth_bend, target_pixels,
 };
 
+import super::tidepool::pooled_cell;
+
 struct ReadQueue {
     dispatch: vec3<u32>,
     count: u32,
@@ -278,7 +280,9 @@ fn process_sea(entry: vec2<u32>) {
     // Judged by its shorter side on screen as much as by its longer one. The
     // ripples are shaded per pixel, so the surfels only carry the swell.
     let pixels = projected_radius(center, bound, size * (0.62 / 8.0)) * sqrt(clamp(abs(to.y) / length(to) + 0.06, 0.1, 1.0));
-    if (level >= SEA_LEVELS || pixels <= view.lod.x * 1.8) {
+    // Pools are a few metres across: coarse samples would miss them.
+    let pool = size > 1.0 && pooled_cell(globals.pools, origin, size);
+    if (level >= SEA_LEVELS || (pixels <= view.lod.x * 1.8 && !pool)) {
         push_visible(entry);
         return;
     }
