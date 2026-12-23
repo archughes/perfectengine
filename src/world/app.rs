@@ -45,6 +45,7 @@ Output
   size=1280x720
   shot=out.png      render headlessly and save one image
   frames=N movie=DIR   save N numbered images
+  wait=SECONDS      let the animals live this long before the first image
   bench=N           time N headless frames
 Quality and debugging
   preset=low|high|ultra   low suits older GPUs; put it before other quality options
@@ -99,6 +100,7 @@ pub struct Options {
     frames: u32,
     bench: Option<u32>,
     hero: bool,
+    wait: f32,
     study: Option<String>,
     tour: Option<Sweep>,
     quality: Quality,
@@ -130,6 +132,7 @@ impl Default for Options {
             frames: 1,
             bench: None,
             hero: false,
+            wait: 0.0,
             study: None,
             tour: None,
             quality: Quality::default(),
@@ -216,6 +219,7 @@ impl Options {
             "frames" => self.frames = integer(value, 1, 100_000)?,
             "bench" => self.bench = Some(integer(value, 1, 100_000)?),
             "hero" => self.hero = switch(value)?,
+            "wait" => self.wait = positive(value, 0.0, 600.0)?,
             "study" => match value {
                 "walk" | "run" | "sprint" | "jump" | "slash" | "face" | "rest" => (self.study, self.hero) = (Some(value.to_owned()), true),
                 _ => return Err(format!("unknown movement '{value}'")),
@@ -369,13 +373,29 @@ async fn headless(options: &Options, world: &World) -> Result<(), String> {
             play.update(1.0 / 60.0, &Controls::default(), world);
         }
     }
-    let frame = |renderer: &mut WorldRenderer, t: f32, time: f32| {
+    let mut wildlife = world.wildlife.clone();
+    let start = options.orbit(world, 0.0);
+    for _ in 0..(options.wait * 60.0) as usize {
+        let animals = bystander.as_mut().map_or(&mut wildlife, |play| &mut play.wildlife);
+        animals.sense(&options.environment(0.0, 0.0), &start);
+        animals.update(1.0 / 60.0, &world.terrain, &world.colliders, None);
+    }
+    let mut frame = |renderer: &mut WorldRenderer, t: f32, time: f32| {
         let camera = options.orbit(world, t);
-        let live = match &bystander {
-            Some(play) => play.live(world, &camera, time, true),
-            None => scenery(world, &camera, time),
+        let environment = options.environment(t, time);
+        let live = match &mut bystander {
+            Some(play) => {
+                play.wildlife.sense(&environment, &camera);
+                play.wildlife.update(1.0 / 60.0, &world.terrain, &play.sunder.colliders, Some(&play.player));
+                play.live(world, &camera, time, true)
+            }
+            None => {
+                wildlife.sense(&environment, &camera);
+                wildlife.update(1.0 / 60.0, &world.terrain, &world.colliders, None);
+                Live { parts: wildlife.instances().collect(), ..scenery(world, &camera, time) }
+            }
         };
-        let encoder = renderer.render(&camera, &options.environment(t, time), &live, false);
+        let encoder = renderer.render(&camera, &environment, &live, false);
         renderer.submit(encoder);
         renderer.wait();
     };
@@ -456,6 +476,7 @@ fn film_study(options: &Options, world: &World, renderer: &mut WorldRenderer, mo
         let away = Vec3::new(angle.sin(), 0.12 * height.recip(), -angle.cos()) * distance;
         let camera = Camera::looking_at(middle + away, middle, options.fov.unwrap_or(42.0));
         let time = 10.0 + step as f32 / 60.0;
+        play.wildlife.sense(&options.environment(t, time), &camera);
         renderer.apply(&play.edits());
         let encoder = renderer.render(&camera, &options.environment(t, time), &play.live(world, &camera, time, true), false);
         renderer.submit(encoder);
@@ -477,6 +498,7 @@ fn film_tour(options: &Options, world: &World, renderer: &mut WorldRenderer, spa
         let t = ((tour.clock() - span.0) / (span.1 - span.0).max(1.0e-6)).clamp(0.0, 1.0);
         if let Some(renderer) = renderer {
             let time = 10.0 + tour.clock();
+            tour.play.wildlife.sense(&options.environment(t, time), &camera);
             renderer.apply(&tour.play.edits());
             let live = tour.play.live(world, &camera, time, true);
             let encoder = renderer.render(&camera, &options.environment(t, time), &live, false);
@@ -838,6 +860,7 @@ async fn interactive(options: &Options, world: &World) -> Result<(), String> {
         if dash {
             play.dash(&controls);
         }
+        play.wildlife.sense(&environment, &camera);
         let view = play.update(step, &controls, world);
         camera = if following { view } else { free };
         renderer.apply(&play.edits());

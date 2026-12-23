@@ -116,7 +116,7 @@ const INSTANCE_CUT = 32u;
 const INSTANCE_HIDDEN = 64u;
 const INSTANCE_GHOST = 128u;
 // Movers have last frame's copy of themselves this many records further on.
-const LIVE_CAPACITY = 320u;
+const LIVE_CAPACITY = 640u;
 
 fn hash_u32(value: u32) -> u32 {
     var h = value * 747796405u + 2891336453u;

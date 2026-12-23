@@ -29,7 +29,7 @@ const CASCADE_RADII: [f32; CASCADES] = [17.0, 75.0, 520.0];
 const HZB_LEVELS: usize = 12;
 pub const MAX_LIGHTS: usize = 48;
 /// Moving instances per frame; matches LIVE_CAPACITY in common.wesl.
-pub const MAX_LIVE: usize = 320;
+pub const MAX_LIVE: usize = 640;
 const VIEW_ORTHO: u32 = 1;
 const VIEW_GRASS: u32 = 2;
 const VIEW_SWEEP: u32 = 4;

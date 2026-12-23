@@ -13,6 +13,7 @@ use super::scatter::{plant, Instance, Palette};
 use super::sunder::{Sunder, CAP_SURFELS, MAX_CAPS, MAX_CUTS};
 use super::terrain::Terrain;
 use super::tree::{Skeleton, Species};
+use super::wildlife::Wildlife;
 use super::{parallel_map, props};
 
 /// Where one asset lives inside the shared buffers.
@@ -39,6 +40,7 @@ pub struct World {
     /// The scenery. Whatever moves is handed to the renderer every frame.
     pub instances: Vec<Instance>,
     pub hero: Hero,
+    pub wildlife: Wildlife,
     /// Where tea is served.
     pub tea: Option<Tea>,
     /// Room for cut records among the nodes, and for cross-sections.
@@ -104,6 +106,7 @@ impl World {
             assets: Vec::new(),
             instances: Vec::new(),
             hero: Hero::new([0; hero::PARTS]),
+            wildlife: Wildlife::default(),
             tea: None,
             cut_base: 0,
             cap_slots: Vec::new(),
@@ -241,6 +244,9 @@ impl World {
             Scene::Stress(count) => Self::stress(*count, seed),
         };
         world.populate();
+        if *scene == Scene::Island {
+            world.wildlife = Wildlife::settle(&mut world, seed);
+        }
         println!(
             "WORLD '{}': {} assets, {} clusters, {} stored surfels ({:.1} MiB), {} instances, {:.3} billion virtual surfels, built in {:.2}s",
             world.name,
