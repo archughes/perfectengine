@@ -85,6 +85,9 @@ const PEARL: [f32; 3] = [0.7, 0.72, 0.74];
 const GLOW: [f32; 3] = [1.0, 0.055, 0.03];
 const ICE: [f32; 3] = [0.35, 0.75, 1.0];
 
+const SILK_CORD: [f32; 3] = [0.62, 0.64, 0.7];
+const GOLD: [f32; 3] = [0.78, 0.57, 0.2];
+
 fn mix(a: [f32; 3], b: [f32; 3], t: f32) -> [f32; 3] {
     std::array::from_fn(|c| a[c] + (b[c] - a[c]) * t)
 }
@@ -434,21 +437,43 @@ fn silk(position: Vec3, normal: Vec3, size: f32, color: [f32; 3], opacity: f32) 
     }
 }
 
+/// Which way a sheet faces.
+fn sheet_normal(place: &impl Fn(f32, f32) -> Vec3, u: f32, v: f32) -> Vec3 {
+    let across = place(u + 0.01, v) - place(u - 0.01, v);
+    let down = place(u, v + 0.01) - place(u, v - 0.01);
+    across.cross(down).normalized_or(BACK)
+}
+
+/// A line of stitching along a path on a sheet, seen from both sides, which
+/// keeps hems and bands straight.
+fn trim(surfels: &mut Vec<SourceSurfel>, half: f32, color: [f32; 3], place: impl Fn(f32, f32) -> Vec3, path: impl Fn(f32) -> (f32, f32)) {
+    let at = |t: f32| { let (u, v) = path(t); place(u, v) };
+    let length: f32 = (0..32).map(|i| (at((i + 1) as f32 / 32.0) - at(i as f32 / 32.0)).length()).sum();
+    let steps = (length / 0.006).ceil().max(2.0) as usize;
+    for step in 0..steps {
+        let t = (step as f32 + 0.5) / steps as f32;
+        let (u, v) = path(t);
+        let normal = sheet_normal(&place, u, v);
+        let along = at((t + 0.005).min(1.0)) - at((t - 0.005).max(0.0));
+        let along = (along - normal * along.dot(normal)).normalized_or(UP);
+        for side in [-0.0012, 0.0012] {
+            surfels.push(SourceSurfel { tangent: along, aspect: half / 0.007, ..silk(at(t) + normal * side, normal, 0.007, color, 1.0) });
+        }
+    }
+}
+
 /// A hanging sheet: `place(u, v)` for u in [0, 1] across and v metres down.
+/// Where its pattern has an edge it is `detail` times as fine.
 fn sheet(
     width: f32,
     length: f32,
     spacing: f32,
+    detail: usize,
     place: impl Fn(f32, f32) -> Vec3,
     paint: impl Fn(f32, f32) -> Option<([f32; 3], f32)>,
 ) -> Vec<SourceSurfel> {
     let (columns, rows) = ((width / spacing).ceil() as usize, (length / spacing).ceil() as usize);
     let mut surfels = Vec::new();
-    let normal = |u: f32, v: f32| {
-        let across = place(u + 0.01, v) - place(u - 0.01, v);
-        let down = place(u, v + 0.01) - place(u, v - 0.01);
-        across.cross(down).normalized_or(BACK)
-    };
     for index in 0..columns * rows {
         let at = |x: f32, y: f32| {
             let (column, row) = ((index % columns) as f32 + x, (index / columns) as f32 + y);
@@ -461,11 +486,13 @@ fn sheet(
             (None, None) => true,
             _ => false,
         });
-        let fine = if plain { 1 } else { 3 };
+        // Large discs would fray the border.
+        let border = index % columns == 0 || (index + 1) % columns == 0 || index < columns || index + columns >= columns * rows;
+        let fine = if plain && !border { 1 } else { detail };
         for part in 0..fine * fine {
             let (u, v) = at(((part % fine) as f32 + 0.5) / fine as f32, ((part / fine) as f32 + 0.5) / fine as f32);
             if let Some((color, opacity)) = paint(u, v) {
-                surfels.push(silk(place(u, v), normal(u, v), spacing * 0.85 / fine as f32, color, opacity));
+                surfels.push(silk(place(u, v), sheet_normal(&place, u, v), spacing * 0.85 / fine as f32, color, opacity));
             }
         }
     }
@@ -636,11 +663,8 @@ fn torso() -> Vec<SourceSurfel> {
             // Woven roundels, a scarf along the top and a braided cord.
             let (color, _) = yuzen(around + 0.3, p.y, 0.05, PINK, 3);
             let scarf = smoothstep(0.158, 0.162, p.y + 0.004 * (around * 90.0).sin());
-            let cord = smoothstep(0.0065, 0.005, (p.y - 0.102).abs());
-            let braid = if ((around * 5.0 + p.y) * 160.0).sin() > 0.0 { PEARL } else { [0.75, 0.55, 0.2] };
             let edge = smoothstep(0.004, 0.0025, (p.y - 0.043).abs());
-            let color = mix(mix(color, [0.9, 0.75, 0.8], scarf), braid, cord);
-            return (mix(color, INDIGO, edge), Material::Silk, 0.004 * cord + 0.003 * scarf);
+            return (mix(mix(color, [0.9, 0.75, 0.8], scarf), INDIGO, edge), Material::Silk, 0.003 * scarf);
         }
         // Left over right, as it should be: the neckline runs on down to the
         // sash, with the collars of two under-robes showing inside it.
@@ -671,6 +695,38 @@ fn torso() -> Vec<SourceSurfel> {
         if opacity < 1.0 {
             (surfel.shape, surfel.ao) = (Shape::Sheer, opacity);
         }
+    }
+    // A braided cord around the sash, clasped in front.
+    let around_sash = |angle: f32, y: f32| {
+        let out = Vec3::new(angle.cos(), 0.0, angle.sin());
+        let mut p = out * 0.12 + UP * y;
+        for _ in 0..24 {
+            p = p - out * drape(p);
+        }
+        (p, out)
+    };
+    const TURNS: usize = 170;
+    for index in 0..TURNS * 2 {
+        let row = if index % 2 == 0 { -1.0f32 } else { 1.0 };
+        let angle = (index / 2) as f32 / TURNS as f32 * TAU;
+        let (p, out) = around_sash(angle, 0.102 + 0.0026 * row);
+        let along = out.cross(UP);
+        let normal = (out + UP * (0.5 * row)).normalized_or(out);
+        let strand = along + UP * (0.8 * row);
+        surfels.push(SourceSurfel {
+            tangent: (strand - normal * strand.dot(normal)).normalized_or(along),
+            aspect: 0.42,
+            ..silk(p + out * 0.0028, normal, 0.0042, if index / 2 % 4 < 2 { PEARL } else { GOLD }, 1.0)
+        });
+    }
+    let (clasp, out) = around_sash(-PI * 0.5, 0.102);
+    for (size, lift, color, material) in [(0.0125, 0.0042, GOLD, Material::Metal), (0.0098, 0.0048, GRAPHITE, Material::Metal), (0.0082, 0.0054, GLOW, Material::Plasma), (0.0046, 0.006, [1.0, 0.42, 0.28], Material::Plasma)] {
+        surfels.push(SourceSurfel::disc(clasp + out * lift, out, size, color, material));
+    }
+    for petal in 0..10 {
+        let (sin, cos) = (petal as f32 * TAU / 10.0).sin_cos();
+        let ray = RIGHT * cos + UP * sin;
+        surfels.push(SourceSurfel { tangent: ray, aspect: 0.4, ..SourceSurfel::disc(clasp + out * 0.0046 + ray * 0.0125, (out + ray * 0.4).normalized_or(out), 0.005, GOLD, Material::Metal) });
     }
     surfels.extend(robe);
     // The sash is tied into a drum at the back, with its end tucked beneath.
@@ -1371,11 +1427,15 @@ fn arm() -> Vec<SourceSurfel> {
     inscribe(&mut surfels, 0.006, 0.002, cap, |p| if edge(p) > 0.003 { (p.z.abs() - 0.021).abs().min((edge(p) - 0.013).abs()) } else { 1.0 }, &groove(0.0008, 0.0003));
     inscribe(&mut surfels, 0.006, 0.002, cap, |p| edge(p) - 0.0048, &[Strand::new(0.0006, 0.0003, GRAPHITE, Material::Metal)]);
     // The robe hangs from below the shoulder: a wide gauze tube.
-    surfels.extend(sheet(0.42, 0.268, 0.007, |u, v| {
+    let tube = |u: f32, v: f32| {
         let angle = u * TAU;
         let wide = 0.056 + 0.1 * v + 0.004 * (angle * 5.0).sin() * smoothstep(0.03, 0.15, v);
         Vec3::new(angle.cos() * wide, -0.022 - v, angle.sin() * wide * 1.05)
-    }, |u, v| {
+    };
+    for (v, color) in [(0.0012, INDIGO), (0.0075, INDIGO), (0.2612, PINK), (0.2668, PINK)] {
+        trim(&mut surfels, 0.0013, color, tube, |t| (t, v));
+    }
+    surfels.extend(sheet(0.42, 0.268, 0.007, 4, tube, |u, v| {
         let hem = 0.268 - v;
         Some(if v < 0.008 { (INDIGO, 1.0) } else if hem < 0.007 { (PINK, 1.0) } else { woven(u * 0.42, v, hem + 0.06, 0.3) })
     }));
@@ -1572,7 +1632,7 @@ fn leg(index: usize) -> Vec<SourceSurfel> {
         greave.min(boot)
     };
     let shape = |p: Vec3| armoured(flesh(p), flesh(p) + 0.0105, gap(p)).min(knee(p)).min(cap(p));
-    let mut surfels = sculpt(shape, Vec3::new(0.0, -0.21, -0.02), 0.31, 0.0048, |p, _| {
+    let mut surfels = sculpt(shape, Vec3::new(0.0, -0.21, -0.02), 0.31, 0.0054, |p, _| {
         if cap(p) < 0.0012 {
             return (if (p.y - 0.006).abs() < 0.002 { GRAPHITE } else { SHELL }, Material::Metal, 0.0);
         }
@@ -1581,7 +1641,7 @@ fn leg(index: usize) -> Vec<SourceSurfel> {
         }
         chassis(p, flesh(p) * 1.1)
     });
-    panelled(&mut surfels, 0.0048, &flesh, |p| flesh(p) + 0.0105, gap, Lines {
+    panelled(&mut surfels, 0.0054, &flesh, |p| flesh(p) + 0.0105, gap, Lines {
         seam: |p: Vec3| (p.x.abs() - 0.016 - 0.09 * (p.y + 0.3)).abs().max(p.z + 0.01).max(-0.33 - p.y).min((p.y + 0.2 - 0.7 * p.z).abs().max(-p.z)),
         light: |p: Vec3| (p.z - 0.004 - 0.12 * (p.y + 0.2)).abs().max(-0.3 - p.y).max(p.y + 0.08).min((p.y + SHIN - 0.036).abs()),
         half: 0.0032,
@@ -1609,7 +1669,7 @@ fn skirt(index: usize) -> Vec<SourceSurfel> {
     // the one beneath, so all three show along the opening.
     for (tier, length, opening) in [(0, 0.8, 0.5), (1, 0.805, 0.66), (2, 0.8, 0.86)] {
         let lift = 0.007 * tier as f32;
-        surfels.extend(sheet(0.44, length, 0.0078, |u, v| {
+        let place = |u: f32, v: f32| {
             let mut angle = from + (to - from) * u;
             if front {
                 // Angle -PI/2 is straight ahead.
@@ -1625,7 +1685,16 @@ fn skirt(index: usize) -> Vec<SourceSurfel> {
             let full = (-((v - 0.13) / 0.085).powi(2)).exp();
             let behind = angle.sin().max(0.0) * smoothstep(0.0, 0.12, v) * (0.034 + 0.034 * full);
             Vec3::new(angle.cos() * (0.108 + 0.062 * hip + 0.016 * full + r), 0.07 - v, angle.sin() * (0.088 + 0.03 * hip + behind + r))
-        }, |u, v| {
+        };
+        let (band, hem, lining) = [(0.012, PEARL, PEARL), (0.014, PINK, PINK), (0.013, PINK, INDIGO)][tier];
+        for inset in [0.0012, band - 0.0006] {
+            trim(&mut surfels, 0.0014, hem, place, |t| (t, length - inset));
+            if front {
+                let u = inset / 0.44;
+                trim(&mut surfels, 0.0014, lining, place, |t| (if index == 0 { u } else { 1.0 - u }, length * t));
+            }
+        }
+        surfels.extend(sheet(0.44, length, 0.0078, 3, place, |u, v| {
             let hem = length - v;
             // The front edges are lined, like the hem.
             let edge = match index {
@@ -1650,16 +1719,23 @@ fn sleeve(side: f32) -> Vec<SourceSurfel> {
     // Hangs from the forearm, which runs from z = 0 towards -z here.
     let mut surfels = Vec::new();
     for face in [-1.0f32, 1.0] {
-        surfels.extend(sheet(0.25, 0.46, 0.0075, |u, v| {
+        let place = |u: f32, v: f32| {
             let belly = (u * PI).sin().max(0.0).sqrt() * 0.024 * (1.0 - v) + 0.034 * (1.0 - v * 3.0).max(0.0);
             Vec3::new(face * (belly + 0.004), 0.034 - v, 0.05 - 0.25 * u)
-        }, |u, v| {
-            // Rounded at the bottom, as long sleeves are.
+        };
+        // Rounded at the bottom, as long sleeves are.
+        let outline = |u: f32| {
             let corner = ((u - 0.5).abs() - 0.32).max(0.0) * 0.25;
-            if corner > 0.0 && v > 0.40 && corner * corner + (v - 0.40) * (v - 0.40) > 0.0033 {
+            0.4 + (0.0033 - corner * corner).max(0.0).sqrt()
+        };
+        for inset in [0.0012, 0.0095] {
+            trim(&mut surfels, 0.0014, PEARL, place, |t| (t, outline(t) - inset));
+        }
+        surfels.extend(sheet(0.25, 0.46, 0.0075, 4, place, |u, v| {
+            let hem = outline(u) - v;
+            if hem < 0.0 {
                 return None;
             }
-            let hem = 0.46 - v;
             let lining = face * side < 0.0;
             Some(if hem < 0.01 { (PEARL, 1.0) } else if lining { (PINK, 0.34) } else { woven(u * 0.25 + side, v, hem, 0.36) })
         }));
@@ -1669,24 +1745,39 @@ fn sleeve(side: f32) -> Vec<SourceSurfel> {
 
 fn cape(side: f32) -> Vec<SourceSurfel> {
     let length = 1.18;
-    sheet(0.38, length, 0.0072, |u, v| {
+    let place = |u: f32, v: f32| {
         let wide = 0.15 + 0.2 * v;
         // Deep folds that run together at the shoulder.
         let fold = (0.019 * (u * 17.0 + side).sin() + 0.007 * (u * 39.0 + 2.0 * v).sin()) * smoothstep(0.0, 0.6, v);
         Vec3::new(side * (u - 0.03) * wide, -v, 0.02 + fold - 0.05 * u * u)
-    }, |u, v| {
+    };
+    let mut surfels = sheet(0.38, length, 0.0072, 3, place, |u, v| {
         let hem = length - v;
         let edge = ((1.0 - u) * 0.3).min(hem);
-        // Sheer night-blue, scattered with stars that thicken towards the hem.
-        let star = super::noise::hash3((u * 52.0) as i32, (v * 150.0) as i32, side as i32, 3) as f32 / u32::MAX as f32;
-        if edge < 0.0065 {
-            return Some(([0.62, 0.64, 0.7], 1.0));
-        }
-        if star > 0.9985 - 0.006 * smoothstep(0.5, 0.0, hem) {
-            return Some(([0.85, 0.95, 1.0], 1.0));
+        if edge < 0.0055 {
+            return Some((SILK_CORD, 1.0));
         }
         Some((mix([0.3, 0.03, 0.06], [0.04, 0.05, 0.15], smoothstep(0.05, 0.8, hem)), 0.34))
-    })
+    });
+    for inset in [0.0012, 0.0052] {
+        trim(&mut surfels, 0.0014, SILK_CORD, place, |t| (t, length - inset));
+        trim(&mut surfels, 0.0014, SILK_CORD, place, |t| (1.0 - inset / 0.3, length * t));
+    }
+    // Embroidered stars with four fine rays, thickening towards the hem.
+    let mut rng = Rng::new(if side < 0.0 { 5 } else { 6 });
+    for _ in 0..110 {
+        let (u, v) = (rng.range(0.04, 0.95), length * (0.98 - 0.85 * rng.unit().powf(1.7)));
+        let normal = sheet_normal(&place, u, v);
+        let down = (place(u, v + 0.01) - place(u, v)).normalized_or(UP);
+        let size = rng.range(0.0025, 0.0065);
+        for lift in [-0.0014, 0.0014] {
+            for (ray, long) in [(down, size * 1.3), (down.cross(normal), size)] {
+                surfels.push(SourceSurfel { tangent: ray, aspect: 0.13, ..silk(place(u, v) + normal * lift, normal, long, [0.85, 0.95, 1.0], 1.0) });
+            }
+            surfels.push(silk(place(u, v) + normal * lift, normal, size * 0.3, [1.0, 1.0, 1.0], 1.0));
+        }
+    }
+    surfels
 }
 
 /// A high fall of layered locks.
@@ -1715,9 +1806,13 @@ fn long_hair() -> Vec<SourceSurfel> {
 fn sash_tails() -> Vec<SourceSurfel> {
     let mut surfels = Vec::new();
     for (side, length) in [(-1.0f32, 0.56), (1.0, 0.5)] {
-        surfels.extend(sheet(0.062, length, 0.006, |u, v| {
-            Vec3::new(side * (0.026 + 0.04 * v) + (u - 0.5) * 0.062, -v, 0.005 * side + 0.004 * (u * 9.0).sin())
-        }, |u, v| {
+        let place = |u: f32, v: f32| Vec3::new(side * (0.026 + 0.04 * v) + (u - 0.5) * 0.062, -v, 0.005 * side + 0.004 * (u * 9.0).sin());
+        for inset in [0.0012, 0.0045] {
+            trim(&mut surfels, 0.0012, GOLD, place, |t| (t, length - inset));
+            trim(&mut surfels, 0.0012, GOLD, place, |t| (inset / 0.085, length * t));
+            trim(&mut surfels, 0.0012, GOLD, place, |t| (1.0 - inset / 0.085, length * t));
+        }
+        surfels.extend(sheet(0.062, length, 0.006, 4, place, |u, v| {
             let edge = (length - v).min(u * 0.085).min((1.0 - u) * 0.085);
             Some((if edge < 0.005 { [0.8, 0.6, 0.24] } else { yuzen(u * 0.085 + side, v, 0.03 + 0.4 * (length - v), PINK, 9).0 }, 1.0))
         }));
