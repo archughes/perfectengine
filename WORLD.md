@@ -80,9 +80,13 @@ cargo run --release --bin world -- scene=grow age=0.02..1 orbit=0..70 frames=120
 
 ## Animals
 
-`wildlife.rs` populates the surroundings of the viewer: gulls that wheel over the shore and rest on the beach, crabs, two parties of small songbirds, a herd of deer, butterflies and a shoal of fish. Like the character they are ordinary assets whose instances move, 320 in all.
+`wildlife.rs` populates the surroundings of the viewer: gulls that wheel over the shore and rest on the beach, crabs, two parties of small songbirds, a herd of deer, butterflies and a shoal of fish. Like the character they are ordinary assets whose instances move, 328 in all.
 
-They think in fixed steps, so the same seed and time give the same animals at any frame rate. They flee from anyone who comes close, sooner from a runner, and from every cut. They cannot hurt, push or block you. Only the blade fells them: the animal falls, lies still and turns into petals, the rest of its group flees, and after a minute or two another one wanders in from out of sight. `R` brings all of them back. Birds and butterflies roost at night, and there are no butterflies in winter.
+They think in fixed steps, so the same seed and time give the same animals at any frame rate. They flee from anyone who comes close, sooner from a runner, and from every cut. They cannot hurt, push or block you. Only the blade fells them: the animal falls, lies still and turns into petals, the rest of its group flees, and after a minute or two another one wanders in from out of sight. `R` brings all of them back. There are no butterflies in winter.
+
+`habits.rs` holds what drives their day. Hunger and tiredness rise with time, faster or slower with the hour, the weather and the tide, and each animal has its own temperament (bold, shy, lazy or calm), a home and a favourite place. At dawn birds sing and deer come out to feed; at noon the herd lies in the shade; at dusk everyone eats once more and goes home to sleep. Deer browse bushes, willows and flower beds, songbirds pick up seeds and berries, crabs go through the drift line and the tide pools, butterflies go from flower to flower and fish nibble weed. Hungry gulls walk the water's edge at low tide, or stoop on crabs and fish. Those run for their burrows or scatter, so about half the hunts fail; what was caught is replaced later.
+
+`Wildlife::nearest(position)` names the closest animal, its temperament and what it is doing. `Environment` has no rain yet; when it does, add it to `foul` in `Day::read`.
 
 ## How it stays fast
 

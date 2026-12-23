@@ -1375,7 +1375,7 @@ impl Crab {
         let mut rng = Rng::new(seed ^ 0xC2AB ^ (index as u64) << 20);
         Self {
             life: Life::Well,
-            size: rng.range(1.0, 1.55),
+            size: rng.range(0.7, 1.5),
             at: Vec3::ZERO,
             velocity: Vec3::ZERO,
             up: UP,
@@ -2475,7 +2475,7 @@ impl Deer {
         let from = yaw_of(self.at - plate.at);
         (0..9).find_map(|option| {
             let turn = [0.0, 0.5, -0.5, 1.0, -1.0, 1.7, -1.7, 2.5, 3.1][option];
-            let p = plate.at + toward(from + turn, 0.0) * (plate.reach + 0.95 * self.size);
+            let p = plate.at + toward(from + turn, 0.0) * (plate.reach + 1.2 * self.size);
             Self::passable(here, p, self.size).then(|| Vec3::new(p.x, here.ground(p), p.z))
         })
     }
@@ -2642,7 +2642,8 @@ impl Deer {
             }
             Mood::Graze | Mood::Watch if self.timer <= 0.0 => self.decide(here, center, table),
             Mood::Graze => {
-                self.needs.eat(TICK / 55.0);
+                // Grass fills it only where there is nothing better.
+                self.needs.eat(TICK / if table.is_empty() { 55.0 } else { 500.0 });
             }
             _ => {}
         }
@@ -2855,17 +2856,18 @@ impl Deer {
             let aside = flat(hoof).length();
             hoof = flat(hoof) * (0.62 * self.size / aside.max(1.0e-3)).min(1.0) + UP * hoof.y.min(-0.32 * self.size);
             // Lying, the hooves are drawn up under the body.
-            let tucked = body.point(mirror(if leg < 2 { Vec3::new(0.1, -0.13, -0.16) } else { Vec3::new(0.17, -0.13, 0.05) }));
+            let tucked = body.point(mirror(if leg < 2 { Vec3::new(0.15, -0.135, -0.27) } else { Vec3::new(0.195, -0.13, 0.236) }));
             let wanted = (joint + hoof).lerp(tucked, self.couch).lerp(slack, smoothstep(0.0, 0.6, fall));
             // Knees bend forwards and hocks backwards, wherever the leg points.
             // The hinge ignores the lean: lined up with the leg, it would flip.
             let level = attitude(self.yaw, 0.0, 1.42 * fall * self.fall.1.x);
             let hinge = rotate(level, if leg < 2 { RIGHT } else { -RIGHT });
             let (knee, foot) = reach(joint, wanted, lengths.0 * self.size, lengths.1 * self.size, {
-                // Folded, every joint points forwards along the ground.
+                // Folded, every joint points forwards along the ground, with
+                // the hoof back beside where the leg begins.
                 let bend = hinge.cross(wanted - joint).normalized_or(UP);
                 let out = rotate(level, mirror(RIGHT));
-                let forward = rotate(level, -BACK) + out * 0.25;
+                let forward = rotate(level, mirror(Vec3::new(0.15, if leg < 2 { -0.02 } else { -0.15 }, -1.0)));
                 bend.lerp(out, (self.couch * 2.0).min(1.0)).lerp(forward, (self.couch * 2.0 - 1.0).max(0.0))
             });
             let front = rotate(body.turn, -BACK);
@@ -3676,9 +3678,11 @@ impl Wildlife {
             return;
         }
         let Some(index) = (0..GULLS).find(|&index| hungry(&self.gulls[index])) else { return };
+        // Big crabs are more than a gull can carry.
+        let light = |crab: &usize| self.crabs[*crab].size < 1.12;
         let crabs = self.crabs.iter().filter(|crab| crab.life.well()).count() > CRABS / 2;
         let fish = self.fish.iter().filter(|fish| fish.life.well()).count() > FISH * 2 / 3;
-        let prey = (0..CRABS).filter(|_| crabs).map(Prey::Crab).chain((0..FISH).filter(|_| fish).map(Prey::Fish));
+        let prey = (0..CRABS).filter(|crab| crabs && light(crab)).map(Prey::Crab).chain((0..FISH).filter(|_| fish).map(Prey::Fish));
         let at = self.gulls[index].at;
         let choice = prey
             .filter_map(|prey| self.quarry(prey).map(|place| (prey, place)))
@@ -3743,7 +3747,9 @@ impl Wildlife {
             match prey {
                 Prey::Crab(index) => {
                     let crab = &mut self.crabs[index];
-                    crab.at = Vec3::new(beak.x, (beak.y - BELLY * crab.size).max(here.ground(beak)), beak.z);
+                    // Held by a leg, it hangs below the tip of the beak.
+                    let hold = beak + UP.cross(across) * (0.09 * crab.size) - UP * (0.13 * crab.size);
+                    crab.at = Vec3::new(hold.x, hold.y.max(here.ground(hold)), hold.z);
                     (crab.life, crab.velocity, crab.sunk) = (life, Vec3::ZERO, 0.0);
                     if dropped && here.ground(crab.at) > here.day.sea + 0.1 {
                         // It gets away with a fright.
