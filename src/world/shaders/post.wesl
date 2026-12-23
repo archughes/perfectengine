@@ -156,7 +156,7 @@ fn bloom_up(@builtin(global_invocation_id) id: vec3<u32>) {
     // small star. The sun on water or chrome does; a bright sky does not.
     let ratio = view.size.x / f32(size.x);
     if (ratio > 3.0 && ratio < 6.0) {
-        let level = 1.0 / ambient[6].x + sum;
+        let level = 1.0 / ambient[6].x + luminance(sum);
         var star = vec3<f32>(0.0);
         for (var arm = 0; arm < 4; arm++) {
             let angle = 0.35 + f32(arm) * 1.5707963;
@@ -165,10 +165,12 @@ fn bloom_up(@builtin(global_invocation_id) id: vec3<u32>) {
                 let c = textureSampleLevel(secondary, linear_clamp, uv + along * f32(i) * 1.2, 0.0).rgb;
                 // Each arm splits into colours towards its end.
                 let hue = mix(vec3<f32>(1.0), vec3<f32>(1.15, 0.95, 0.8), f32(i) / 6.0);
-                star += min(max(c - level, vec3<f32>(0.0)), vec3<f32>(8.0) / ambient[6].x) * hue * exp(-0.55 * f32(i));
+                // Judged by brightness, so strong colours don't bleed.
+                let bright = luminance(c);
+                star += c * (clamp(bright - level, 0.0, 8.0 / ambient[6].x) / max(bright, 1.0e-6)) * hue * exp(-0.55 * f32(i));
             }
         }
-        glow += star * 2.0;
+        glow += star * 5.0;
     }
     textureStore(output, id.xy, vec4<f32>(glow, 1.0));
 }
