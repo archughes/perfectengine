@@ -120,6 +120,12 @@ impl Needs {
         Self { hunger, tired, meals: 0, rests: 0, nights: 0, repose: Repose::Up }
     }
 
+    /// Another animal takes its place, neither hungry nor tired. The counts go
+    /// on: they belong to the place.
+    pub fn renew(&mut self) {
+        (self.hunger, self.tired, self.repose) = (0.4, 0.2, Repose::Up);
+    }
+
     /// Time awake and about.
     pub fn pass(&mut self, nature: Nature, day: &Day, seconds: f32) {
         self.repose = Repose::Up;

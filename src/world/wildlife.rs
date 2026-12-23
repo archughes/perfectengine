@@ -904,6 +904,7 @@ impl Gull {
         let from = here.focus() + away * 210.0 + UP * 25.0;
         if here.unseen(from, 200.0) {
             self.life = Life::Well;
+            self.needs.renew();
             self.at = Vec3::new(from.x, from.y.max(here.terrain.height(from.x, from.z) + 25.0), from.z);
             self.velocity = -away * CRUISE;
             self.yaw = yaw_of(self.velocity);
@@ -1397,7 +1398,14 @@ impl Crab {
     }
 
     fn walkable(&self, here: &Here, p: Vec3) -> bool {
-        here.standable(p, 0.16, here.day.sea + 0.03, 2.2, 0.45)
+        here.standable(p, 0.16, here.day.sea + 0.03, 2.2, 0.45) && self.drop_at(here, p) < 0.14
+    }
+
+    /// How far the ground falls beneath its legs: the rims of the tide pools
+    /// have steps that the slope of the beach does not show.
+    fn drop_at(&self, here: &Here, p: Vec3) -> f32 {
+        let levels = [(0.0, 0.0), (0.1, 0.0), (-0.1, 0.0), (0.0, 0.1), (0.0, -0.1)].map(|(x, z)| here.ground(p + Vec3::new(x, 0.0, z)));
+        levels.iter().fold(f32::MIN, |high, &level| high.max(level)) - levels.iter().fold(f32::MAX, |low, &level| low.min(level))
     }
 
     /// Digs a burrow above the tide and starts out from there.
@@ -1494,6 +1502,7 @@ impl Crab {
                 // The next one was in the burrow all along.
                 if left <= 0.0 && self.walkable(here, self.burrow) {
                     (self.life, self.at, self.sunk) = (Life::Well, self.burrow, 1.0);
+                    self.needs.renew();
                     (self.velocity, self.over, self.target) = (Vec3::ZERO, 0.0, self.burrow);
                     self.task = Task::Hide(4.0);
                 }
@@ -1571,6 +1580,11 @@ impl Crab {
             }
         } else if matches!(self.task, Task::Eat(_)) {
             self.choose(here, None, Some(self.plate));
+            let left = flat(self.plate - self.at).length();
+            if left < 2.5 && flat(self.plate - self.target).length() > left - 0.05 {
+                // Too steep from here: what has gathered at the rim will do.
+                (self.plate, self.target, self.timer) = (self.at, self.at, 15.0);
+            }
         } else if self.task == Task::Idle && self.timer <= 0.0 {
             self.decide(here, home);
         }
@@ -1971,6 +1985,7 @@ impl Finch {
             Life::Gone(left) => {
                 if left <= 0.0 && here.unseen(here.sites.woods[home], 110.0) {
                     self.life = Life::Well;
+                    self.needs.renew();
                     self.place(here, home, around, taken);
                 }
                 return false;
@@ -2574,6 +2589,7 @@ impl Deer {
                 if left <= 0.0 && let Some(p) = self.spot_near(here, center, 70.0).filter(|p| here.unseen(*p, 140.0)) {
                     self.put(p, here);
                     (self.life, self.fall.0, self.mood) = (Life::Well, 0.0, Mood::Walk);
+                    self.needs.renew();
                 }
                 return false;
             }
@@ -3048,6 +3064,7 @@ impl Butterfly {
             Life::Gone(left) => {
                 if left <= 0.0 && here.unseen(here.sites.blooms[home].0, 45.0) {
                     self.life = Life::Well;
+                    self.needs.renew();
                     self.place(here, home);
                 }
                 return false;
@@ -3350,6 +3367,7 @@ impl Fish {
                 // Nobody can see far under water.
                 if left <= 0.0 && here.unseen(self.station(here, shoal), 22.0) {
                     self.life = Life::Well;
+                    self.needs.renew();
                     self.place(here, shoal);
                 }
                 return false;
@@ -4235,10 +4253,12 @@ mod tests {
                 continue;
             }
             assert_sound(&wildlife);
-            let hunger = wildlife.herd.iter().map(|a| a.needs).chain(wildlife.gulls.iter().map(|a| a.needs)).chain(wildlife.crabs.iter().map(|a| a.needs))
-                .chain(wildlife.finches.iter().map(|a| a.needs)).chain(wildlife.butterflies.iter().map(|a| a.needs)).chain(wildlife.fish.iter().map(|a| a.needs));
-            for (index, (needs, starved)) in hunger.zip(&mut starved).enumerate() {
-                *starved = if needs.hunger > 0.97 { *starved + 20 } else { 0 };
+            // Only the living go hungry: a caught one's needs stand still.
+            let hunger = wildlife.herd.iter().map(|a| (a.life, a.needs)).chain(wildlife.gulls.iter().map(|a| (a.life, a.needs)))
+                .chain(wildlife.crabs.iter().map(|a| (a.life, a.needs))).chain(wildlife.finches.iter().map(|a| (a.life, a.needs)))
+                .chain(wildlife.butterflies.iter().map(|a| (a.life, a.needs))).chain(wildlife.fish.iter().map(|a| (a.life, a.needs)));
+            for (index, ((life, needs), starved)) in hunger.zip(&mut starved).enumerate() {
+                *starved = if life.well() && needs.hunger > 0.97 { *starved + 20 } else { 0 };
                 assert!(*starved < 150 * 60, "animal {index} starves: {needs:?}");
             }
             for deer in &wildlife.herd {
