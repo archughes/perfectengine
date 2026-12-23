@@ -31,6 +31,8 @@ const SKIN: f32 = GRID / 3.0;
 /// Half the width of a tunnel, and its height.
 const HALF: f32 = 0.47;
 const TALL: f32 = 1.3;
+/// How far off the blade reaches a wall.
+const REACH: f32 = 1.3;
 /// How far one stroke drives it forward.
 const BITE: f32 = 0.2;
 /// Less sand than this overhead and it is a trench, not a tunnel.
@@ -236,8 +238,8 @@ impl Hollow {
             let damp = (deep(top - p.y) / DAMP).max(0.0);
             let layer = fbm3(Vec3::new(p.x * 0.8, p.y * 13.0, p.z * 0.8), 3, 97);
             let fine = fbm3(p * 70.0, 2, 98);
-            let tone = 1.0 + 0.28 * layer + 0.4 * fine + 6.0 * here;
-            let color: [f32; 3] = std::array::from_fn(|c| ([0.46, 0.38, 0.26][c] * (1.0 - damp) + [0.25, 0.195, 0.123][c] * damp) * tone);
+            let tone = 1.0 + 0.3 * layer + 0.14 * fine + 5.0 * here;
+            let color: [f32; 3] = std::array::from_fn(|c| ([0.46, 0.38, 0.26][c] * (1.0 - damp) + [0.33, 0.258, 0.172][c] * damp) * tone);
             out.push(SourceSurfel {
                 ao: shade,
                 ..SourceSurfel::disc(p - outward * here - corner, normal, SKIN * 0.92, color, Material::Solid)
@@ -269,7 +271,8 @@ impl Hollow {
                 along += (-to).max(0.08);
             }
         }
-        (0.13 + 1.3 * seen / RAYS as f32).min(1.0)
+        // Some of it goes on from wall to wall.
+        (0.3 + 1.3 * seen / RAYS as f32).min(1.0)
     }
 }
 
@@ -347,28 +350,28 @@ impl Cave {
         -flat.normalized_or(Vec3::ZERO) * (to + radius)
     }
 
-    /// Whether digging ahead from here means digging into a bank.
+    /// Whether digging ahead from here means driving a tunnel: there is a bank,
+    /// or she stands in what she has dug.
     pub fn faces_bank(&self, terrain: &Terrain, feet: Vec3, forward: Vec3) -> bool {
-        let ahead = |reach: f32| {
-            let p = feet + forward * reach;
-            terrain.surface(p.x, p.z).0 - feet.y
-        };
-        self.is_inside(terrain, feet + UP * 0.6) || self.face(terrain, feet, forward).is_some_and(|face| ahead(face + 0.35) > 0.62)
+        let ahead = feet + forward * 1.6;
+        self.room(feet + UP * 0.5) > 0.0
+            || (terrain.surface(ahead.x, ahead.z).0 - feet.y > 0.5 && self.face(terrain, feet, forward, 0.0).is_some_and(|face| face < REACH))
     }
 
     /// How far ahead the wall is, at the height of her knees.
-    fn face(&self, terrain: &Terrain, feet: Vec3, forward: Vec3) -> Option<f32> {
+    fn face(&self, terrain: &Terrain, feet: Vec3, forward: Vec3, slope: f32) -> Option<f32> {
         let hollow = self.read();
         (2..30).map(|step| step as f32 * 0.05).find(|&along| {
-            let p = feet + forward * along + UP * 0.45;
+            let p = feet + forward * along + UP * (0.45 + slope * along);
             p.y < terrain.surface(p.x, p.z).0 && hollow.as_ref().is_none_or(|hollow| hollow.distance(p) > 0.0)
         })
     }
 
-    /// Drives a tunnel one stroke further from where she stands. Returns the
-    /// sand that came out, or None if the blade reaches no wall.
-    pub fn bite(&self, terrain: &Terrain, feet: Vec3, forward: Vec3) -> Option<Load> {
-        let face = self.face(terrain, feet, forward).filter(|&face| face < 1.25)?;
+    /// Drives a tunnel one stroke further from where she stands, rising by
+    /// `slope` metres for each metre ahead. Returns the sand that came out, or
+    /// None if the blade reaches no wall.
+    pub fn bite(&self, terrain: &Terrain, feet: Vec3, forward: Vec3, slope: f32) -> Option<Load> {
+        let face = self.face(terrain, feet, forward, slope).filter(|&face| face < REACH)?;
         let tip = feet + forward * (face + BITE - HALF * 0.6);
         let end = feet + forward * (face + BITE);
         if !diggable(terrain, end.x, end.z) {
@@ -379,20 +382,21 @@ impl Cave {
             let along = ((p - feet).dot(forward)).clamp(-0.1, (tip - feet).dot(forward).max(0.0));
             let line = feet + forward * along;
             let aside = (p.x - line.x).hypot(p.z - line.z);
-            let high = p.y - feet.y;
+            let high = p.y - feet.y - slope * along.max(0.0);
             let rough = 0.05 * fbm3(p * 2.3, 2, 94);
-            let floor = -high - 0.02 + 0.3 * rough;
+            // Even underfoot, or it would creep with every stroke.
+            let floor = -high;
             let arch = (aside.hypot((high - (TALL - HALF)).max(0.0)) - HALF + rough).max(floor);
             // Without enough overhead it all comes down: a trench.
-            let thin = (top - feet.y - TALL - COVER) * 0.8;
+            let thin = (top - p.y + high - TALL - COVER) * 0.8;
             arch.min((aside - HALF + rough).max(thin).max(floor))
         };
         let reach = Vec3::new(HALF + FAR, 0.0, HALF + FAR);
         let bounds = |pick: fn(f32, f32) -> f32| Vec3::new(pick(feet.x, tip.x), feet.y, pick(feet.z, tip.z));
-        let low = bounds(f32::min) - reach - UP * FAR;
+        let low = bounds(f32::min) - reach - UP * (FAR + (-slope).max(0.0) * REACH);
         let high = bounds(f32::max) + reach;
         let highest = (0..9).map(|i| terrain.surface(feet.x + (i % 3 - 1) as f32 * 0.5 + forward.x * 0.6, feet.z + (i / 3 - 1) as f32 * 0.5 + forward.z * 0.6).0).fold(f32::MIN, f32::max);
-        let high = Vec3::new(high.x, feet.y + (highest - feet.y + 0.4).clamp(TALL + FAR, TALL + COVER + 0.7), high.z);
+        let high = Vec3::new(high.x, feet.y + (highest - feet.y + 0.4).clamp(TALL + FAR, TALL + COVER + 0.7) + slope.max(0.0) * REACH, high.z);
         // Tops are asked for over and over, one column at a time.
         let tops: std::cell::RefCell<HashMap<(i32, i32), f32>> = Default::default();
         let taken = self.write().change(terrain, low, high, |p, was| {
@@ -401,7 +405,7 @@ impl Cave {
             was.min(shape(p, top))
         })?;
         self.break_through(terrain, low, high);
-        let cover = terrain.surface(end.x, end.z).0 - feet.y - 0.6;
+        let cover = terrain.surface(end.x, end.z).0 - feet.y - slope * face - 0.6;
         Some(Load::of(taken.max(0.0), deep(cover)))
     }
 
@@ -585,10 +589,10 @@ mod tests {
         let mut feet = Vec3::new(0.02, 3.0, 0.6);
         let mut out = 0.0;
         for _ in 0..strokes {
-            if let Some(load) = terrain.sand.cave.bite(terrain, feet, FORWARD) {
+            if let Some(load) = terrain.sand.cave.bite(terrain, feet, FORWARD, 0.0) {
                 out += load.volume();
             }
-            while terrain.sand.cave.face(terrain, feet, FORWARD).is_none_or(|face| face > 0.9) {
+            while terrain.sand.cave.face(terrain, feet, FORWARD, 0.0).is_none_or(|face| face > 0.9) {
                 feet = feet + FORWARD * 0.05;
             }
         }
@@ -622,6 +626,27 @@ mod tests {
             cave.settle(&terrain, 0.1, -3.0);
         }
         assert!((cave.volume(&terrain) - out).abs() < 0.02);
+    }
+
+    #[test]
+    fn looking_down_leads_under_flat_ground() {
+        let terrain = bank();
+        // Up on top, where the ground is level, with a first hollow to stand in.
+        let mut feet = Vec3::new(0.0, 6.0, -4.0);
+        terrain.sand.cave.write().change(&terrain, feet - Vec3::new(1.0, 0.5, 1.0), feet + UP, |p, was| was.min((p - feet).length() - 0.4)).unwrap();
+        let mut levels = Vec::new();
+        for _ in 0..40 {
+            let slope = if feet.y > 4.2 { -0.5 } else { 0.0 };
+            terrain.sand.cave.bite(&terrain, feet, FORWARD, slope);
+            feet = feet + FORWARD * 0.2;
+            feet.y = terrain.footing(feet).0;
+            levels.push(feet.y);
+        }
+        // The last stroke downwards reaches a little ahead; from there it is level.
+        assert!((3.6..4.2).contains(&feet.y), "{levels:?}");
+        assert!((levels[levels.len() - 10] - feet.y).abs() < 0.03, "{levels:?}");
+        assert!(terrain.sand.cave.is_inside(&terrain, feet - FORWARD * 0.4 + UP * 0.6));
+        assert!(terrain.surface(feet.x, feet.z).0 > 5.95);
     }
 
     #[test]

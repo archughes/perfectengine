@@ -500,7 +500,7 @@ enum Job {
     /// Tossed aside, or into the bucket.
     Dig { keep: bool },
     /// Into a bank, driving a tunnel.
-    Bore { keep: bool },
+    Bore { keep: bool, slope: f32 },
     /// The blade meets something it cannot cut.
     Clink,
     Draw,
@@ -698,9 +698,11 @@ impl Tools {
         let (job, length) = match (tool, other) {
             (Tool::Spade, keep) => {
                 let forward = Vec3::new(look.0.sin(), 0.0, -look.0.cos());
-                if look.1 > -0.5 && diggable(terrain, at.x, at.z) && terrain.sand.cave.faces_bank(terrain, player.position, forward) {
-                    (Job::Bore { keep }, 1.0)
-                } else if !sandy || terrain.sand.cave.is_inside(terrain, player.position + UP * 0.6) {
+                if diggable(terrain, at.x, at.z) && terrain.sand.cave.faces_bank(terrain, player.position, forward) {
+                    // Straight on, or down or up where she plainly looks so.
+                    let slope = (look.1 + 0.35).min(0.0).max(look.1 - 0.12) * 1.6;
+                    (Job::Bore { keep, slope: slope.clamp(-0.5, 0.45) }, 1.0)
+                } else if !sandy {
                     (Job::Clink, 0.8)
                 } else {
                     // Damp sand holds together: it cuts cleaner and lifts better.
@@ -766,7 +768,8 @@ impl Tools {
     /// Sets the other tool down beside her.
     fn park(&mut self, tool: Tool, player: &Player, terrain: &Terrain) {
         let other = if tool == Tool::Spade { 1 } else { 0 };
-        if self.parked[other] <= 0.0 {
+        // In a tunnel it stays where it was, outside.
+        if self.parked[other] <= 0.0 && terrain.sand.cave.room(player.position + UP * 0.5) < 0.0 {
             let side = if other == 1 { Vec3::new(-0.5, 0.0, -0.3) } else { Vec3::new(0.52, 0.0, -0.05) };
             let at = player.position + rotate(quaternion(UP, -player.heading), side);
             self.parking[other] = (Vec3::new(at.x, terrain.surface(at.x, at.z).0, at.z), player.heading);
@@ -812,13 +815,17 @@ impl Tools {
                 let aside = at - side * 0.78 + rotate(quaternion(UP, -player.heading), BACK) * 0.12;
                 self.toss = if keep { self.parking[1].0 + UP * 0.2 } else { Vec3::new(aside.x, terrain.surface(aside.x, aside.z).0, aside.z) };
             }
-            Job::Bore { .. } => {
+            Job::Bore { slope, .. } => {
                 let forward = Vec3::new(player.heading.sin(), 0.0, -player.heading.cos());
-                let fresh = !terrain.sand.cave.is_inside(terrain, player.position + UP * 0.6);
+                if player.position.y + slope.min(0.0) < self.surf.sea + 0.12 {
+                    self.note = Some(("WATER SEEPS IN: NO DEEPER HERE", 2.0));
+                    return;
+                }
+                let fresh = terrain.sand.cave.room(player.position + UP * 0.5) < 0.0;
                 if fresh && self.mouth.is_none_or(|(mouth, _)| (mouth - player.position).length() > 4.0) {
                     self.mouth = Some((player.position, forward));
                 }
-                self.lifted = terrain.sand.cave.bite(terrain, player.position, forward).unwrap_or_default();
+                self.lifted = terrain.sand.cave.bite(terrain, player.position, forward, slope).unwrap_or_default();
                 if self.lifted.grains == 0 {
                     self.note = Some(("NOTHING TO DIG WITHIN REACH", 1.5));
                 }
@@ -1089,7 +1096,7 @@ impl Tools {
                 }
             }
         }
-        if let Job::Bore { keep } = doing.job {
+        if let Job::Bore { keep, .. } = doing.job {
             let forward = Vec3::new(player.heading.sin(), 0.0, -player.heading.cos());
             if (0.72..0.98).contains(&share) && terrain.sand.cave.room(player.position + forward * 0.72 + UP * 0.45) > 0.0 {
                 // She shuffles after the blade.
@@ -1424,8 +1431,10 @@ impl Script {
             }
             "castle" => castle(),
             "tunnel" => {
-                let mut orders = vec![Take(Tool::Spade), Wait(0.3), Face(0.0, 0.0)];
-                orders.extend([Use; 34]);
+                let mut orders = vec![Take(Tool::Spade), Wait(0.3), Face(0.0, -0.7)];
+                orders.extend([Use; 14]);
+                orders.push(Face(0.0, -0.2));
+                orders.extend([Use; 20]);
                 orders.push(Walk(5.0, PI));
                 orders
             }
@@ -1442,7 +1451,6 @@ impl Script {
                 };
                 play.face(gx.atan2(-gz) - FRAC_PI_2, world);
                 if let Some((foot, heading)) = steepest_bank(at, play.player.sea, &world.terrain).filter(|_| study == "tunnel") {
-                    println!("bank at={:.2},{:.2},{:.2} heading {:.0}", foot.x, foot.y, foot.z, heading.to_degrees());
                     play.player.position = foot;
                     play.face(heading, world);
                 }
@@ -1512,20 +1520,24 @@ fn steepest_bank(from: Vec3, sea: f32, terrain: &Terrain) -> Option<(Vec3, f32)>
     for spot in 0..300 * 300 {
         let at = from + Vec3::new((spot % 300 - 150) as f32, 0.0, (spot / 300 - 150) as f32) * 2.0;
         let ground = terrain.surface(at.x, at.z).0;
-        if ground < sea + 0.5 || ground > sea + 14.0 || !diggable(terrain, at.x, at.z) {
+        if ground < sea + 1.9 || ground > sea + 14.0 || !diggable(terrain, at.x, at.z) {
             continue;
         }
         for turn in 0..12 {
             let heading = turn as f32 * TAU / 12.0;
             let ahead = |reach: f32| at + Vec3::new(heading.sin(), 0.0, -heading.cos()) * reach;
-            let rise = [2.5, 3.5, 5.0, 6.5].map(|reach| terrain.surface(ahead(reach).x, ahead(reach).z).0 - ground).into_iter().fold(f32::MAX, f32::min);
+            let rise = [4.5, 6.0, 7.5].map(|reach| terrain.surface(ahead(reach).x, ahead(reach).z).0 - ground).into_iter().fold(f32::MAX, f32::min);
             let score = rise - 0.003 * (at - from).length();
-            if score > best.map_or(0.3, |best| best.0) && [1.5, 3.0, 4.5, 6.0].into_iter().all(|reach| diggable(terrain, ahead(reach).x, ahead(reach).z)) {
+            if score > best.map_or(0.3, |best| best.0) && [1.5, 3.0, 4.5, 6.0].into_iter().all(|reach| diggable(terrain, ahead(reach).x, ahead(reach).z))
+                && terrain.surface(ahead(1.5).x, ahead(1.5).z).0 > ground + 0.5 {
                 best = Some((score, Vec3::new(at.x, ground, at.z), heading));
             }
         }
     }
-    best.map(|(_, at, heading)| (at, heading))
+    best.map(|(score, at, heading)| {
+        println!("bank of about {score:.1} m at={:.2},{:.2},{:.2} heading {:.0} degrees", at.x, at.y, at.z, heading.to_degrees());
+        (at, heading)
+    })
 }
 
 /// Down the beach from here, where sand is damp but the waves do not reach.

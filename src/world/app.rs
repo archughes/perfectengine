@@ -467,7 +467,7 @@ fn film_study(options: &Options, world: &World, renderer: &mut WorldRenderer, mo
     // Work in the sand is watched from one place, from over her shoulder.
     let works = !script.is_over();
     let site = (play.player.position, play.player.heading);
-    let mut deepest = 0.0f32;
+    let mut trail: Vec<Vec3> = Vec::new();
     let moving = |walk: bool, sprint: bool| Controls { forward: 1.0, stroll: walk, sprint, ..Controls::default() };
     const LEAD: u32 = 90;
     for step in 0..LEAD + options.frames * 2 {
@@ -524,11 +524,19 @@ fn film_study(options: &Options, world: &World, renderer: &mut WorldRenderer, mo
             if motion == "tunnel" {
                 // Behind her on the way in; from the far end once she leaves.
                 let forward = Vec3::new(site.1.sin(), 0.0, -site.1.cos());
-                let gone = (play.player.position - site.0).dot(forward);
-                deepest = deepest.max(gone);
-                let (at, to) = if gone > deepest - 0.3 { (gone - 2.0, gone + 1.0) } else { (deepest + 0.3, 0.0) };
-                let eye = |along: f32, up: f32| Vec3::new(0.0, site.0.y + up, 0.0) + Vec3::new(site.0.x, 0.0, site.0.z) + forward * along;
-                camera = Camera::looking_at(eye(at, 0.85), eye(to, 0.65), options.fov.unwrap_or(70.0));
+                let along = |at: &Vec3| (*at - site.0).dot(forward);
+                let gone = along(&play.player.position);
+                if trail.last().is_none_or(|last| gone > along(last)) {
+                    trail.push(play.player.position);
+                }
+                let last = trail.last().copied().unwrap_or(site.0);
+                let head = Vec3::new(0.0, 0.85, 0.0);
+                camera = if gone > along(&last) - 0.3 {
+                    let behind = trail.iter().rev().find(|at| along(at) < gone - 1.9).copied().unwrap_or(site.0 + forward * (gone - 1.9));
+                    Camera::looking_at(behind + head, play.player.position + head + forward, options.fov.unwrap_or(70.0))
+                } else {
+                    Camera::looking_at(last + head + forward * 0.25, site.0 + head * 1.4, options.fov.unwrap_or(75.0))
+                };
             }
         }
         let time = 10.0 + step as f32 / 60.0;
