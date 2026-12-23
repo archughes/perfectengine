@@ -175,10 +175,19 @@ impl Gpu {
     }
 
     pub fn module(&self, label: &str, source: &str) -> wgpu::ShaderModule {
-        self.device.create_shader_module(wgpu::ShaderModuleDescriptor {
+        let descriptor = wgpu::ShaderModuleDescriptor {
             label: Some(label),
             source: wgpu::ShaderSource::Wgsl(source.into()),
-        })
+        };
+        // SAFETY: every loop in these shaders ends. Counting its rounds, as WGPU
+        // does otherwise to be sure of that, costs older GPUs a few percent.
+        // Reads and writes stay checked.
+        unsafe {
+            self.device.create_shader_module_trusted(descriptor, wgpu::ShaderRuntimeChecks {
+                bounds_checks: true,
+                force_loop_bounding: false,
+            })
+        }
     }
 
     pub fn kernel(
