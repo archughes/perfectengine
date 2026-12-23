@@ -169,6 +169,9 @@ fn splat(surfel: Surfel, identity: u32, mode: u32) {
     // Streaks stay smooth.
     let wear = 0.34 * smoothstep(0.1, 0.5, dot(surfel.axis_v, surfel.axis_v) / reach);
     let width = i32(view.size.x);
+    // A disc that reaches the plane of the eye does not look like an ellipse at
+    // all: ask every ray whether it hits it.
+    let beside = !ortho && !fluffy && c.z < radius;
     for (var y = low.y; y <= high.y; y++) {
         for (var x = low.x; x <= high.x; x++) {
             let d = vec2<f32>(f32(x), f32(y)) + 0.5 - center;
@@ -200,7 +203,17 @@ fn splat(surfel: Surfel, identity: u32, mode: u32) {
                     continue;
                 }
             }
-            let at = clamp(depth + dot(d, gradient), depth_low, depth_high);
+            var at = clamp(depth + dot(d, gradient), depth_low, depth_high);
+            if (beside) {
+                let ray = vec3<f32>((d + center - view.size.xy * 0.5 - view.jitter.xy) * vec2<f32>(1.0, -1.0) / scale, 1.0);
+                let along = dot(n, c) / dot(n, ray);
+                let hit = ray * along - c;
+                let within = vec2<f32>(dot(hit, u3) / dot(u3, u3), dot(hit, v3) / dot(v3, v3));
+                if (!(along > NEAR) || dot(within, within) > 1.1) {
+                    continue;
+                }
+                at = NEAR / along;
+            }
             write_pixel(view.flags.y + u32(y * width + x), at, identity, mode);
         }
     }

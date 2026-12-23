@@ -42,8 +42,8 @@ You are Argent, a silver android swordswoman. You start in a glade beside a form
 | `5` | giant leap: winds up and jumps by itself. `Space` jumps early, `Q` or a cut calls it off |
 | `6` | take off; in the air, glide without holding `Space` |
 | `7` | tea, at the red umbrella; says where that is if it is far |
-| `8` | free, for a tool to come |
-| `9` | get into the rowing boat, or out of it; says where it is if it is far |
+| `8` | the spade, which lies by the boat with the bucket: `Left click` digs, `Right click` digs into the bucket. Again puts both down |
+| `9` | the bucket: `Left click` fills it with sand or water, pours it or turns it out, `Right click` builds a wall or decorates |
 | `0` | put everything away |
 
 | World | |
@@ -106,7 +106,7 @@ To film the scripted tour (tea, sword practice, leap, surge, flight):
 cargo run --release --bin world -- tour=0..60 frames=1440 movie=frames
 ```
 
-To film her moving up close, use `study=walk|run|sprint|jump|slash|face|rest` with `frames=N movie=DIR`. `orbit=` sets the angle around her:
+To film her moving up close, use `study=walk|run|sprint|jump|slash|face|rest|dig|castle|tunnel` with `frames=N movie=DIR`. `orbit=` sets the angle around her:
 
 ```
 cargo run --release --bin world -- study=run frames=240 movie=frames orbit=0..90
@@ -123,6 +123,7 @@ cargo run --release --bin world -- scene=grow age=0.02..1 orbit=0..70 frames=120
 - **Trees** (`tree.rs`). Space colonization: branches grow towards points of free light and use them up. Limb thickness follows the pipe model, so cross-sections add up at every fork. Joints are stored in birth order, which means any prefix of the list is a younger version of the same tree; that is how `scene=grow` works. Twelve species share the code: oak, ancient oak, beech (green or copper), birch, pine, spruce, cypress, willow, cherry, maple, dead snag and bush. Each tree also gets a history of its own: a lean, a crooked or forked trunk, sectors of crown lost to storms, dead branches, snapped limbs, burls, a hollow, surface roots, ivy, moss and shelf fungi.
 - **Terrain** (`terrain.rs`). Ridged noise shaped into an island, then eroded by simulated raindrops that carve gullies and deposit sediment. The CPU keeps a Hermite height field; the GPU invents surfels from it on demand, adding finer noise octaves as you approach. No terrain surfel is ever stored.
 - **Coast** (`shore.rs`). Bays fill with smooth beaches, windy ones grow mini-dunes, and headlands are bare rock. The zones come from exposure, steepness and a slow drift of the seed, and sit in the same texture as the other terrain maps. The grid holds only the broad shape; dune crests, ripples, joints and tilted beds are formulas that the shaders and the collision code share. Sea stacks and fallen blocks are assets (`Crag` in `props.rs`), as is the line of weed at high water.
+- **Sand** (`sand.rs`, `sandbox.rs`, `tunnel.rs`). Around whatever has been dug, a finer grid of 6 cm cells holds how far the ground has moved and how wet it is; the shaders and the collision code add it to the terrain. Sand is counted in grains, so none is lost between hole, heap and bucket. It slides to the slope its wetness holds, and the waves level it. A height field cannot overhang, so tunnels are a sparse volume of distances with walls of surfels, and the ground is left out where they come up.
 - **Grass** is generated the same way, one blade per compute lane.
 - **Garden** (`props.rs`). Flower borders and round beds, planted flower by flower in drill rows inside clipped box hedges.
 - **Rocks, ruin and lanterns** (`props.rs`). The ruin is CSG built with the engine's own `FieldProgram`. The teapot is `mesh_output.msh`.

@@ -8,6 +8,7 @@
 use crate::geometry::implicit::Vec3;
 use super::noise::{fbm2, ridged2, smoothstep, Rng};
 use super::parallel_map;
+use super::sand::Sand;
 use super::shore::{self, Slope, Zones, SHORE_HIGH, SHORE_LOW};
 use super::tidepool::{self, Pool};
 
@@ -29,6 +30,8 @@ pub struct Terrain {
     pub bound_levels: Vec<u32>,
     /// Basins cut into the surface; see tidepool.rs.
     pub pools: Vec<Pool>,
+    /// What has been dug and heaped since; see sand.rs.
+    pub sand: Sand,
 }
 
 /// `hash_u32` from common.wesl.
@@ -70,6 +73,7 @@ impl Terrain {
             bounds: Vec::new(),
             bound_levels: Vec::new(),
             pools: Vec::new(),
+            sand: Sand::default(),
         };
         let texel = terrain.texel();
         // Droplet count scales with area so the look is resolution independent.
@@ -93,6 +97,7 @@ impl Terrain {
             bounds: Vec::new(),
             bound_levels: Vec::new(),
             pools: Vec::new(),
+            sand: Sand::default(),
         };
         terrain.finish(0);
         terrain
@@ -246,6 +251,11 @@ impl Terrain {
     /// Surface height and gradient (dh/dx, dh/dz), matching the shader's
     /// bicubic Hermite patch without its sub-metre detail octaves.
     pub fn sample(&self, x: f32, z: f32) -> (f32, f32, f32) {
+        self.sand.broadly_moved(x, z, self.sample_untouched(x, z))
+    }
+
+    /// The same as it was before anyone took a spade to it.
+    pub fn sample_untouched(&self, x: f32, z: f32) -> (f32, f32, f32) {
         tidepool::carved(&self.pools, x, z, self.patch(x, z))
     }
 
@@ -279,6 +289,11 @@ impl Terrain {
     /// `terrain_surface` in scene.wesl: only what samples `spacing` metres apart
     /// can show.
     pub fn detailed(&self, x: f32, z: f32, spacing: f32) -> (f32, f32, f32) {
+        self.sand.moved(x, z, self.bare(x, z, spacing))
+    }
+
+    /// The same as it was before anyone took a spade to it.
+    pub fn bare(&self, x: f32, z: f32, spacing: f32) -> (f32, f32, f32) {
         let (mut height, mut gx, mut gz) = self.patch(x, z);
         let [sand, dune, crag, _] = self.zones(x, z, height);
         let slope = (gx * gx + gz * gz).sqrt();
@@ -369,6 +384,13 @@ impl Terrain {
     pub fn normal(&self, x: f32, z: f32) -> Vec3 {
         let (_, dx, dz) = self.sample(x, z);
         Vec3::new(-dx, 1.0, -dz).normalized_or(Vec3::new(0.0, 1.0, 0.0))
+    }
+
+    /// Height and normal of whatever carries somebody whose feet are at `p`: the
+    /// floor of a tunnel, or the surface.
+    pub fn footing(&self, p: Vec3) -> (f32, Vec3) {
+        self.sand.cave.floor(self, p.x, p.y, p.z)
+            .map_or_else(|| (self.surface(p.x, p.z).0, self.normal(p.x, p.z)), |floor| (floor, Vec3::new(0.0, 1.0, 0.0)))
     }
 
     /// `[wetness, sky visibility, forest density, grass density]` in [0, 1].

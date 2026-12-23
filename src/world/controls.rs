@@ -15,6 +15,7 @@ use sdl2::mouse::MouseButton;
 use super::places::bearing;
 use super::play::Play;
 use super::player::{Controls, Gait};
+use super::sandbox::Tool;
 use super::scenes::World;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -193,8 +194,8 @@ pub const TOPICS: &[Topic] = &[
     topic(Group::Numbers, &[Action::Slot(5)], "giant leap", "giant leap: winds up and jumps by itself. `Space` jumps early, `Q` or a cut calls it off"),
     topic(Group::Numbers, &[Action::Slot(6)], "take off, then glide", "take off; in the air, glide without holding `Space`"),
     topic(Group::Numbers, &[Action::Slot(7)], "sit down to tea", "tea, at the red umbrella; says where that is if it is far"),
-    topic(Group::Numbers, &[Action::Slot(8)], "nothing yet", "free, for a tool to come"),
-    topic(Group::Numbers, &[Action::Slot(9)], "the boat", "get into the rowing boat, or out of it; says where it is if it is far"),
+    topic(Group::Numbers, &[Action::Slot(8)], "spade", "the spade, which lies by the boat with the bucket: `Left click` digs, `Right click` digs into the bucket. Again puts both down"),
+    topic(Group::Numbers, &[Action::Slot(9)], "bucket", "the bucket: `Left click` fills it with sand or water, pours it or turns it out, `Right click` builds a wall or decorates"),
     topic(Group::Numbers, &[Action::Slot(0)], "empty hands", "put everything away"),
     topic(Group::World, &[Action::HourBack, Action::HourOn], "time of day", "time of day"),
     topic(Group::World, &[Action::SeasonBack, Action::SeasonOn], "season", "season"),
@@ -374,13 +375,16 @@ pub struct Pilot {
     notice: Option<(String, f32)>,
     /// Zoom to go back to from her own eyes.
     behind: f32,
+    /// The buttons for the tool in her hands: just tapped, and already down.
+    work_tapped: [bool; 2],
+    working: [bool; 2],
 }
 
 impl Default for Pilot {
     fn default() -> Self {
         Self {
             sword_out: false, walking: false, crouched: None, jump_tapped: false, dash_due: 0.0, gliding: false,
-            stunt: None, restart: 0.0, notice: None, behind: 4.2,
+            stunt: None, restart: 0.0, notice: None, behind: 4.2, work_tapped: [false; 2], working: [false; 2],
         }
     }
 }
@@ -394,6 +398,8 @@ impl Pilot {
     /// An action begins.
     pub fn tap(&mut self, action: Action, play: &mut Play, world: &World) {
         match action {
+            Action::Strike if play.tool().is_some() => self.work_tapped[0] = true,
+            Action::Throw if play.tool().is_some() => self.work_tapped[1] = true,
             Action::Strike | Action::Throw => {
                 self.stunt = None;
                 play.slash(action == Action::Throw);
@@ -438,6 +444,10 @@ impl Pilot {
     /// The number row.
     fn pick(&mut self, slot: u8, play: &mut Play, world: &World) {
         self.stunt = None;
+        // The blade and the empty hand leave spade and bucket behind.
+        if let (0..=4, Some(tool)) = (slot, play.tool()) {
+            play.take_tool(tool, world);
+        }
         let afoot = play.player.gait == Gait::Ground && !play.drinking() && !play.aboard();
         match slot {
             1 if play.hero.sword_drawn() => {
@@ -470,20 +480,15 @@ impl Pilot {
                 };
                 self.say(text);
             }
-            9 if play.use_boat(world) => {}
-            9 => {
-                let at = play.player.position;
-                self.say(match &play.boat {
-                    Some(boat) => format!("The boat is {:.0} m {}", (boat.position - at).length(), bearing(at, play.follow.yaw, boat.position)),
-                    None => "There is no boat here".to_owned(),
-                });
-            }
             0 => {
                 self.sword_out = false;
                 play.hero.sheathe();
             }
-            // Tools go here: remember what she holds, and let `Strike` use it.
-            _ => self.say(format!("Nothing in slot {slot} yet")),
+            _ => {
+                self.sword_out = false;
+                play.hero.sheathe();
+                play.take_tool(if slot == 8 { Tool::Spade } else { Tool::Bucket }, world);
+            }
         }
     }
 
@@ -508,6 +513,8 @@ impl Pilot {
             self.crouched = None;
         }
         self.perform(dt, &mut controls, play);
+        let tapped = std::mem::take(&mut self.work_tapped);
+        self.work([input.held(Action::Strike) || tapped[0], input.held(Action::Throw) || tapped[1]], play);
 
         self.dash_due -= dt;
         if self.dash_due > 0.0 && play.dash(&controls) {
@@ -519,6 +526,22 @@ impl Pilot {
             play.hero.hold_sword();
         }
         controls
+    }
+
+    /// Keeps the tool in her hands at work, or stops it.
+    fn work(&mut self, wanted: [bool; 2], play: &mut Play) {
+        if wanted[0] != self.working[0] {
+            play.use_tool(wanted[0]);
+        }
+        if wanted[1] != self.working[1] {
+            play.alt_tool(wanted[1]);
+        }
+        self.working = wanted;
+    }
+
+    /// Nobody steers her any more.
+    pub fn let_go(&mut self, play: &mut Play) {
+        self.work([false; 2], play);
     }
 
     fn perform(&mut self, dt: f32, controls: &mut Controls, play: &mut Play) {
@@ -571,8 +594,19 @@ impl Pilot {
         if let Some((text, _)) = &self.notice {
             return Some(text.clone());
         }
-        usable(play, world).map(|thing| format!("{}: {}", key_name(Action::Use), thing.name()))
+        usable(play, world)
+            .map(|thing| format!("{}: {}", key_name(Action::Use), thing.name()))
+            .or_else(|| play.tools.hint(&play.player).map(|text| calm(&text)))
     }
+}
+
+/// A line in capitals as an ordinary sentence.
+fn calm(text: &str) -> String {
+    let mut text = text.to_lowercase();
+    if let Some(first) = text.get_mut(0..1) {
+        first.make_ascii_uppercase();
+    }
+    text
 }
 
 /// What `E` does here. New things to use join this list.
@@ -623,6 +657,7 @@ mod tests {
     use super::*;
     use crate::geometry::implicit::Vec3;
     use crate::world::player::{Follow, Player};
+    use crate::world::sandbox::Script;
     use crate::world::scenes::Scene;
     use crate::world::terrain::Terrain;
     use crate::world::tree::Species;
@@ -915,35 +950,77 @@ mod tests {
         desk.wait(0.3);
         assert_eq!(desk.play.player.gait, Gait::Air);
         desk.until(5.0, |play| play.player.gait == Gait::Ground);
-        // 6 on the ground takes off; nothing happens on the free one.
+        // 6 on the ground takes off.
         desk.tap(Scancode::Num6);
         desk.wait(0.5);
         assert_eq!(desk.play.player.gait, Gait::Fly);
-        desk.tap(Scancode::Num8);
-        assert!(desk.pilot.hint(&desk.play, desk.world).unwrap().contains("slot 8"));
     }
 
     #[test]
-    fn the_boat_is_boarded_and_left_with_e_or_9() {
+    fn spade_and_bucket_work_with_the_mouse_buttons() {
         let world = crate::world::places::tests::island();
         let mut play = Play::new(world);
         let mut pilot = Pilot::default();
+        let mut input = Input::default();
+        pilot.tap(Action::Slot(8), &mut play, world);
+        assert!(play.tool().is_none());
+        assert_eq!(pilot.hint(&play, world).unwrap(), "The spade and bucket are by the boat");
+        let mut play = Play::new(world);
+        let tools = world.kit.as_ref().unwrap().waiting.0;
+        assert!((tools - play.boat.unwrap().position).length() < 5.0, "they are said to be by the boat");
+        // Beside the tools, they come along; the hint says so in plain words.
+        Script::of("dig", &mut play, world, false);
+        assert!(pilot.hint(&play, world).unwrap().starts_with("Press 8"), "{:?}", pilot.hint(&play, world));
+        pilot.tap(Action::Slot(8), &mut play, world);
+        assert_eq!(play.tool(), Some(Tool::Spade));
+        assert!(pilot.hint(&play, world).unwrap().starts_with("Left: dig"));
+        play.follow.pitch = -0.9;
+        let run = |pilot: &mut Pilot, play: &mut Play, input: &Input, seconds: f32| {
+            for _ in 0..(seconds / STEP) as usize {
+                let controls = pilot.drive(STEP, input, play);
+                play.update(STEP, &controls, world);
+            }
+        };
+        // The left button digs instead of cutting, even at the shortest tap.
+        pilot.tap(Action::Strike, &mut play, world);
+        run(&mut pilot, &mut play, &input, 0.1);
+        assert!(play.tools.busy() && !play.hero.sword_drawn());
+        run(&mut pilot, &mut play, &input, 3.0);
+        assert!(!play.tools.busy(), "it stops by itself");
+        // Held, it goes on; not once the keyboard is gone.
+        let left = Press::Mouse(sdl2::mouse::MouseButton::Left);
+        input.press(left);
+        run(&mut pilot, &mut play, &input, 4.0);
+        assert!(play.tools.busy());
+        input.clear();
+        run(&mut pilot, &mut play, &input, 3.0);
+        assert!(!play.tools.busy());
         pilot.tap(Action::Slot(9), &mut play, world);
-        let hint = pilot.hint(&play, world).unwrap();
-        assert!(hint.starts_with("The boat is"), "{hint}");
+        assert_eq!(play.tool(), Some(Tool::Bucket));
+        // The sword leaves them where she stands.
+        pilot.tap(Action::Slot(1), &mut play, world);
+        run(&mut pilot, &mut play, &input, 0.1);
+        assert!(play.tool().is_none() && play.hero.sword_drawn());
+        play.restart(world);
+    }
+
+    #[test]
+    fn the_boat_is_boarded_and_left_with_e() {
+        let world = crate::world::places::tests::island();
+        let mut play = Play::new(world);
         let boat = play.boat.unwrap();
         let beside = boat.position + Vec3::new(boat.heading.cos(), 0.0, boat.heading.sin()) * 1.2;
         let pilot = &mut Pilot::default();
         play.put(beside, 0.0, world);
         assert_eq!(pilot.hint(&play, world).unwrap(), "E: get into the boat");
-        pilot.tap(Action::Slot(9), &mut play, world);
+        pilot.tap(Action::Use, &mut play, world);
         for _ in 0..240 {
             play.update(STEP, &Controls::default(), world);
         }
         assert!(play.aboard());
         assert_eq!(pilot.hint(&play, world).unwrap(), "E: get out");
         // No cuts, leaps or dashes in there.
-        for slot in [1, 2, 3, 4, 5, 6] {
+        for slot in [1, 2, 3, 4, 5, 6, 8, 9] {
             pilot.tap(Action::Slot(slot), &mut play, world);
             for _ in 0..30 {
                 let controls = pilot.drive(STEP, &Input::default(), &mut play);

@@ -2087,13 +2087,23 @@ pub enum Act {
     Row(Seat),
 }
 
+/// Work with tools: how it bends her, and where it wants her hands.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Work {
+    /// Crouch in metres, lean and twist in radians.
+    pub bend: [f32; 3],
+    /// Left and right: the middle of the grip in the world, and where the
+    /// fingers point across it.
+    pub hands: [Option<(Vec3, Vec3)>; 2],
+}
+
 pub const STRIKE_LENGTH: f32 = 0.55;
 /// When the edge crosses the middle of the fan.
 pub const STRIKE_MOMENT: f32 = 0.17;
 pub const TEA_LENGTH: f32 = 14.0;
 
 /// Smooth interpolation through (time, value) keys.
-fn keyed(t: f32, keys: &[(f32, f32)]) -> f32 {
+pub(super) fn keyed(t: f32, keys: &[(f32, f32)]) -> f32 {
     let mut value = keys[0].1;
     for pair in keys.windows(2) {
         if t > pair[0].0 {
@@ -2103,7 +2113,7 @@ fn keyed(t: f32, keys: &[(f32, f32)]) -> f32 {
     value
 }
 
-fn keyed_point(t: f32, keys: &[(f32, Vec3)]) -> Vec3 {
+pub(super) fn keyed_point(t: f32, keys: &[(f32, Vec3)]) -> Vec3 {
     let axis = |pick: fn(Vec3) -> f32| keyed(t, &keys.iter().map(|(time, p)| (*time, pick(*p))).collect::<Vec<_>>());
     Vec3::new(axis(|p| p.x), axis(|p| p.y), axis(|p| p.z))
 }
@@ -2147,6 +2157,8 @@ pub struct Hero {
     settled: bool,
     /// Seconds until the blade goes back into its scabbard.
     drawn: f32,
+    /// What her hands are busy with; see sandbox.rs.
+    pub work: Option<Work>,
     parts: [Instance; PARTS],
 }
 
@@ -2172,6 +2184,7 @@ impl Hero {
             hems: [Hem::default(); PANELS],
             settled: false,
             drawn: 0.0,
+            work: None,
             parts: [Instance::default(); PARTS],
         };
         hero.pose = hero.standing();
@@ -2196,6 +2209,14 @@ impl Hero {
 
     pub fn sheathe(&mut self) {
         self.drawn = 0.0;
+    }
+
+    /// The middle of the left fist and of the right one.
+    pub fn fists(&self) -> [Vec3; 2] {
+        [0, 1].map(|side| {
+            let arm = &self.parts[FOREARMS + side];
+            Vec3::new(arm.position[0], arm.position[1], arm.position[2]) + rotate(arm.rotation, Vec3::new(0.0, -FOREARM - FIST, 0.0))
+        })
     }
 
     /// Advances the animation to match how the player moves.
@@ -2226,6 +2247,10 @@ impl Hero {
         for arm in &mut target.arms {
             arm[0] += (-0.8 - arm[0]) * player.charge;
         }
+        // Under a low roof she goes bent, looking ahead.
+        target.body[0] -= 0.75 * player.stoop;
+        target.body[1] += 1.35 * player.stoop;
+        target.head[0] += 0.9 * player.stoop;
         let turn = (look.0 - player.heading + TAU * 1.5).rem_euclid(TAU) - TAU * 0.5;
         if turn.abs() < 2.0 && act == Act::None {
             target.head = [target.head[0] + look.1.clamp(-0.6, 0.6) * 0.6, target.head[1] + (turn * 0.7).clamp(-0.9, 0.9)];
@@ -2250,6 +2275,13 @@ impl Hero {
             }
         } else {
             self.drawn = if act == Act::None { (self.drawn - dt).max(0.0) } else { 0.0 };
+        }
+        if let Some(work) = self.work {
+            target.body[0] -= work.bend[0];
+            target.body[1] += work.bend[1];
+            target.body[3] += work.bend[2];
+            target.head[0] -= 0.25 * work.bend[1];
+            self.drawn = 0.0;
         }
         // Strides are already smooth in time; blending them hard would drag the feet.
         let rate = match act {
@@ -2684,7 +2716,11 @@ impl Hero {
             }
             Act::Shove { hands } => held = hands.map(|at| Some((at, rotate(yaw, -BACK)))),
             Act::Row(seat) => held = seat.hands.map(|at| Some((at, rotate(yaw, -BACK)))),
-            Act::None => {}
+            Act::None => {
+                if let Some(work) = self.work {
+                    held = work.hands;
+                }
+            }
         }
 
         for side in 0..2 {
@@ -2705,7 +2741,7 @@ impl Hero {
                 lower = compose(upper, quaternion(RIGHT, bend));
             }
             parts[ARMS + side] = part(ARMS + side, shoulder, upper, 1.0);
-            let armed = act != Act::None || self.drawn > 0.0 && side == 1;
+            let armed = act != Act::None || self.drawn > 0.0 && side == 1 || held[side].is_some();
             let hurried = player.gait == Gait::Ground && player.velocity.length() > 6.0;
             let skin = if armed || hurried { FOREARMS } else { RELAXED };
             parts[FOREARMS + side] = part(skin + side, elbow, lower, 1.0);

@@ -30,6 +30,8 @@ pub const RADIUS: f32 = 0.27;
 pub const HEIGHT: f32 = 1.68;
 /// Eye level, which the camera follows.
 const EYES: f32 = 1.55;
+/// How far she can duck.
+const LOWEST: f32 = 0.6;
 /// Ground steeper than this normal cannot be stood on.
 const STEEPEST: f32 = 0.55;
 /// How deep the feet hang while afloat.
@@ -91,6 +93,8 @@ pub struct Player {
     pub charge: f32,
     /// Take-offs and landings strong enough to shake the ground, since last asked.
     pub quake: f32,
+    /// How far she has to duck, in metres.
+    pub stoop: f32,
     airborne: f32,
     jump_held: bool,
     /// Seconds for which a jump asked for a little too early still counts.
@@ -117,6 +121,7 @@ impl Player {
             surge: 0.0,
             charge: 0.0,
             quake: 0.0,
+            stoop: 0.0,
             airborne: 0.0,
             jump_held: false,
             jump_due: 0.0,
@@ -126,6 +131,18 @@ impl Player {
 
     pub fn speed(&self) -> f32 {
         (self.velocity.x * self.velocity.x + self.velocity.z * self.velocity.z).sqrt()
+    }
+
+    /// How far she has to duck under the roof of a tunnel, in metres.
+    fn duck(&mut self, terrain: &Terrain) {
+        let room = terrain.sand.cave.headroom(terrain, self.position, HEIGHT + 0.1);
+        self.stoop += ((HEIGHT + 0.1 - room).clamp(0.0, LOWEST) - self.stoop) * 0.2;
+        if self.stoop < 1.0e-3 {
+            self.stoop = 0.0;
+        }
+        for height in [0.35, 0.7, 1.0] {
+            self.position = self.position + terrain.sand.cave.press(terrain, self.position + UP * height, RADIUS);
+        }
     }
 
     pub fn dashing(&self) -> bool {
@@ -207,7 +224,7 @@ impl Player {
                     self.charge = (self.charge + dt * if winding { 1.0 / CHARGE_TIME } else { -4.0 }).clamp(0.0, 1.0);
                     let speed = if controls.sprint { SPRINT_SPEED + (SURGE_SPEED - SPRINT_SPEED) * smoothstep(0.1, 1.0, self.surge) } else if controls.stroll { WALK_SPEED } else { RUN_SPEED } * self.vigour;
                     // Wading, and climbing steep ground, are slower.
-                    let drag = 1.0 - 0.6 * smoothstep(0.2, DRAUGHT, depth);
+                    let drag = 1.0 - (0.6 * smoothstep(0.2, DRAUGHT, depth)).max(0.55 * smoothstep(0.05, 0.3, self.stoop));
                     let uphill = 1.0 - 0.45 * (-wish.dot(self.ground)).clamp(0.0, 1.0);
                     let wish = wish * (speed * drag * uphill);
                     // Turning back on the spot takes hardly longer than setting off.
@@ -324,9 +341,9 @@ impl Player {
         self.position.x = self.position.x.clamp(-limit, limit);
         self.position.z = self.position.z.clamp(-limit, limit);
 
-        let (height, _, _) = terrain.surface(self.position.x, self.position.z);
+        self.duck(terrain);
         // The broad slope decides footing; pebbles do not.
-        let normal = terrain.normal(self.position.x, self.position.z);
+        let (height, normal) = terrain.footing(self.position);
         let gap = self.position.y - height;
         let walkable = normal.y > STEEPEST;
         // Feet follow the ground down small steps instead of launching off them.
@@ -397,13 +414,13 @@ impl Follow {
             return camera;
         }
         let (right, _, forward) = camera.basis();
-        let shoulder = self.focus + right * (0.32 * (self.zoom / 4.2).min(1.0));
+        let shoulder = self.focus + right * (0.32 * (1.0 - player.stoop / LOWEST) * (self.zoom / 4.2).min(1.0));
         let reach = (self.zoom + self.haul) * (1.0 + 0.5 * rush);
         let free = colliders.sweep(terrain, shoulder, -forward, 0.2, reach);
         // Snap in so walls never cut through the view; ease back out.
         self.arm = if free < self.arm { free } else { self.arm + (free - self.arm) * ease(3.5) };
         camera.position = shoulder - forward * self.arm;
-        let (ground, _, _) = terrain.surface(camera.position.x, camera.position.z);
+        let (ground, _) = terrain.footing(camera.position);
         camera.position.y = camera.position.y.max(ground.max(player.sea) + 0.22);
         camera
     }

@@ -15,6 +15,7 @@ import super::scene::{
 import super::heavens::SKY_METEOR;
 import super::tidepool::{pooled_rock, pooled_wet};
 import super::holes::wisp_look;
+import super::sand::{sand_at, worked_sand};
 
 struct ReadQueue {
     dispatch: vec3<u32>,
@@ -214,7 +215,10 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
         let ground = ground_material(position, normal, spacing);
         color = ground.color;
         wetness = ground.wetness;
-        ao = terrain_map(position.xz).y;
+        let sand = worked_sand(sand_at(position.xz), position.xz, spacing, color, wetness);
+        color = sand.color;
+        wetness = sand.wetness;
+        ao = terrain_map(position.xz).y * sand.ao;
     } else {
         // Whatever reached this pixel was drawn.
         accept_spare_lanes(64.0);

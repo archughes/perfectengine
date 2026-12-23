@@ -12,6 +12,7 @@ import super::common::{ NEAR,
 import super::heavens::light_reach;
 import super::tidepool::{pooled_ground, pooled_water, near_pool, ROCK};
 import super::holes::{stir, shove, puff_surfel, wisp, wisp_surfel};
+import super::sand::{moved_ground, sand_at};
 
 @group(0) @binding(0) var<uniform> globals: Globals;
 @group(0) @binding(1) var<uniform> view: View;
@@ -159,7 +160,7 @@ fn terrain_surface(xz: vec2<f32>, spacing: f32) -> vec3<f32> {
         let broken = crag_relief(xz * ROCK, vec3<f32>(0.0), 0.0, 0.0);
         shelf = vec3<f32>(broken.x / ROCK, broken.yz);
     }
-    return pooled_ground(globals.pools, xz, surface, shelf);
+    return moved_ground(xz, pooled_ground(globals.pools, xz, surface, shelf));
 }
 
 // The lower half of the texture holds what the land is like, the upper half
@@ -612,7 +613,11 @@ fn terrain_surfel(entry: vec2<u32>, index: u32) -> Surfel {
     let surface = terrain_surface(xz, spacing);
     let radius = spacing * 1.05;
     let steep = length(surface.yz);
-    if (steep > 1.2 && shore_zones(xz, surface.x).z > 0.2) {
+    let moved = sand_at(xz);
+    if (moved.open > 0.5) {
+        return empty_surfel();
+    }
+    if (steep > 1.2 && (abs(moved.ground.x) > 0.01 || shore_zones(xz, surface.x).z > 0.2)) {
         // The face of a ledge is shorter than a stretched disc: lay this one
         // between two points of the surface instead, so that nothing sticks out.
         let uphill = surface.yz / steep;
@@ -775,7 +780,9 @@ fn grass_blade(entry: vec2<u32>, blade: u32) -> Blade {
     }
     let ground = terrain_surface(xz, 0.04);
     let distance = length(vec3<f32>(xz.x, ground.x, xz.y) - globals_eye());
-    let fade = 1.0 - smoothstep(0.55, 1.0, distance / globals.ground.y);
+    // Nothing grows where somebody has been digging.
+    let dug = sand_at(xz);
+    let fade = (1.0 - smoothstep(0.55, 1.0, distance / globals.ground.y)) * step(abs(dug.ground.x), 0.05) * step(dug.open, 0.5);
     let tuft = 0.5 + 0.5 * noise2(xz * 0.55, 90u).x;
     // Thin turf is short turf: a lawn is a meadow with less grass on it. Dune
     // grass is thin too, but stands tall.

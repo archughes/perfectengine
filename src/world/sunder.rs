@@ -73,6 +73,8 @@ pub enum Edit {
     Instance(u32, Instance),
     Node(u32, ClusterNode),
     Asset(AssetSlot, SurfelAsset),
+    /// Words of the sand's grid, and where they go.
+    Sand(u32, Vec<u32>),
 }
 
 #[derive(Clone, Debug)]

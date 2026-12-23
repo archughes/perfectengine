@@ -69,7 +69,7 @@ pub fn all(world: &World) -> Vec<Place> {
             continue;
         }
         let same = |instance: &&super::scatter::Instance| world.assets.iter().any(|other| other.name == name && other.root == instance.root);
-        let Some(nearest) = world.instances.iter().filter(same).min_by(|a, b| distance(a).total_cmp(&distance(b))) else { continue };
+        let Some(nearest) = world.instances.iter().filter(|instance| instance.flags & super::scatter::Instance::HIDDEN == 0).filter(same).min_by(|a, b| distance(a).total_cmp(&distance(b))) else { continue };
         let reach = world.colliders.solid(asset.root).map_or(0.5, |shape| shape.bounds().0.min(6.0) * nearest.scale);
         places.push(Place { name: name.to_owned(), at: position(nearest), apart: reach + 2.4, facing: None });
     }
@@ -135,7 +135,7 @@ pub fn nearest(world: &World, play: &Play, from: Vec3, count: usize) -> Vec<(Str
     let hidden = super::scatter::Instance::HIDDEN | super::scatter::Instance::GHOST;
     let boat = play.boat.iter().flat_map(|boat| boat.instances(play.player.sea));
     let moving: Vec<_> = play.wildlife.instances().chain(boat).filter(|part| part.flags & hidden == 0).collect();
-    for instance in world.instances.iter().chain(&moving) {
+    for instance in world.instances.iter().filter(|instance| instance.flags & hidden == 0).chain(&moving) {
         let at = position(instance);
         let distance = level(at - from).length();
         if distance > RANGE {
@@ -203,6 +203,7 @@ pub(super) mod tests {
         for name in ["glade", "beach", "pool", "tea", "torii", "boat", "ruin", "teapot"] {
             assert!(names.contains(&name), "{name}: {names:?}");
         }
+        assert!(!names.contains(&"shell"), "a hidden thing is no place");
         for place in &places {
             let (spot, heading) = arrive(&world.terrain, &world.colliders, 0.0, place);
             assert!(heading.is_finite());
