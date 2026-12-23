@@ -22,6 +22,11 @@ struct Uniforms {
     ref_y: f32,
     ref_z: f32,
     z_offset: f32,
+    lighting_model: u32,
+    padding0: u32,
+    padding1: u32,
+    padding2: u32,
+    padding3: u32,
 };
 
 struct GpuSurfel {
@@ -30,6 +35,7 @@ struct GpuSurfel {
     tangent: vec4<f32>,
     bitangent: vec4<f32>,
     color: vec4<f32>,
+    material_id: vec4<u32>,
 };
 
 struct TransformedSurfel {
@@ -39,6 +45,7 @@ struct TransformedSurfel {
     axis_u: vec4<f32>,
     axis_v: vec4<f32>,
     color: vec4<f32>,
+    material_id: vec4<u32>,
 };
 
 @group(0) @binding(0) var<uniform> uniforms: Uniforms;
@@ -134,6 +141,7 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
         vec4<f32>(world_normal, 0.0),
         axis_u,
         axis_v,
-        surfel.color
+        surfel.color,
+        surfel.material_id
     );
 }

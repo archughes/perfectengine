@@ -14,23 +14,11 @@ use geometry::{
     demo::build_interactive_fixture_for_qualification,
     implicit::{FieldProgram, Vec3},
     sampling::{Aabb, AdaptiveSurfelSampler, SamplerConfig, Surfel},
-    visibility::{
-        ClusterBuildConfig, SelectionConfig, SurfelClusterTree, VisibilityView,
-    },
+    visibility::{ClusterBuildConfig, SelectionConfig, SurfelClusterTree, VisibilityView},
 };
-use graphics::surfel_renderer::{
-    RenderSurfel, SurfelFrameRenderer, SurfelVec3,
-};
-use types::{
-    light::Light,
-    view_state::ViewState,
-};
-use std::{
-    collections::HashSet,
-    env,
-    mem::size_of,
-    time::Instant,
-};
+use graphics::surfel_renderer::{RenderSurfel, SurfelFrameRenderer, SurfelVec3};
+use std::{collections::HashSet, env, mem::size_of, time::Instant};
+use types::{light::Light, view_state::ViewState};
 
 const FIXTURE_SWEEP: &[&str] = &[
     "Field Demo",
@@ -79,21 +67,18 @@ fn positive_f32(args: &[String], name: &str, default: f32) -> f32 {
     let parsed = value
         .parse::<f32>()
         .unwrap_or_else(|_| panic!("{name} must be a finite positive number"));
-    assert!(parsed.is_finite() && parsed > 0.0, "{name} must be a finite positive number");
+    assert!(
+        parsed.is_finite() && parsed > 0.0,
+        "{name} must be a finite positive number"
+    );
     parsed
 }
 
 fn field_for_shape(shape: &str) -> FieldProgram {
     match shape {
-        "sphere" => FieldProgram::sphere(Vec3::ZERO, 1.0, 1)
-            .expect("sphere construction failed"),
-        "rounded-box" => FieldProgram::rounded_box(
-            Vec3::ZERO,
-            Vec3::new(0.8, 0.65, 0.5),
-            0.12,
-            2,
-        )
-        .expect("rounded-box construction failed"),
+        "sphere" => FieldProgram::sphere(Vec3::ZERO, 1.0, 1).expect("sphere construction failed"),
+        "rounded-box" => FieldProgram::rounded_box(Vec3::ZERO, Vec3::new(0.8, 0.65, 0.5), 0.12, 2)
+            .expect("rounded-box construction failed"),
         "capsule" => FieldProgram::capsule(
             Vec3::new(0.0, -0.65, 0.0),
             Vec3::new(0.0, 0.65, 0.0),
@@ -108,19 +93,15 @@ fn field_for_shape(shape: &str) -> FieldProgram {
 fn renderer_authored_fixture(name: &str) -> Option<Vec<Surfel>> {
     match name {
         "Coplanar Depth Tie" => Some(
-            [
-                (1, 52.0),
-                (2, 52.0),
-                (3, 52.0),
-            ]
-            .iter()
-            .map(|(material_id, radius)| Surfel {
-                position: Vec3::ZERO,
-                normal: Vec3::new(0.0, 0.0, 1.0),
-                radius: *radius,
-                material_id: *material_id,
-            })
-            .collect(),
+            [(1, 52.0), (2, 52.0), (3, 52.0)]
+                .iter()
+                .map(|(material_id, radius)| Surfel {
+                    position: Vec3::ZERO,
+                    normal: Vec3::new(0.0, 0.0, 1.0),
+                    radius: *radius,
+                    material_id: *material_id,
+                })
+                .collect(),
         ),
         _ => None,
     }
@@ -142,16 +123,18 @@ fn build_fixture(name: &str, target_error: f32) -> Vec<Surfel> {
 fn surfel_set(surfels: &[Surfel]) -> HashSet<(u32, u32, u32, u32, u32, u32, u32, u32)> {
     surfels
         .iter()
-        .map(|surfel| (
-            surfel.position.x.to_bits(),
-            surfel.position.y.to_bits(),
-            surfel.position.z.to_bits(),
-            surfel.normal.x.to_bits(),
-            surfel.normal.y.to_bits(),
-            surfel.normal.z.to_bits(),
-            surfel.radius.to_bits(),
-            surfel.material_id,
-        ))
+        .map(|surfel| {
+            (
+                surfel.position.x.to_bits(),
+                surfel.position.y.to_bits(),
+                surfel.position.z.to_bits(),
+                surfel.normal.x.to_bits(),
+                surfel.normal.y.to_bits(),
+                surfel.normal.z.to_bits(),
+                surfel.radius.to_bits(),
+                surfel.material_id,
+            )
+        })
         .collect()
 }
 
@@ -209,14 +192,21 @@ fn compare_images(reference: &[u8], candidate: &[u8]) -> Option<ImageDifference>
     {
         let reference_opaque = reference_pixel[0] != 0;
         let candidate_opaque = candidate_pixel[0] != 0;
-        if reference_opaque { reference_pixels += 1; }
-        if candidate_opaque { candidate_pixels += 1; }
-        if reference_opaque && candidate_opaque { intersection_pixels += 1; }
-        if reference_opaque || candidate_opaque { union_pixels += 1; }
+        if reference_opaque {
+            reference_pixels += 1;
+        }
+        if candidate_opaque {
+            candidate_pixels += 1;
+        }
+        if reference_opaque && candidate_opaque {
+            intersection_pixels += 1;
+        }
+        if reference_opaque || candidate_opaque {
+            union_pixels += 1;
+        }
         if reference_opaque && candidate_opaque {
             for channel in 1..4 {
-                let shading_delta =
-                    reference_pixel[channel].abs_diff(candidate_pixel[channel]);
+                let shading_delta = reference_pixel[channel].abs_diff(candidate_pixel[channel]);
                 shading_error_sum += u64::from(shading_delta);
                 max_shading_byte_error = max_shading_byte_error.max(shading_delta);
                 shading_channel_count += 1;
@@ -225,13 +215,14 @@ fn compare_images(reference: &[u8], candidate: &[u8]) -> Option<ImageDifference>
 
         max_alpha_error = max_alpha_error.max(reference_pixel[0].abs_diff(candidate_pixel[0]));
 
-        for (&reference_byte, &candidate_byte) in
-            reference_pixel.iter().zip(candidate_pixel.iter())
+        for (&reference_byte, &candidate_byte) in reference_pixel.iter().zip(candidate_pixel.iter())
         {
             let delta = reference_byte.abs_diff(candidate_byte);
             absolute_sum += u64::from(delta);
             max_byte_error = max_byte_error.max(delta);
-            if delta != 0 { different_bytes += 1; }
+            if delta != 0 {
+                different_bytes += 1;
+            }
         }
     }
 
@@ -282,9 +273,14 @@ fn contour_points(frame: &[u8], width: u32, height: u32) -> Vec<(i32, i32)> {
                 continue;
             }
             let boundary = [
-                (-1, -1), (0, -1), (1, -1),
-                (-1, 0),             (1, 0),
-                (-1, 1),  (0, 1),  (1, 1),
+                (-1, -1),
+                (0, -1),
+                (1, -1),
+                (-1, 0),
+                (1, 0),
+                (-1, 1),
+                (0, 1),
+                (1, 1),
             ]
             .iter()
             .any(|(dx, dy)| !opaque(x + dx, y + dy));
@@ -302,8 +298,7 @@ fn contour_p95(
     width: u32,
     height: u32,
 ) -> Option<ContourDifference> {
-    if reference.len() != candidate.len()
-        || reference.len() != width as usize * height as usize * 4
+    if reference.len() != candidate.len() || reference.len() != width as usize * height as usize * 4
     {
         return None;
     }
@@ -343,16 +338,8 @@ fn render_surfels(surfels: &[Surfel]) -> Vec<RenderSurfel> {
         .map(|surfel| {
             let color = geometry::demo::material_color(surfel.material_id);
             RenderSurfel {
-                position: SurfelVec3::new(
-                    surfel.position.x,
-                    surfel.position.y,
-                    surfel.position.z,
-                ),
-                normal: SurfelVec3::new(
-                    surfel.normal.x,
-                    surfel.normal.y,
-                    surfel.normal.z,
-                ),
+                position: SurfelVec3::new(surfel.position.x, surfel.position.y, surfel.position.z),
+                normal: SurfelVec3::new(surfel.normal.x, surfel.normal.y, surfel.normal.z),
                 radius: surfel.radius,
                 color,
             }
@@ -429,8 +416,7 @@ fn compare_temporal_deltas(
 
     for index in 0..length {
         let fixed_delta = current_fixed[index] as i16 - previous_fixed[index] as i16;
-        let adaptive_delta =
-            current_adaptive[index] as i16 - previous_adaptive[index] as i16;
+        let adaptive_delta = current_adaptive[index] as i16 - previous_adaptive[index] as i16;
         let fixed_motion = fixed_delta.unsigned_abs() as u64;
         let adaptive_motion = adaptive_delta.unsigned_abs() as u64;
         let divergence = (fixed_delta - adaptive_delta).unsigned_abs();
@@ -491,11 +477,8 @@ fn benchmark_fixture(
     assert!(!surfels.is_empty(), "{name} produced no source surfels");
 
     let tree_started = Instant::now();
-    let tree = SurfelClusterTree::build(
-        &surfels,
-        ClusterBuildConfig::default(),
-    )
-    .unwrap_or_else(|error| panic!("{name}: hierarchy construction failed: {error:?}"));
+    let tree = SurfelClusterTree::build(&surfels, ClusterBuildConfig::default())
+        .unwrap_or_else(|error| panic!("{name}: hierarchy construction failed: {error:?}"));
     let tree_build_ms = tree_started.elapsed().as_secs_f64() * 1000.0;
 
     let fixed_config = SelectionConfig {
@@ -517,10 +500,16 @@ fn benchmark_fixture(
         surfels.len() * size_of::<Surfel>(),
         tree.cluster_count(),
     );
-    println!("view,visible_fixed,adaptive_output,reduction_pct,culled_clusters,collapsed_clusters,represented_surfels,fixed_query_ms,adaptive_query_ms");
-    println!("gate_depth,view,depth,evaluated_visible,culled,accepted,collapse_disabled,depth_span,too_few_sources,material_mismatch,normal_cone,proxy_coverage_error,silhouette,invalid_normal,max_depth_span_world,max_proxy_coverage_error_px,min_normal_cone_cos,max_normal_cone_cos");
+    println!(
+        "view,visible_fixed,adaptive_output,reduction_pct,culled_clusters,collapsed_clusters,represented_surfels,fixed_query_ms,adaptive_query_ms"
+    );
+    println!(
+        "gate_depth,view,depth,evaluated_visible,culled,accepted,collapse_disabled,depth_span,too_few_sources,material_mismatch,normal_cone,proxy_coverage_error,silhouette,invalid_normal,max_depth_span_world,max_proxy_coverage_error_px,min_normal_cone_cos,max_normal_cone_cos"
+    );
     if render_comparison {
-        println!("image_view,view_name,mask_iou,reference_recall,candidate_precision,contour_p95_px,max_byte_error,max_alpha_error,max_shading_byte_error,mean_byte_error,mean_shading_byte_error,different_bytes,comparison_ms,reference_pixels,candidate_pixels");
+        println!(
+            "image_view,view_name,mask_iou,reference_recall,candidate_precision,contour_p95_px,max_byte_error,max_alpha_error,max_shading_byte_error,mean_byte_error,mean_shading_byte_error,different_bytes,comparison_ms,reference_pixels,candidate_pixels"
+        );
     }
 
     let mut total_fixed = 0usize;
@@ -553,18 +542,21 @@ fn benchmark_fixture(
         );
 
         let fixed_started = Instant::now();
-        let fixed = tree.select(view, fixed_config)
+        let fixed = tree
+            .select(view, fixed_config)
             .unwrap_or_else(|error| panic!("{name}: fixed selection failed: {error:?}"));
         let fixed_ms = fixed_started.elapsed().as_secs_f64() * 1000.0;
 
         let adaptive_started = Instant::now();
-        let adaptive = tree.select(view, adaptive_config)
+        let adaptive = tree
+            .select(view, adaptive_config)
             .unwrap_or_else(|error| panic!("{name}: adaptive selection failed: {error:?}"));
         let adaptive_ms = adaptive_started.elapsed().as_secs_f64() * 1000.0;
 
         // Run diagnostics separately so counter collection and its small allocations
         // do not contaminate the fixed/adaptive selector timing comparison.
-        let diagnostic = tree.select_with_diagnostics(view, adaptive_config)
+        let diagnostic = tree
+            .select_with_diagnostics(view, adaptive_config)
             .unwrap_or_else(|error| panic!("{name}: diagnostic selection failed: {error:?}"));
 
         let reduction = if fixed.surfels.is_empty() {
@@ -665,7 +657,9 @@ fn benchmark_fixture(
     // popping metric. It exposes selector membership churn before adding hysteresis.
     println!("orbit_step,selected_count,jaccard_churn_pct,count_delta");
     if temporal_comparison {
-        println!("temporal_step,mean_fixed_motion_delta,mean_adaptive_motion_delta,mean_delta_divergence,p95_delta_divergence,max_delta_divergence");
+        println!(
+            "temporal_step,mean_fixed_motion_delta,mean_adaptive_motion_delta,mean_delta_divergence,p95_delta_divergence,max_delta_divergence"
+        );
     }
     let mut previous: Option<HashSet<(u32, u32, u32, u32, u32, u32, u32, u32)>> = None;
     let mut previous_temporal_frames: Option<(Vec<u8>, Vec<u8>)> = None;
@@ -686,31 +680,23 @@ fn benchmark_fixture(
             800,
             600,
         );
-        let selected = tree.select(view, adaptive_config)
+        let selected = tree
+            .select(view, adaptive_config)
             .unwrap_or_else(|error| panic!("{name}: orbit selection failed: {error:?}"));
         let current = surfel_set(&selected.surfels);
 
         if temporal_comparison {
-            let fixed = tree.select(view, fixed_config)
-                .unwrap_or_else(|error| panic!("{name}: temporal fixed selection failed: {error:?}"));
+            let fixed = tree.select(view, fixed_config).unwrap_or_else(|error| {
+                panic!("{name}: temporal fixed selection failed: {error:?}")
+            });
             let angles = (0.0, angle, 0.0);
             let light_position = (250.0, 180.0, 320.0);
-            let fixed_frame = render_cpu_frame(
-                &fixed.surfels,
-                angles,
-                light_position,
-                projection_scale,
-            );
-            let adaptive_frame = render_cpu_frame(
-                &selected.surfels,
-                angles,
-                light_position,
-                projection_scale,
-            );
+            let fixed_frame =
+                render_cpu_frame(&fixed.surfels, angles, light_position, projection_scale);
+            let adaptive_frame =
+                render_cpu_frame(&selected.surfels, angles, light_position, projection_scale);
 
-            if let Some((previous_fixed, previous_adaptive)) =
-                previous_temporal_frames.as_ref()
-            {
+            if let Some((previous_fixed, previous_adaptive)) = previous_temporal_frames.as_ref() {
                 if let Some(temporal) = compare_temporal_deltas(
                     previous_fixed,
                     &fixed_frame,
@@ -725,12 +711,9 @@ fn benchmark_fixture(
                         temporal.p95_delta_divergence,
                         temporal.max_delta_divergence,
                     );
-                    maximum_temporal_p95 = maximum_temporal_p95.max(
-                        temporal.p95_delta_divergence,
-                    );
-                    maximum_temporal_mean = maximum_temporal_mean.max(
-                        temporal.mean_delta_divergence,
-                    );
+                    maximum_temporal_p95 = maximum_temporal_p95.max(temporal.p95_delta_divergence);
+                    maximum_temporal_mean =
+                        maximum_temporal_mean.max(temporal.mean_delta_divergence);
                 } else {
                     println!("temporal,{step},unavailable");
                 }
@@ -822,9 +805,13 @@ fn main() {
     if has_flag(&args, "--all-fixtures") {
         println!("Phase 12 full fixture selector sweep");
         println!("Included: geometry-backed Phase 11 fixtures and Phase 7/9/8 stress profiles.");
-        println!("Excluded: Teapot/Cube assets (asset-loading path) and Transparency: Single Layer (alpha is not in Surfel).");
+        println!(
+            "Excluded: Teapot/Cube assets (asset-loading path) and Transparency: Single Layer (alpha is not in Surfel)."
+        );
         if temporal_comparison {
-            println!("Temporal image-space comparison enabled; the full fixture matrix will be substantially slower.");
+            println!(
+                "Temporal image-space comparison enabled; the full fixture matrix will be substantially slower."
+            );
         }
         for name in FIXTURE_SWEEP {
             let sampling_started = Instant::now();
@@ -843,7 +830,10 @@ fn main() {
             );
         }
     } else if !explicit_fixtures.is_empty() {
-        println!("Phase 12 selected fixture batch: {}", explicit_fixtures.join(", "));
+        println!(
+            "Phase 12 selected fixture batch: {}",
+            explicit_fixtures.join(", ")
+        );
         for name in &explicit_fixtures {
             let sampling_started = Instant::now();
             let surfels = build_fixture(name, target_error);
@@ -872,22 +862,22 @@ fn main() {
         } else {
             let shape = option(&args, "--shape", "rounded-box");
             let field = field_for_shape(&shape);
-            let bounds = Aabb::new(
-                Vec3::new(-1.5, -1.5, -1.5),
-                Vec3::new(1.5, 1.5, 1.5),
-            )
-            .expect("benchmark bounds are valid");
+            let bounds = Aabb::new(Vec3::new(-1.5, -1.5, -1.5), Vec3::new(1.5, 1.5, 1.5))
+                .expect("benchmark bounds are valid");
             let mut sampler_config = SamplerConfig::for_error(target_error);
             sampler_config.max_surfels = 350_000;
             sampler_config.max_cells = 2_000_000;
-            let sampler = AdaptiveSurfelSampler::new(sampler_config)
-                .expect("sampler configuration is valid");
+            let sampler =
+                AdaptiveSurfelSampler::new(sampler_config).expect("sampler configuration is valid");
 
             let sampling_started = Instant::now();
-            let sampled = sampler.sample(&field, bounds)
+            let sampled = sampler
+                .sample(&field, bounds)
                 .expect("field sampling failed; increase --target-error or inspect the field");
             let sampling_ms = sampling_started.elapsed().as_secs_f64() * 1000.0;
-            println!("shape={shape} target_error={target_error:.5} fixture_build_ms={sampling_ms:.3}");
+            println!(
+                "shape={shape} target_error={target_error:.5} fixture_build_ms={sampling_ms:.3}"
+            );
             sampled.surfels
         };
 
@@ -910,14 +900,24 @@ fn main() {
 
     println!();
     if has_flag(&args, "--render-comparison") || temporal_comparison {
-        println!("NOTE: CPU image comparisons use the production off-screen oriented-surfel rasterizer against the visible fixed-density selection.");
-        println!("NOTE: this still excludes native WGPU selection/upload/render costs and end-to-end presentation timing.");
+        println!(
+            "NOTE: CPU image comparisons use the production off-screen oriented-surfel rasterizer against the visible fixed-density selection."
+        );
+        println!(
+            "NOTE: this still excludes native WGPU selection/upload/render costs and end-to-end presentation timing."
+        );
     } else {
-        println!("NOTE: selector-only CPU measurements; no rasterization or image-error comparison is included.");
+        println!(
+            "NOTE: selector-only CPU measurements; no rasterization or image-error comparison is included."
+        );
     }
-    println!("NOTE: orbit churn is a selector-membership diagnostic, not a perceptual popping score; do not add hysteresis solely from this metric.");
+    println!(
+        "NOTE: orbit churn is a selector-membership diagnostic, not a perceptual popping score; do not add hysteresis solely from this metric."
+    );
     if temporal_comparison {
-        println!("NOTE: temporal delta divergence compares signed per-channel frame-to-frame changes in fixed-density and adaptive CPU renders; it is diagnostic and has no approved pass threshold.");
+        println!(
+            "NOTE: temporal delta divergence compares signed per-channel frame-to-frame changes in fixed-density and adaptive CPU renders; it is diagnostic and has no approved pass threshold."
+        );
     }
 }
 
@@ -955,12 +955,7 @@ mod tests {
     fn identical_temporal_sequences_have_zero_delta_divergence() {
         let previous = vec![0u8, 10, 30, 255, 20, 40, 60, 200];
         let current = vec![5u8, 15, 35, 250, 25, 35, 70, 210];
-        let metrics = compare_temporal_deltas(
-            &previous,
-            &current,
-            &previous,
-            &current,
-        ).unwrap();
+        let metrics = compare_temporal_deltas(&previous, &current, &previous, &current).unwrap();
 
         assert_eq!(metrics.mean_delta_divergence, 0.0);
         assert_eq!(metrics.p95_delta_divergence, 0);
@@ -978,7 +973,8 @@ mod tests {
             &current_fixed,
             &previous_adaptive,
             &current_adaptive,
-        ).unwrap();
+        )
+        .unwrap();
 
         assert_eq!(metrics.mean_delta_divergence, 5.0);
         assert_eq!(metrics.p95_delta_divergence, 5);
@@ -1007,14 +1003,8 @@ mod tests {
 
     #[test]
     fn coverage_and_shared_pixel_shading_errors_are_reported_separately() {
-        let reference = vec![
-            255, 10, 20, 30,
-            255, 40, 50, 60,
-        ];
-        let candidate = vec![
-            0, 0, 0, 0,
-            255, 40, 200, 60,
-        ];
+        let reference = vec![255, 10, 20, 30, 255, 40, 50, 60];
+        let candidate = vec![0, 0, 0, 0, 255, 40, 200, 60];
 
         let metrics = compare_images(&reference, &candidate).unwrap();
         assert_eq!(metrics.max_byte_error, 255);
@@ -1022,4 +1012,3 @@ mod tests {
         assert_eq!(metrics.max_shading_byte_error, 150);
     }
 }
-

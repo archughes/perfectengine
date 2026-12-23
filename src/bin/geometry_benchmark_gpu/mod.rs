@@ -3,9 +3,7 @@ use std::time::Instant;
 use bytemuck::{Pod, Zeroable};
 use wgpu::util::DeviceExt;
 
-use crate::geometry::implicit::{
-    DistanceQuality, FieldProgram, FlatFieldProgram, Vec3,
-};
+use crate::geometry::implicit::{DistanceQuality, FieldProgram, FlatFieldProgram, Vec3};
 
 const WORKGROUP_SIZE: u32 = 64;
 const MAX_VALUE_STACK: usize = 16;
@@ -103,7 +101,9 @@ fn verify_gpu_results(
     let mut gpu_checksum = 0.0_f64;
 
     for (point, gpu) in points.iter().zip(gpu_results.iter()) {
-        let tree = field.sample(*point).expect("CPU tree query failed during GPU parity check");
+        let tree = field
+            .sample(*point)
+            .expect("CPU tree query failed during GPU parity check");
         let value_error = (tree.value - gpu.value).abs();
         let lipschitz_error = (tree.lipschitz_bound - gpu.lipschitz_bound).abs();
         max_value_error = max_value_error.max(value_error);
@@ -144,17 +144,16 @@ fn request_gpu() -> (wgpu::Adapter, wgpu::Device, wgpu::Queue) {
         backends: wgpu::Backends::VULKAN,
         ..Default::default()
     });
-    let adapter = async_std::task::block_on(instance.request_adapter(
-        &wgpu::RequestAdapterOptions {
+    let adapter =
+        async_std::task::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
             power_preference: wgpu::PowerPreference::HighPerformance,
             force_fallback_adapter: false,
             compatible_surface: None,
-        },
-    ))
-    .expect("no Vulkan adapter is available for the field-query benchmark");
+        }))
+        .expect("no Vulkan adapter is available for the field-query benchmark");
 
-    let (device, queue) = async_std::task::block_on(adapter.request_device(
-        &wgpu::DeviceDescriptor {
+    let (device, queue) =
+        async_std::task::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
             label: Some("Implicit Field Query Benchmark Device"),
             required_features: wgpu::Features::default(),
             required_limits: wgpu::Limits {
@@ -164,9 +163,8 @@ fn request_gpu() -> (wgpu::Adapter, wgpu::Device, wgpu::Queue) {
             },
             memory_hints: wgpu::MemoryHints::Performance,
             trace: wgpu::Trace::Off,
-        },
-    ))
-    .expect("could not create a WGPU device for the field-query benchmark");
+        }))
+        .expect("could not create a WGPU device for the field-query benchmark");
 
     (adapter, device, queue)
 }
@@ -458,14 +456,12 @@ pub fn supports_gpu_field_query(flat: &FlatFieldProgram) -> Result<(), String> {
     Ok(())
 }
 
-
 #[cfg(test)]
 mod tests {
-    use super::{distance_quality_code, GpuFieldResult, GpuParameters, GpuQuery};
+    use super::{GpuFieldResult, GpuParameters, GpuQuery, distance_quality_code};
     use crate::geometry::implicit::DistanceQuality;
 
-    const FIELD_QUERY_SHADER: &str =
-        include_str!("../../graphics/field_query_shader.wesl");
+    const FIELD_QUERY_SHADER: &str = include_str!("../../graphics/field_query_shader.wesl");
 
     #[test]
     fn gpu_storage_records_match_wgsl_alignment_and_sizes() {
@@ -492,7 +488,13 @@ mod tests {
 
     #[test]
     fn distance_quality_codes_are_stable_for_the_gpu_contract() {
-        assert_eq!(distance_quality_code(DistanceQuality::ExactSignedDistance), 0);
-        assert_eq!(distance_quality_code(DistanceQuality::ApproximateSignedDistance), 1);
+        assert_eq!(
+            distance_quality_code(DistanceQuality::ExactSignedDistance),
+            0
+        );
+        assert_eq!(
+            distance_quality_code(DistanceQuality::ApproximateSignedDistance),
+            1
+        );
     }
 }

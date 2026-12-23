@@ -3,13 +3,14 @@
 // lie in a layer of their own above the lit sea bed.
 
 import super::common::{
+    in_hull,
     MATERIAL_MOVING, MAT_METAL, MAT_SILK, MAT_PLASMA, MAT_CLOUD, MAT_MOON, MAT_STAR,
     View, Globals, NEAR, PI, TAU, MAT_LEAF, MAT_NEEDLE, MAT_PETAL, MAT_GRASS, MAT_GLOW, MAT_TERRAIN, MAT_ROCK,
     pixel_ray, oct_decode, screen_noise, luminance, hash_u32, unit, unit2, noise2, fbm2, to_view, to_previous_view, swell, rotate,
 };
 import super::sky::lut_uv;
 import super::heavens::{light_point, galaxy, SKY_METEOR};
-import super::tidepool::pool_calm;
+import super::tidepool::{pool_calm, pool_level};
 
 @group(0) @binding(0) var<uniform> globals: Globals;
 @group(0) @binding(1) var<uniform> view: View;
@@ -356,8 +357,10 @@ fn contact_shadow(s: Surface, noise: f32) -> f32 {
 
 // Sunlight gathered into a net of bright lines by the waves above.
 fn caustics(p: vec3<f32>) -> f32 {
-    let depth = globals.ground.x - p.y;
-    if (depth <= 0.0) {
+    let depth = pool_level(globals.pools, p.xz, globals.ground.x) - p.y;
+    // In a pool the net is faint: the water hardly moves.
+    let strength = 1.0 - 0.65 * pool_calm(globals.pools, p.xz, globals.ground.x);
+    if (depth <= 0.0 || in_hull(globals.boat, globals.boat_turn, p)) {
         return 1.0;
     }
     let time = globals.wind.w;
@@ -366,7 +369,7 @@ fn caustics(p: vec3<f32>) -> f32 {
     let a = abs(noise2(xz * 1.15 + vec2<f32>(time * 0.33, time * 0.21), 150u).x + 0.5 * noise2(xz * 2.6 - time * 0.3, 151u).x);
     let b = abs(noise2(xz * 1.4 - vec2<f32>(time * 0.27, -time * 0.24), 152u).x + 0.5 * noise2(xz * 3.1 + time * 0.26, 153u).x);
     let net = pow(1.0 - min(a, 1.0), 7.0) + pow(1.0 - min(b, 1.0), 7.0);
-    return mix(1.0, 0.45 + 1.5 * net, smoothstep(0.0, 0.5, depth) * exp(-depth * 0.16));
+    return mix(1.0, 0.45 + 1.5 * net, smoothstep(0.0, 0.5, depth) * exp(-depth * 0.16) * strength);
 }
 
 // What a polished surface sees in one direction: bright sky, a dark band of
@@ -709,6 +712,18 @@ fn wave_normal(water: vec3<f32>, xz: vec2<f32>, distance: f32) -> vec3<f32> {
         let stirred = (0.05 + 0.05 * min(globals.hero.w, 4.0)) * exp(-0.42 * d) * smoothstep(0.1, 0.5, d);
         slope += aside / (d + 0.01) * sin(d * 7.5 - time * 7.0) * stirred;
     }
+    // A boat under way leaves two arms of ripples opening astern.
+    let speed = length(globals.boat_motion.xy);
+    let astern = xz - globals.boat.xz;
+    if (speed > 0.15 && dot(astern, astern) < 400.0) {
+        let ahead = globals.boat_motion.xy / speed;
+        let across = vec2<f32>(-ahead.y, ahead.x);
+        let back = -dot(astern, ahead);
+        let side = dot(astern, across);
+        let off = abs(side) - (0.45 + 0.34 * max(back, 0.0));
+        let arm = exp(-off * off * 4.0) * smoothstep(-1.4, 0.2, back) * exp(-0.12 * max(back, 0.0)) * min(speed, 2.5) * 0.09;
+        slope += across * sign(side) * sin(off * 8.0) * arm;
+    }
     return normalize(vec3<f32>(-slope.x, 1.0, -slope.y));
 }
 
@@ -778,10 +793,13 @@ fn sea(origin: vec3<f32>, direction: vec3<f32>, distance: f32, beneath: vec3<f32
     let surf = f32(water >> 24u) / 255.0;
     // A pool left behind by the tide has no waves, so no surf or foam.
     let calm = pool_calm(globals.pools, p.xz, globals.ground.x);
-    let normal = normalize(mix(wave_normal(surface, p.xz, distance), vec3<f32>(0.0, 1.0, 0.0), 0.85 * calm));
+    let normal = normalize(mix(wave_normal(surface, p.xz, distance), vec3<f32>(0.0, 1.0, 0.0), 0.7 * calm));
     let v = -direction;
     let cosine = max(dot(normal, v), 0.02);
-    let fresnel = 0.02 + 0.98 * pow(1.0 - cosine, 5.0);
+    // A still pool shows the sky a little more than physics asks, or nobody
+    // would know it was there.
+    var fresnel = 0.02 + 0.98 * pow(1.0 - cosine, 5.0);
+    fresnel = mix(fresnel, min(fresnel * 2.0 + 0.07, 1.0), calm);
     var mirrored = reflect(direction, normal);
     mirrored.y = abs(mirrored.y);
     var reflected = reflected_sky(p, mirrored);
@@ -803,6 +821,8 @@ fn sea(origin: vec3<f32>, direction: vec3<f32>, distance: f32, beneath: vec3<f32
     // Pale sand under clear shallows turns the water turquoise.
     let shallows = exp(-depth * 0.3) * (1.0 - exp(-depth * 1.4));
     color += vec3<f32>(0.006, 0.075, 0.064) * (globals.light_color.rgb * max(l.y, 0.0) * 0.3 * visible + ambient[2].rgb) * shallows * (1.0 - calm);
+    // Still water looks deeper towards the middle, with no colour of its own.
+    color *= 1.0 - 0.4 * calm * smoothstep(0.03, 0.55, depth);
     color = mix(color + through * smoothstep(0.1, 1.5, depth), reflected, fresnel);
     // The glitter path: a broad sheen, and facets that flash one by one.
     let sun = globals.light_color.rgb * visible;

@@ -1,12 +1,19 @@
-use std::time::Instant;
-use async_std::task;
-use wesl_core::include_wesl;
-use sdl2::{pixels::PixelFormatEnum, render::TextureCreator, video::WindowContext};
-use wgpu::{util::DeviceExt, Buffer};
 use crate::{
     graphics::hud::draw_hud,
-    types::{hud::HudState, light::Light, pixel::Pixel, renderer::{Renderer, RendererDiagnostics}, uniforms::Uniforms, view_state::ViewState},
+    types::{
+        hud::HudState,
+        light::Light,
+        pixel::Pixel,
+        renderer::{Renderer, RendererDiagnostics},
+        uniforms::Uniforms,
+        view_state::ViewState,
+    },
 };
+use async_std::task;
+use sdl2::{pixels::PixelFormatEnum, render::TextureCreator, video::WindowContext};
+use std::time::Instant;
+use wesl_core::include_wesl;
+use wgpu::{Buffer, util::DeviceExt};
 
 struct FrameBuffers {
     raytracing_depth_buffer: Buffer,
@@ -68,26 +75,45 @@ impl GpuRenderer<'_> {
     ) -> Result<GpuRenderer<'a>, (sdl2::render::Canvas<sdl2::video::Window>, String)> {
         let (canvas_width, canvas_height) = match canvas.output_size() {
             Ok(size) => size,
-            Err(error) => return Err((canvas, format!("Could not query SDL output size: {error}"))),
+            Err(error) => {
+                return Err((canvas, format!("Could not query SDL output size: {error}")));
+            }
         };
         let texture = match texture_creator.create_texture_streaming(
-            PixelFormatEnum::RGBA8888, canvas_width, canvas_height
+            PixelFormatEnum::RGBA8888,
+            canvas_width,
+            canvas_height,
         ) {
             Ok(texture) => texture,
-            Err(error) => return Err((canvas, format!("Could not create legacy GPU SDL texture: {error}"))),
+            Err(error) => {
+                return Err((
+                    canvas,
+                    format!("Could not create legacy GPU SDL texture: {error}"),
+                ));
+            }
         };
 
         let instance = wgpu::Instance::new(&wgpu::InstanceDescriptor {
             backends: wgpu::Backends::VULKAN,
             ..Default::default()
         });
-        let adapter = match instance.request_adapter(&wgpu::RequestAdapterOptions {
-            power_preference: wgpu::PowerPreference::HighPerformance,
-            compatible_surface: None,
-            ..Default::default()
-        }).await {
+        let adapter = match instance
+            .request_adapter(&wgpu::RequestAdapterOptions {
+                power_preference: wgpu::PowerPreference::HighPerformance,
+                compatible_surface: None,
+                ..Default::default()
+            })
+            .await
+        {
             Ok(adapter) => adapter,
-            Err(error) => return Err((canvas, format!("No compatible Vulkan WGPU adapter is available for the legacy renderer: {error}"))),
+            Err(error) => {
+                return Err((
+                    canvas,
+                    format!(
+                        "No compatible Vulkan WGPU adapter is available for the legacy renderer: {error}"
+                    ),
+                ));
+            }
         };
 
         let adapter_info = adapter.get_info();
@@ -102,7 +128,11 @@ impl GpuRenderer<'_> {
             limits.max_compute_workgroup_size_x,
             limits.max_compute_invocations_per_workgroup,
         ) {
-            return Err((canvas, "Adapter does not support the legacy renderer's 64-thread compute workgroup.".to_string()));
+            return Err((
+                canvas,
+                "Adapter does not support the legacy renderer's 64-thread compute workgroup."
+                    .to_string(),
+            ));
         }
         let diagnostics = RendererDiagnostics {
             adapter_name: adapter_info.name,
@@ -128,9 +158,12 @@ impl GpuRenderer<'_> {
             limits.max_storage_buffer_binding_size,
             limits.max_buffer_size,
         ) {
-            return Err((canvas, format!(
-                "Legacy GPU framebuffer {canvas_width}x{canvas_height} exceeds adapter texture/storage limits."
-            )));
+            return Err((
+                canvas,
+                format!(
+                    "Legacy GPU framebuffer {canvas_width}x{canvas_height} exceeds adapter texture/storage limits."
+                ),
+            ));
         }
         let batch_size = max_pixel_batch_size(
             limits.max_compute_workgroups_per_dimension,
@@ -138,7 +171,10 @@ impl GpuRenderer<'_> {
             limits.max_buffer_size,
         );
         if batch_size == 0 {
-            return Err((canvas, "Adapter cannot hold one Pixel in the legacy GPU storage buffer.".to_string()));
+            return Err((
+                canvas,
+                "Adapter cannot hold one Pixel in the legacy GPU storage buffer.".to_string(),
+            ));
         }
         let frame_buffers =
             FrameBuffers::new(&device, canvas_width as usize * canvas_height as usize);
@@ -146,35 +182,50 @@ impl GpuRenderer<'_> {
             create_pixel_buffer(&device, batch_size * std::mem::size_of::<Pixel>());
 
         device.push_error_scope(wgpu::ErrorFilter::Validation);
-        let shader_module = create_shader_module("Raytracing Compute Shader", &device, include_wesl!("raytracing_shader"));
-        let raytracing_compute_pipeline = device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
-            label: Some("Raytracing Compute Pipeline"),
-            layout: None,
-            module: &shader_module,
-            entry_point: Some("main"),
-            compilation_options: Default::default(),
-            cache: None,
-        });
+        let shader_module = create_shader_module(
+            "Raytracing Compute Shader",
+            &device,
+            include_wesl!("raytracing_shader"),
+        );
+        let raytracing_compute_pipeline =
+            device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+                label: Some("Raytracing Compute Pipeline"),
+                layout: None,
+                module: &shader_module,
+                entry_point: Some("main"),
+                compilation_options: Default::default(),
+                cache: None,
+            });
 
-        let shader_module = create_shader_module("Lighting Compute Shader", &device, include_wesl!("lighting_shader"));
-        let lighting_compute_pipeline = device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
-            label: Some("Lighting Compute Pipeline"),
-            layout: None,
-            module: &shader_module,
-            entry_point: Some("main"),
-            compilation_options: Default::default(),
-            cache: None,
-        });
+        let shader_module = create_shader_module(
+            "Lighting Compute Shader",
+            &device,
+            include_wesl!("lighting_shader"),
+        );
+        let lighting_compute_pipeline =
+            device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+                label: Some("Lighting Compute Pipeline"),
+                layout: None,
+                module: &shader_module,
+                entry_point: Some("main"),
+                compilation_options: Default::default(),
+                cache: None,
+            });
 
-        let shader_module = create_shader_module("Projection Compute Shader", &device, include_wesl!("projection_shader"));
-        let projection_compute_pipeline = device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
-            label: Some("Projection Compute Pipeline"),
-            layout: None,
-            module: &shader_module,
-            entry_point: Some("main"),
-            compilation_options: Default::default(),
-            cache: None,
-        });
+        let shader_module = create_shader_module(
+            "Projection Compute Shader",
+            &device,
+            include_wesl!("projection_shader"),
+        );
+        let projection_compute_pipeline =
+            device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+                label: Some("Projection Compute Pipeline"),
+                layout: None,
+                module: &shader_module,
+                entry_point: Some("main"),
+                compilation_options: Default::default(),
+                cache: None,
+            });
 
         let shader_module = create_shader_module(
             "Projection Resolve Compute Shader",
@@ -192,7 +243,10 @@ impl GpuRenderer<'_> {
             });
 
         if let Some(error) = device.pop_error_scope().await {
-            return Err((canvas, format!("Legacy WGPU shader/pipeline validation failed: {error}")));
+            return Err((
+                canvas,
+                format!("Legacy WGPU shader/pipeline validation failed: {error}"),
+            ));
         }
 
         Ok(GpuRenderer {
@@ -259,9 +313,11 @@ impl Renderer<'_> for GpuRenderer<'_> {
         // Clear all framebuffer state on every render. Explicit clearing keeps the
         // result deterministic and remains correct if these allocations are pooled later.
         self.device.push_error_scope(wgpu::ErrorFilter::Validation);
-        let mut clear_encoder = self.device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
-            label: Some("Clear Frame Buffers"),
-        });
+        let mut clear_encoder =
+            self.device
+                .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                    label: Some("Clear Frame Buffers"),
+                });
         clear_encoder.clear_buffer(&raytracing_depth_buffer, 0, None);
         clear_encoder.clear_buffer(&projection_depth_buffer, 0, None);
         clear_encoder.clear_buffer(&img_buffer, 0, None);
@@ -279,19 +335,24 @@ impl Renderer<'_> for GpuRenderer<'_> {
             let pixel_binding_size = pixel_batch.len() * std::mem::size_of::<Pixel>();
 
             self.device.push_error_scope(wgpu::ErrorFilter::Validation);
-            self.queue.write_buffer(pixel_buffer, 0, bytemuck::cast_slice(pixel_batch));
+            self.queue
+                .write_buffer(pixel_buffer, 0, bytemuck::cast_slice(pixel_batch));
             check_validation_scope(
                 &self.device,
                 &format!("WGPU validation failed writing raytracing batch {batch_index}"),
             );
 
             self.device.push_error_scope(wgpu::ErrorFilter::Validation);
-            let mut encoder = self.device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
-                label: Some("Raytracing Encoder"),
-            });
+            let mut encoder = self
+                .device
+                .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                    label: Some("Raytracing Encoder"),
+                });
             check_validation_scope(
                 &self.device,
-                &format!("WGPU validation failed creating raytracing encoder for batch {batch_index}"),
+                &format!(
+                    "WGPU validation failed creating raytracing encoder for batch {batch_index}"
+                ),
             );
 
             let bind_group_layout = self.raytracing_compute_pipeline.get_bind_group_layout(0);
@@ -299,15 +360,26 @@ impl Renderer<'_> for GpuRenderer<'_> {
             let bind_group = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
                 layout: &bind_group_layout,
                 entries: &[
-                    wgpu::BindGroupEntry { binding: 0, resource: uniform_buffer.as_entire_binding(), },
-                    wgpu::BindGroupEntry { binding: 1, resource: pixel_buffer_binding(pixel_buffer, pixel_binding_size), },
-                    wgpu::BindGroupEntry { binding: 2, resource: raytracing_depth_buffer.as_entire_binding(), },
+                    wgpu::BindGroupEntry {
+                        binding: 0,
+                        resource: uniform_buffer.as_entire_binding(),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 1,
+                        resource: pixel_buffer_binding(pixel_buffer, pixel_binding_size),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 2,
+                        resource: raytracing_depth_buffer.as_entire_binding(),
+                    },
                 ],
                 label: Some("Raytracing Bind Group"),
             });
             check_validation_scope(
                 &self.device,
-                &format!("WGPU validation failed creating raytracing bind group for batch {batch_index}"),
+                &format!(
+                    "WGPU validation failed creating raytracing bind group for batch {batch_index}"
+                ),
             );
 
             self.device.push_error_scope(wgpu::ErrorFilter::Validation);
@@ -322,14 +394,18 @@ impl Renderer<'_> for GpuRenderer<'_> {
             }
             check_validation_scope(
                 &self.device,
-                &format!("WGPU validation failed recording raytracing pass for batch {batch_index}"),
+                &format!(
+                    "WGPU validation failed recording raytracing pass for batch {batch_index}"
+                ),
             );
 
             self.device.push_error_scope(wgpu::ErrorFilter::Validation);
             let command_buffer = encoder.finish();
             check_validation_scope(
                 &self.device,
-                &format!("WGPU validation failed finishing raytracing encoder for batch {batch_index}"),
+                &format!(
+                    "WGPU validation failed finishing raytracing encoder for batch {batch_index}"
+                ),
             );
             self.queue.submit(Some(command_buffer));
         }
@@ -342,19 +418,31 @@ impl Renderer<'_> for GpuRenderer<'_> {
             let pixel_batch = &self.pixels[start..end];
             let pixel_buffer = &self.pixel_batch_buffer;
             let pixel_binding_size = pixel_batch.len() * std::mem::size_of::<Pixel>();
-            self.queue.write_buffer(pixel_buffer, 0, bytemuck::cast_slice(pixel_batch));
+            self.queue
+                .write_buffer(pixel_buffer, 0, bytemuck::cast_slice(pixel_batch));
 
             self.device.push_error_scope(wgpu::ErrorFilter::Validation);
-            let mut encoder = self.device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
-                label: Some("Projection Depth Encoder"),
-            });
+            let mut encoder = self
+                .device
+                .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                    label: Some("Projection Depth Encoder"),
+                });
             let layout = self.projection_compute_pipeline.get_bind_group_layout(0);
             let bind_group = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
                 layout: &layout,
                 entries: &[
-                    wgpu::BindGroupEntry { binding: 0, resource: uniform_buffer.as_entire_binding() },
-                    wgpu::BindGroupEntry { binding: 1, resource: pixel_buffer_binding(pixel_buffer, pixel_binding_size) },
-                    wgpu::BindGroupEntry { binding: 2, resource: projection_depth_buffer.as_entire_binding() },
+                    wgpu::BindGroupEntry {
+                        binding: 0,
+                        resource: uniform_buffer.as_entire_binding(),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 1,
+                        resource: pixel_buffer_binding(pixel_buffer, pixel_binding_size),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 2,
+                        resource: projection_depth_buffer.as_entire_binding(),
+                    },
                 ],
                 label: Some("Projection Depth Bind Group"),
             });
@@ -380,19 +468,31 @@ impl Renderer<'_> for GpuRenderer<'_> {
             let pixel_batch = &self.pixels[start..end];
             let pixel_buffer = &self.pixel_batch_buffer;
             let pixel_binding_size = pixel_batch.len() * std::mem::size_of::<Pixel>();
-            self.queue.write_buffer(pixel_buffer, 0, bytemuck::cast_slice(pixel_batch));
+            self.queue
+                .write_buffer(pixel_buffer, 0, bytemuck::cast_slice(pixel_batch));
 
             self.device.push_error_scope(wgpu::ErrorFilter::Validation);
-            let mut lighting_encoder = self.device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
-                label: Some("Lighting Encoder"),
-            });
+            let mut lighting_encoder =
+                self.device
+                    .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                        label: Some("Lighting Encoder"),
+                    });
             let lighting_layout = self.lighting_compute_pipeline.get_bind_group_layout(0);
             let lighting_bind_group = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
                 layout: &lighting_layout,
                 entries: &[
-                    wgpu::BindGroupEntry { binding: 0, resource: uniform_buffer.as_entire_binding() },
-                    wgpu::BindGroupEntry { binding: 1, resource: pixel_buffer_binding(pixel_buffer, pixel_binding_size) },
-                    wgpu::BindGroupEntry { binding: 2, resource: raytracing_depth_buffer.as_entire_binding() },
+                    wgpu::BindGroupEntry {
+                        binding: 0,
+                        resource: uniform_buffer.as_entire_binding(),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 1,
+                        resource: pixel_buffer_binding(pixel_buffer, pixel_binding_size),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 2,
+                        resource: raytracing_depth_buffer.as_entire_binding(),
+                    },
                 ],
                 label: Some("Lighting Bind Group"),
             });
@@ -411,17 +511,33 @@ impl Renderer<'_> for GpuRenderer<'_> {
             }
 
             self.device.push_error_scope(wgpu::ErrorFilter::Validation);
-            let mut resolve_encoder = self.device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
-                label: Some("Projection Resolve Encoder"),
-            });
-            let resolve_layout = self.projection_resolve_compute_pipeline.get_bind_group_layout(0);
+            let mut resolve_encoder =
+                self.device
+                    .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                        label: Some("Projection Resolve Encoder"),
+                    });
+            let resolve_layout = self
+                .projection_resolve_compute_pipeline
+                .get_bind_group_layout(0);
             let resolve_bind_group = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
                 layout: &resolve_layout,
                 entries: &[
-                    wgpu::BindGroupEntry { binding: 0, resource: uniform_buffer.as_entire_binding() },
-                    wgpu::BindGroupEntry { binding: 1, resource: pixel_buffer_binding(pixel_buffer, pixel_binding_size) },
-                    wgpu::BindGroupEntry { binding: 2, resource: img_buffer.as_entire_binding() },
-                    wgpu::BindGroupEntry { binding: 3, resource: projection_depth_buffer.as_entire_binding() },
+                    wgpu::BindGroupEntry {
+                        binding: 0,
+                        resource: uniform_buffer.as_entire_binding(),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 1,
+                        resource: pixel_buffer_binding(pixel_buffer, pixel_binding_size),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 2,
+                        resource: img_buffer.as_entire_binding(),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 3,
+                        resource: projection_depth_buffer.as_entire_binding(),
+                    },
                 ],
                 label: Some("Projection Resolve Bind Group"),
             });
@@ -441,11 +557,19 @@ impl Renderer<'_> for GpuRenderer<'_> {
         }
 
         self.device.push_error_scope(wgpu::ErrorFilter::Validation);
-        let mut encoder = self.device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
-            label: Some("Image Encoder"),
-        });
+        let mut encoder = self
+            .device
+            .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                label: Some("Image Encoder"),
+            });
 
-        encoder.copy_buffer_to_buffer(&img_buffer, 0, &staging_buffer, 0, (std::mem::size_of::<u32>() * buffer_size) as u64);
+        encoder.copy_buffer_to_buffer(
+            &img_buffer,
+            0,
+            &staging_buffer,
+            0,
+            (std::mem::size_of::<u32>() * buffer_size) as u64,
+        );
         self.queue.submit(Some(encoder.finish()));
         if let Some(error) = task::block_on(self.device.pop_error_scope()) {
             panic!("WGPU validation failed during image readback encoding: {error}");
@@ -455,7 +579,7 @@ impl Renderer<'_> for GpuRenderer<'_> {
         let (sender, receiver) = flume::bounded(1);
         buffer_slice.map_async(wgpu::MapMode::Read, move |v| sender.send(v).unwrap());
         let _ = self.device.poll(wgpu::PollType::wait());
-        let pixel_data= task::block_on(async { 
+        let pixel_data = task::block_on(async {
             if let Ok(Ok(())) = receiver.recv_async().await {
                 let data = buffer_slice.get_mapped_range();
                 let pixel_data: Vec<u8> = bytemuck::cast_slice(&data).to_vec();
@@ -470,7 +594,9 @@ impl Renderer<'_> for GpuRenderer<'_> {
         });
 
         let presentation_started = Instant::now();
-        self.texture.update(None, &pixel_data, self.canvas_width as usize * 4).unwrap();
+        self.texture
+            .update(None, &pixel_data, self.canvas_width as usize * 4)
+            .unwrap();
         self.last_frame_rgba = pixel_data;
         self.canvas.clear();
         self.canvas.copy(&self.texture, None, None).unwrap();
@@ -490,7 +616,7 @@ impl Renderer<'_> for GpuRenderer<'_> {
     fn set_hud(&mut self, hud: HudState) {
         self.hud = hud;
     }
-    
+
     fn readback_rgba(&self) -> Option<&[u8]> {
         Some(&self.last_frame_rgba)
     }
@@ -517,8 +643,7 @@ impl Renderer<'_> for GpuRenderer<'_> {
         ) {
             eprintln!(
                 "Ignoring resize to {}x{}: exceeds adapter texture or storage-buffer limits",
-                width,
-                height,
+                width, height,
             );
             return;
         }
@@ -529,7 +654,10 @@ impl Renderer<'_> for GpuRenderer<'_> {
         ) {
             Ok(texture) => texture,
             Err(error) => {
-                eprintln!("Ignoring resize to {}x{}: SDL texture creation failed: {error}", width, height);
+                eprintln!(
+                    "Ignoring resize to {}x{}: SDL texture creation failed: {error}",
+                    width, height
+                );
                 return;
             }
         };
@@ -544,8 +672,7 @@ const COMPUTE_WORKGROUP_SIZE: usize = 64;
 const MAX_BATCH_WORKGROUPS: u32 = 1024;
 
 fn compute_workgroup_supported(max_size_x: u32, max_invocations: u32) -> bool {
-    max_size_x >= COMPUTE_WORKGROUP_SIZE as u32
-        && max_invocations >= COMPUTE_WORKGROUP_SIZE as u32
+    max_size_x >= COMPUTE_WORKGROUP_SIZE as u32 && max_invocations >= COMPUTE_WORKGROUP_SIZE as u32
 }
 
 fn workgroups_for(invocations: usize) -> u32 {
@@ -557,12 +684,10 @@ fn max_pixel_batch_size(
     max_storage_buffer_binding_size: u32,
     max_buffer_size: u64,
 ) -> usize {
-    let workgroup_capacity = max_workgroups_per_dimension
-        .min(MAX_BATCH_WORKGROUPS) as usize
-        * COMPUTE_WORKGROUP_SIZE;
+    let workgroup_capacity =
+        max_workgroups_per_dimension.min(MAX_BATCH_WORKGROUPS) as usize * COMPUTE_WORKGROUP_SIZE;
     let max_binding_bytes = (max_storage_buffer_binding_size as u64).min(max_buffer_size);
-    let storage_capacity =
-        (max_binding_bytes / std::mem::size_of::<Pixel>() as u64) as usize;
+    let storage_capacity = (max_binding_bytes / std::mem::size_of::<Pixel>() as u64) as usize;
     workgroup_capacity.min(storage_capacity)
 }
 
@@ -573,7 +698,8 @@ fn framebuffer_fits_limits(
     max_storage_buffer_binding_size: u32,
     max_buffer_size: u64,
 ) -> bool {
-    if width == 0 || height == 0
+    if width == 0
+        || height == 0
         || width > max_texture_dimension_2d
         || height > max_texture_dimension_2d
     {
@@ -593,8 +719,8 @@ fn framebuffer_fits_limits(
 #[cfg(test)]
 mod dispatch_tests {
     use super::{
-        compute_workgroup_supported, framebuffer_fits_limits, max_pixel_batch_size,
-        workgroups_for, COMPUTE_WORKGROUP_SIZE, MAX_BATCH_WORKGROUPS,
+        COMPUTE_WORKGROUP_SIZE, MAX_BATCH_WORKGROUPS, compute_workgroup_supported,
+        framebuffer_fits_limits, max_pixel_batch_size, workgroups_for,
     };
 
     #[test]
@@ -626,7 +752,10 @@ mod dispatch_tests {
     #[test]
     fn large_scenes_are_split_into_bounded_dispatch_batches() {
         let batch_size = max_pixel_batch_size(u32::MAX, u32::MAX, u64::MAX);
-        assert_eq!(batch_size, MAX_BATCH_WORKGROUPS as usize * COMPUTE_WORKGROUP_SIZE);
+        assert_eq!(
+            batch_size,
+            MAX_BATCH_WORKGROUPS as usize * COMPUTE_WORKGROUP_SIZE
+        );
         assert_eq!(workgroups_for(batch_size), MAX_BATCH_WORKGROUPS);
         assert!(383_941usize.div_ceil(batch_size) > 1);
     }
@@ -641,10 +770,18 @@ mod dispatch_tests {
 
     #[test]
     fn framebuffer_respects_texture_and_storage_limits() {
-        assert!(framebuffer_fits_limits(800, 600, 4096, 8_000_000, 16_000_000));
-        assert!(!framebuffer_fits_limits(5000, 600, 4096, 8_000_000, 16_000_000));
-        assert!(!framebuffer_fits_limits(800, 600, 4096, 1_000_000, 16_000_000));
-        assert!(!framebuffer_fits_limits(0, 600, 4096, 8_000_000, 16_000_000));
+        assert!(framebuffer_fits_limits(
+            800, 600, 4096, 8_000_000, 16_000_000
+        ));
+        assert!(!framebuffer_fits_limits(
+            5000, 600, 4096, 8_000_000, 16_000_000
+        ));
+        assert!(!framebuffer_fits_limits(
+            800, 600, 4096, 1_000_000, 16_000_000
+        ));
+        assert!(!framebuffer_fits_limits(
+            0, 600, 4096, 8_000_000, 16_000_000
+        ));
     }
 
     #[test]
@@ -703,7 +840,10 @@ mod dispatch_tests {
             10_000.0,
             f32::INFINITY,
         ];
-        let keys: Vec<u32> = values.iter().map(|value| ordered_float_key(*value)).collect();
+        let keys: Vec<u32> = values
+            .iter()
+            .map(|value| ordered_float_key(*value))
+            .collect();
         assert!(keys[0] > 0, "zero must remain an unused-depth sentinel");
         assert!(keys.windows(2).all(|pair| pair[0] < pair[1]));
     }
@@ -727,7 +867,9 @@ fn pixel_buffer_binding(buffer: &wgpu::Buffer, size: usize) -> wgpu::BindingReso
     wgpu::BindingResource::Buffer(wgpu::BufferBinding {
         buffer,
         offset: 0,
-        size: Some(std::num::NonZeroU64::new(size as u64).expect("pixel binding must be non-empty")),
+        size: Some(
+            std::num::NonZeroU64::new(size as u64).expect("pixel binding must be non-empty"),
+        ),
     })
 }
 
@@ -753,7 +895,9 @@ fn create_image_buffer(device: &wgpu::Device, size: usize) -> wgpu::Buffer {
     device.create_buffer(&wgpu::BufferDescriptor {
         label: Some("Image Buffer"),
         size: (std::mem::size_of::<u32>() * size) as u64,
-        usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::COPY_SRC,
+        usage: wgpu::BufferUsages::STORAGE
+            | wgpu::BufferUsages::COPY_DST
+            | wgpu::BufferUsages::COPY_SRC,
         mapped_at_creation: false,
     })
 }
@@ -769,19 +913,17 @@ fn create_staging_buffer(device: &wgpu::Device, size: usize) -> wgpu::Buffer {
 
 async fn request_device(adapter: &wgpu::Adapter) -> Result<(wgpu::Device, wgpu::Queue), String> {
     adapter
-        .request_device(
-            &wgpu::DeviceDescriptor {
-                label: None,
-                required_features: wgpu::Features::default(),
-                required_limits: wgpu::Limits {
-                    max_texture_dimension_1d: 4096,
-                    max_texture_dimension_2d: 4096,
-                    ..wgpu::Limits::default()
-                },
-                memory_hints: wgpu::MemoryHints::Performance,
-                trace: wgpu::Trace::Off,
+        .request_device(&wgpu::DeviceDescriptor {
+            label: None,
+            required_features: wgpu::Features::default(),
+            required_limits: wgpu::Limits {
+                max_texture_dimension_1d: 4096,
+                max_texture_dimension_2d: 4096,
+                ..wgpu::Limits::default()
             },
-        )
+            memory_hints: wgpu::MemoryHints::Performance,
+            trace: wgpu::Trace::Off,
+        })
         .await
         .map_err(|error| format!("Could not create the legacy WGPU device: {error}"))
 }

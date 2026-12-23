@@ -8,6 +8,7 @@
 
 pub mod app;
 pub mod asset;
+pub mod boat;
 pub mod camera;
 pub mod clouds;
 pub mod collide;
@@ -22,6 +23,7 @@ pub mod props;
 pub mod renderer;
 pub mod scatter;
 pub mod scenes;
+pub mod settings;
 pub mod shore;
 pub mod sunder;
 pub mod terrain;
