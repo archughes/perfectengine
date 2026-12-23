@@ -151,7 +151,7 @@ impl Play {
             self.fight(dt, world);
         }
         self.travel(dt, world);
-        self.sunder.update(dt, &world.terrain);
+        self.sunder.update(dt, &world.terrain, self.player.sea);
         let tea = world.tea.as_ref().filter(|_| !world.pavilion.is_some_and(|id| self.sunder.is_cut(id)));
         self.hero.animate(dt, &self.player, (self.follow.yaw, self.follow.pitch), self.act, tea, &world.terrain);
         self.shake(dt);
@@ -576,7 +576,7 @@ mod tests {
                 };
                 parted += usize::from(!sunder.strike(&world, &blow).is_empty());
                 for _ in 0..4 {
-                    sunder.update(1.0 / 30.0, &world.terrain);
+                    sunder.update(1.0 / 30.0, &world.terrain, 0.0);
                 }
                 for edit in sunder.edits() {
                     if let Edit::Node(index, _) = edit {

@@ -8,8 +8,8 @@ import super::common::{
 };
 import super::scene::{
     globals, view, nodes, instances, terrain_bounds,
-    PROCEDURAL, KIND_TERRAIN, KIND_GRASS, KIND_LEAVES, KIND_SNOW, KIND_SEA, SEA_SIDE, SEA_LEVELS, sea_cell_size, sea_cell_origin, SNOW_CELL, LEAF_BATCHES, LEAF_RANGE,
-    snow_corner, snow_drift, shedding, cell_size, cell_origin, terrain_map,
+    PROCEDURAL, KIND_TERRAIN, KIND_GRASS, KIND_LEAVES, KIND_SNOW, KIND_SPRAY, SPRAY_CELL, SPRAY_SIDE, SPRAY_BATCHES, KIND_SEA, SEA_SIDE, SEA_LEVELS, sea_cell_size, sea_cell_origin, SNOW_CELL, LEAF_BATCHES, LEAF_RANGE,
+    snow_corner, snow_drift, terrain_base, shedding, cell_size, cell_origin, terrain_map,
     root_need, entry_footprint, ROOT_MINIMUM, cut_away, cloth_bend,
 };
 
@@ -272,7 +272,8 @@ fn process_sea(entry: vec2<u32>) {
     let origin = sea_cell_origin(level, entry.y);
     let center = vec3<f32>(origin.x + size * 0.5, globals.ground.x, origin.y + size * 0.5);
     let bound = length(vec3<f32>(size * 0.5, 1.2, size * 0.5));
-    if (cull(entry, center, bound)) {
+    // Breakers throw water forwards as well as up.
+    if (cull(entry, center, bound + 1.0)) {
         return;
     }
     let to = center - view.position.xyz;
@@ -326,6 +327,20 @@ fn process_snow(entry: vec2<u32>) {
     }
 }
 
+fn process_spray(index: u32) {
+    let corner = vec2<i32>(floor(view.position.xz / SPRAY_CELL)) + vec2<i32>(vec2<u32>(index % SPRAY_SIDE, index / SPRAY_SIDE)) - i32(SPRAY_SIDE / 2u);
+    let middle = (vec2<f32>(corner) + 0.5) * SPRAY_CELL;
+    let depth = globals.ground.x - terrain_base(middle).x;
+    let center = vec3<f32>(middle.x, globals.ground.x + 1.0, middle.y);
+    if (depth < -0.6 || outside_frustum(to_view(view, center), 4.5)) {
+        return;
+    }
+    let cell = vec2<u32>(corner + 32768);
+    for (var batch = 0u; batch < SPRAY_BATCHES; batch++) {
+        push_visible(vec2<u32>(PROCEDURAL | (KIND_SPRAY << 8u) | batch, cell.x | (cell.y << 16u)));
+    }
+}
+
 fn process(entry: vec2<u32>) {
     if ((entry.x & PROCEDURAL) != 0u) {
         let kind = (entry.x >> 8u) & 0xffu;
@@ -369,8 +384,13 @@ fn seed(@builtin(global_invocation_id) id: vec3<u32>) {
         return;
     }
     let cell = instance - globals.counts.x;
-    if (cell < u32(globals.drift.y) && (view.flags.x & VIEW_ORTHO) == 0u) {
+    if ((view.flags.x & VIEW_ORTHO) != 0u) {
+        return;
+    }
+    if (cell < u32(globals.drift.y)) {
         process_snow(vec2<u32>(PROCEDURAL | (KIND_SNOW << 8u), cell));
+    } else if (cell - u32(globals.drift.y) < SPRAY_SIDE * SPRAY_SIDE) {
+        process_spray(cell - u32(globals.drift.y));
     }
 }
 

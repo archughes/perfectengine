@@ -90,6 +90,8 @@ pub struct Player {
     pub quake: f32,
     airborne: f32,
     jump_held: bool,
+    /// Height of the sea, which the tide moves.
+    pub sea: f32,
 }
 
 impl Player {
@@ -112,6 +114,7 @@ impl Player {
             quake: 0.0,
             airborne: 0.0,
             jump_held: false,
+            sea: 0.0,
         }
     }
 
@@ -157,7 +160,7 @@ impl Player {
         let (sideways, ahead) = (controls.right / length, controls.forward / length);
         let approach = |rate: f32| 1.0 - (-rate * dt).exp();
         let was = self.gait;
-        let depth = -self.position.y;
+        let depth = self.sea - self.position.y;
 
         if self.flying {
             self.gait = Gait::Fly;
@@ -167,7 +170,7 @@ impl Player {
         } else {
             let wish = right * sideways + flat * ahead;
             let grounded = was == Gait::Ground;
-            if depth > DRAUGHT * 0.8 && (!grounded || terrain.height(self.position.x, self.position.z) < -DRAUGHT) {
+            if depth > DRAUGHT * 0.8 && (!grounded || terrain.height(self.position.x, self.position.z) < self.sea - DRAUGHT) {
                 self.gait = Gait::Swim;
             } else if was == Gait::Swim {
                 self.gait = Gait::Air;
@@ -385,7 +388,7 @@ impl Follow {
         self.arm = if free < self.arm { free } else { self.arm + (free - self.arm) * ease(3.5) };
         camera.position = shoulder - forward * self.arm;
         let (ground, _, _) = terrain.surface(camera.position.x, camera.position.z);
-        camera.position.y = camera.position.y.max(ground.max(0.0) + 0.22);
+        camera.position.y = camera.position.y.max(ground.max(player.sea) + 0.22);
         camera
     }
 }
@@ -478,6 +481,18 @@ mod tests {
         settle(&mut player, 2.0, Controls { climb: 1.0, ..Controls::default() }, &terrain, &colliders);
         assert_eq!(player.gait, Gait::Fly);
         assert!(player.position.y > 10.0);
+    }
+
+    #[test]
+    fn a_swimmer_rises_and_falls_with_the_tide() {
+        let (terrain, colliders) = (Terrain::flat(64, 256.0, -20.0), Colliders::default());
+        let mut player = Player::new(Vec3::new(0.0, 0.0, 0.0), 0.0);
+        for sea in [0.45, -0.45] {
+            player.sea = sea;
+            settle(&mut player, 6.0, Controls::default(), &terrain, &colliders);
+            assert_eq!(player.gait, Gait::Swim);
+            assert!((player.position.y + DRAUGHT - sea).abs() < 0.1, "{}", player.position.y);
+        }
     }
 
     #[test]

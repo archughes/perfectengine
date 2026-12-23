@@ -35,6 +35,14 @@ const KIND_SNOW = 3u;
 // A quadtree of its own, drawn into a layer of its own above the sea bed.
 const KIND_SEA = 4u;
 
+// Drops flung up over a stretch of water, by breaking waves or by whoever runs
+// through it. The second word is a cell around the camera, bits 0..8 a batch.
+const KIND_SPRAY = 5u;
+const SPRAY_CELL = 4.0;
+const SPRAY_SIDE = 40u;
+const SPRAY_BATCHES = 3u;
+const SPRAY_RANGE = 78.0;
+
 // Root tiles along one side, and their size in metres. Eleven halvings take a
 // tile to half a metre, and cell numbers just fit their sixteen bits.
 const SEA_SIDE = 32u;
@@ -387,22 +395,108 @@ fn terrain_surfel(entry: vec2<u32>, index: u32) -> Surfel {
     );
 }
 
-// Sea surfels stay where they are and ride up and down with the waves.
-fn sea_surfel(entry: vec2<u32>, index: u32) -> Surfel {
+// Seconds between waves that reach the beach.
+const SURF_PERIOD = 7.5;
+
+struct Sheet {
+    // Where the wave has carried the water that rests at this spot.
+    offset: vec3<f32>,
+    foam: f32,
+};
+
+// The moving surface of the sea. Offshore it only rides the swell. Where it
+// gets shallow, waves line up with the beach, rise, lean forward until they
+// topple, and run up the sand as foam.
+fn sea_sheet(xz: vec2<f32>, spacing: f32, time: f32) -> Sheet {
+    let open = open_sheet(xz, spacing, time);
+    // Tide pools hold their own level and lie still.
+    let water = pooled_water(globals.pools, xz, open.offset, open.foam, globals.ground.x, time);
+    return Sheet(water.xyz, water.w);
+}
+
+fn open_sheet(xz: vec2<f32>, spacing: f32, time: f32) -> Sheet {
+    let wave = swell(xz, spacing, vec4<f32>(globals.wind.xyz, time));
+    var offset = vec3<f32>(0.0, wave.x, 0.0);
+    if (spacing > 2.5) {
+        return Sheet(offset, 0.0);
+    }
+    let base = terrain_base(xz);
+    let depth = globals.ground.x - base.x;
+    if (depth > 7.0 || depth < -1.5) {
+        return Sheet(offset, 0.0);
+    }
+    let near = (1.0 - smoothstep(5.0, 7.0, depth)) * (1.0 - smoothstep(1.2, 2.5, spacing));
+    let slope = max(length(base.yz), 1.0e-3);
+    let toward = base.yz / slope;
+    // The lee of the island is calm; the weather side takes the full force.
+    let exposure = mix(0.3, 1.0, smoothstep(-0.6, 0.7, dot(toward, globals.wind.xy)));
+    // A shallow wave takes about this many periods to cover the rest of its
+    // way, so crests bend to follow the shore.
+    let turns = time / SURF_PERIOD + sqrt(max(depth, 0.0)) * 0.9 + 0.5 * noise2(xz * 0.013, 170u).x;
+    let number = floor(turns);
+    let phase = turns - number - 0.5;
+    // They come in sets: a few gentle ones, then a big one.
+    let own = unit(hash_u32(u32(i32(number)) + 77u));
+    let force = exposure * (0.2 + 0.95 * globals.wind.z) * (0.45 + 0.85 * own * own) * min(1.0, 0.16 / slope + 0.25);
+    let wanted = 1.1 * force * (1.0 - smoothstep(2.4, 6.0, depth)) + 0.05 * force;
+    let room = 0.72 * max(depth, 0.0) + 0.07;
+    let height = min(wanted, room) * near;
+    let strain = wanted / room;
+    // Steep in front, long behind.
+    let front = exp(-phase * phase * select(38.0, 210.0, phase < 0.0));
+    let topple = smoothstep(0.5, 0.95, strain) * (1.0 - smoothstep(1.5, 2.8, strain));
+    offset *= mix(1.0, 0.3 + 0.7 * smoothstep(-0.2, 3.0, depth), near);
+    offset.y += height * (front - 0.22);
+    let lean = height * topple * front * front * 1.35;
+    offset.x += toward.x * lean;
+    offset.z += toward.y * lean;
+    // The last of it slides up the beach and drains back.
+    let swash = 0.5 + 0.5 * cos(TAU * (phase + 0.08));
+    offset.y += near * force * 0.3 * swash * (1.0 - smoothstep(0.0, 0.7, depth));
+    let broken = smoothstep(0.75, 1.15, strain) * smoothstep(0.06, 0.3, force);
+    let trail = select(front, exp(-phase * 6.5), phase >= 0.0);
+    return Sheet(offset, near * broken * trail);
+}
+
+struct SeaPoint {
+    position: vec3<f32>,
+    // How the surface moves on with each metre of still water.
+    along_x: vec3<f32>,
+    along_z: vec3<f32>,
+    foam: f32,
+};
+
+fn sea_point(xz: vec2<f32>, spacing: f32) -> SeaPoint {
+    let time = globals.wind.w;
+    let here = sea_sheet(xz, spacing, time);
+    let e = max(spacing * 0.5, 0.04);
+    let east = sea_sheet(xz + vec2<f32>(e, 0.0), spacing, time).offset;
+    let south = sea_sheet(xz + vec2<f32>(0.0, e), spacing, time).offset;
+    return SeaPoint(
+        vec3<f32>(xz.x, globals.ground.x, xz.y) + here.offset,
+        vec3<f32>(1.0, 0.0, 0.0) + (east - here.offset) / e,
+        vec3<f32>(0.0, 0.0, 1.0) + (south - here.offset) / e,
+        here.foam
+    );
+}
+
+// Still-water position and spacing of a sea surfel.
+fn sea_rest(entry: vec2<u32>, index: u32) -> vec3<f32> {
     let level = entry.x & 0xffu;
     let spacing = sea_cell_size(level) / 8.0;
     let local = vec2<u32>(index & 7u, index >> 3u);
     let lattice = vec2<u32>(entry.y & 0xffffu, entry.y >> 16u) * 8u + local;
     let jitter = unit2(hash_cell(vec2<i32>(lattice), 60u + level)) * 0.6 - 0.3;
-    let xz = sea_cell_origin(level, entry.y) + (vec2<f32>(local) + 0.5 + jitter) * spacing;
-    let wave = swell(xz, spacing, globals.wind);
-    let water = pooled_water(globals.pools, xz, vec3<f32>(globals.ground.x + wave.x, wave.yz), globals.wind.w);
-    let normal = normalize(vec3<f32>(-water.y, 1.0, -water.z));
-    let tangent = normalize(vec3<f32>(1.0, water.y, 0.0));
-    return Surfel(
-        vec3<f32>(xz.x, water.x, xz.y), normal,
-        tangent * (spacing * 1.05), cross(normal, tangent) * (spacing * 1.05), MAT_TERRAIN | 0x80u
-    );
+    return vec3<f32>(sea_cell_origin(level, entry.y) + (vec2<f32>(local) + 0.5 + jitter) * spacing, spacing);
+}
+
+// Each surfel is stretched the way the water around it is, so a curling crest
+// stays closed.
+fn sea_surfel(entry: vec2<u32>, index: u32) -> Surfel {
+    let rest = sea_rest(entry, index);
+    let point = sea_point(rest.xy, rest.z);
+    let normal = normalize(cross(point.along_z, point.along_x));
+    return Surfel(point.position, normal, point.along_x * (rest.z * 1.05), point.along_z * (rest.z * 1.05), MAT_TERRAIN);
 }
 
 struct Blade {
@@ -547,6 +641,9 @@ fn fetch_surfel(entry: vec2<u32>, index: u32, footprint: f32) -> Surfel {
     if (kind == KIND_SNOW) {
         return snow_surfel(entry, index, globals.wind.w);
     }
+    if (kind == KIND_SPRAY) {
+        return spray_surfel(entry, index, globals.wind.w);
+    }
     return grass_surfel(entry, index);
 }
 
@@ -560,6 +657,9 @@ fn previous_position(entry: vec2<u32>, index: u32, position: vec3<f32>) -> vec3<
         }
         if (kind == KIND_SNOW) {
             return position - snow_drift(globals.wind.w) + snow_drift(before);
+        }
+        if (kind == KIND_SPRAY) {
+            return position - spray_velocity(entry, index, globals.wind.w) * globals.drift.x;
         }
         return position;
     }
@@ -706,6 +806,68 @@ fn snow_surfel(entry: vec2<u32>, index: u32, time: f32) -> Surfel {
     let normal = to / distance;
     let side = normalize(cross(normal, vec3<f32>(0.0, 1.0, 0.01)));
     return Surfel(position, normal, side * size, cross(normal, side) * size, MAT_PETAL);
+}
+
+struct Drop {
+    start: vec3<f32>,
+    velocity: vec3<f32>,
+    // Seconds in the air so far, and size; no size, no drop.
+    age: f32,
+    size: f32,
+};
+
+fn spray_drop(entry: vec2<u32>, index: u32, time: f32) -> Drop {
+    let cell = vec2<i32>(i32(entry.y & 0xffffu), i32(entry.y >> 16u)) - 32768;
+    let own = hash_u32(hash_cell(cell, 230u) + index + ((entry.x & 0xffu) << 6u));
+    // Every drop is thrown again and again, each time from somewhere else.
+    let period = mix(0.9, 1.5, unit(own));
+    let turns = time / period + unit(hash_u32(own + 1u));
+    let again = hash_u32(own + u32(i32(floor(turns))) * 7919u);
+    let age = fract(turns) * period;
+    let vary = unit4(hash_u32(again + 2u));
+    let xz = (vec2<f32>(cell) + unit2(again)) * SPRAY_CELL;
+    let depth = globals.ground.x - terrain_base(xz).x;
+    let nothing = Drop(vec3<f32>(0.0), vec3<f32>(0.0), 0.0, 0.0);
+    if (depth < 0.02) {
+        return nothing;
+    }
+    // What the wave was doing here when the drop left it.
+    let wave = sea_sheet(xz, 0.1, time - age);
+    let crest = swell(xz, 0.3, vec4<f32>(globals.wind.xyz, time - age)).w;
+    let breaking = max(0.25 * smoothstep(0.5, 0.8, crest + 0.25 * (globals.wind.z - 0.6)), 1.2 * wave.foam * wave.foam * wave.foam);
+    // Feet throw up water around them.
+    let aside = xz - globals.hero.xz;
+    let kicked = exp(-dot(aside, aside) * 1.6) * smoothstep(0.7, 5.0, globals.hero.w) * (1.0 - smoothstep(0.1, 0.5, globals.hero.y - globals.ground.x));
+    if (max(breaking, kicked) < unit(hash_u32(again + 3u))) {
+        return nothing;
+    }
+    let angle = vary.x * TAU;
+    let outwards = vec2<f32>(cos(angle), sin(angle)) * 0.5 * vary.y + globals.wind.xy * (0.5 + 1.4 * globals.wind.z) + aside * kicked;
+    let up = mix(0.9, 4.2, vary.z * vary.z) * (0.6 + 0.6 * globals.wind.z) + 1.2 * kicked;
+    return Drop(vec3<f32>(xz.x, globals.ground.x, xz.y) + wave.offset, vec3<f32>(outwards.x, up, outwards.y), age, mix(0.35, 1.3, vary.w * vary.w));
+}
+
+fn spray_velocity(entry: vec2<u32>, index: u32, time: f32) -> vec3<f32> {
+    let drop = spray_drop(entry, index, time);
+    return drop.velocity - vec3<f32>(0.0, 9.81 * drop.age, 0.0);
+}
+
+fn spray_surfel(entry: vec2<u32>, index: u32, time: f32) -> Surfel {
+    let drop = spray_drop(entry, index, time);
+    let position = drop.start + drop.velocity * drop.age - vec3<f32>(0.0, 4.905 * drop.age * drop.age, 0.0);
+    // Gone once it falls back in.
+    if (drop.size <= 0.0 || position.y < drop.start.y - 0.12) {
+        return empty_surfel();
+    }
+    let to = view.position.xyz - position;
+    let distance = length(to);
+    let normal = to / max(distance, 1.0e-3);
+    let speed = drop.velocity - vec3<f32>(0.0, 9.81 * drop.age, 0.0);
+    // Drawn out along its flight, and finer as it breaks up.
+    let along = normalize(speed - normal * dot(speed, normal) + vec3<f32>(0.0, 1.0e-3, 0.0));
+    // Fine drops up close, whole handfuls of water farther off.
+    let size = drop.size * clamp(0.0011 * distance, 0.0035, 0.04) * smoothstep(0.3, 1.0, distance) * (1.0 - smoothstep(0.7, 1.0, distance / SPRAY_RANGE)) * (1.0 - 0.4 * drop.age);
+    return Surfel(position, normal, along * (size * (1.0 + 0.25 * length(speed))), cross(normal, along) * size, MAT_PETAL);
 }
 
 // World-space radius that projects to the LOD target at this entry. Only asset

@@ -46,21 +46,29 @@ fn pooled_ground(pools: array<vec4<f32>, 8>, xz: vec2<f32>, surface: vec3<f32>) 
     return surface;
 }
 
-// Water (height, slope) at a point, given what the sea does there.
-fn pooled_water(pools: array<vec4<f32>, 8>, xz: vec2<f32>, sea: vec3<f32>, time: f32) -> vec3<f32> {
+// What the sea does at a point, given what it does in the open: its offset
+// from still water, and w: foam. A pool keeps the higher of its own level and
+// the sea. The level runs out under the rim, so no edge ever shows.
+fn pooled_water(pools: array<vec4<f32>, 8>, xz: vec2<f32>, offset: vec3<f32>, foam: f32, tide: f32, time: f32) -> vec4<f32> {
     for (var i = 0u; i < POOLS; i++) {
         let pool = pools[i];
         if (pool.z <= 0.0) {
             break;
         }
-        if (length(xz - pool.xy) < pool.z && sea.x < pool.w) {
-            let phase = vec2<f32>(dot(xz, vec2<f32>(9.0, 4.0)) - time * 1.9, dot(xz, vec2<f32>(-5.0, 8.0)) - time * 2.3);
-            let ripple = 0.004 * (sin(phase.x) + sin(phase.y));
-            let slope = 0.004 * (cos(phase.x) * vec2<f32>(9.0, 4.0) + cos(phase.y) * vec2<f32>(-5.0, 8.0));
-            return vec3<f32>(pool.w + ripple, slope);
+        let d = length(xz - pool.xy);
+        if (d >= pool.z + 1.6) {
+            continue;
         }
+        let calm = 1.0 - smoothstep(pool.z + 0.3, pool.z + 1.6, d);
+        var moved = vec3<f32>(offset.x * (1.0 - calm), offset.y * (1.0 - 0.85 * calm), offset.z * (1.0 - calm));
+        let hold = 1.0 - smoothstep(pool.z + 0.1, pool.z + 0.7, d);
+        let cut_off = 1.0 - smoothstep(pool.w - 0.12, pool.w + 0.08, tide);
+        let phase = vec2<f32>(dot(xz, vec2<f32>(9.0, 4.0)) - time * 1.9, dot(xz, vec2<f32>(-5.0, 8.0)) - time * 2.3);
+        let still = pool.w - tide + 0.004 * (sin(phase.x) + sin(phase.y)) * cut_off;
+        moved.y = mix(moved.y, max(moved.y, still), hold);
+        return vec4<f32>(moved, foam * (1.0 - calm));
     }
-    return sea;
+    return vec4<f32>(offset, foam);
 }
 
 // 1 where the water is a pool cut off from the sea, which lies still.

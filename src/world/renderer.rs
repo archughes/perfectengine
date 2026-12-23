@@ -35,8 +35,6 @@ const VIEW_ORTHO: u32 = 1;
 const VIEW_GRASS: u32 = 2;
 const VIEW_SWEEP: u32 = 4;
 const VIEW_SEA: u32 = 8;
-/// Height of still water.
-const SEA_LEVEL: f32 = 0.0;
 /// Root tiles of the sea and halvings below them; matches scene.wesl.
 const SEA_ROOTS: u32 = 32 * 32;
 const SEA_LEVELS: usize = 11;
@@ -107,6 +105,8 @@ pub struct Environment {
     pub cloudiness: f32,
     pub fog: f32,
     pub time: f32,
+    /// Height of the sea in metres; None follows the hour.
+    pub tide: Option<f32>,
 }
 
 impl Default for Environment {
@@ -119,6 +119,7 @@ impl Default for Environment {
             cloudiness: 0.55,
             fog: 0.0014,
             time: 0.0,
+            tide: None,
         }
     }
 }
@@ -144,6 +145,11 @@ struct SeasonLook {
 }
 
 impl Environment {
+    /// Still water level. Two tides a day: high at four, low at ten.
+    pub fn sea_level(&self) -> f32 {
+        self.tide.unwrap_or_else(|| 0.45 * ((self.hour - 4.0) / 12.0 * std::f32::consts::TAU).cos())
+    }
+
     fn sun_direction(&self) -> Vec3 {
         let angle = (self.hour - 6.0) / 12.0 * std::f32::consts::PI;
         // A mid-latitude arc: the sun never passes straight overhead.
@@ -275,6 +281,7 @@ struct Layouts {
     splat: wgpu::BindGroupLayout,
     hzb: wgpu::BindGroupLayout,
     resolve: wgpu::BindGroupLayout,
+    resolve_sea: wgpu::BindGroupLayout,
     sky_lut: wgpu::BindGroupLayout,
     sky_ambient: wgpu::BindGroupLayout,
     shade: wgpu::BindGroupLayout,
@@ -292,6 +299,7 @@ struct Kernels {
     splat_shadow: wgpu::ComputePipeline,
     hzb: wgpu::ComputePipeline,
     resolve: wgpu::ComputePipeline,
+    resolve_sea: wgpu::ComputePipeline,
     sky_lut: wgpu::ComputePipeline,
     sky_ambient: wgpu::ComputePipeline,
     shade: wgpu::ComputePipeline,
@@ -320,6 +328,7 @@ struct Targets {
     splat_sea: wgpu::BindGroup,
     hzb_group: wgpu::BindGroup,
     resolve_group: wgpu::BindGroup,
+    resolve_sea_group: wgpu::BindGroup,
     /// Indexed by which history texture receives this frame.
     shade_groups: [wgpu::BindGroup; 2],
     temporal_groups: [wgpu::BindGroup; 2],
@@ -406,6 +415,9 @@ const STAGE_COUNT: u64 = STAGE_PRESENT + 1;
 
 /// Where the sea's view lies among the uniforms: after the cascades.
 const SEA_VIEW: u32 = UNIFORM_STRIDE as u32 * (1 + CASCADES as u32);
+
+/// 40 x 40 cells; matches SPRAY_SIDE in scene.wesl.
+const SPRAY_CELLS: u32 = 1600;
 
 /// 12 x 6 x 12 cells; matches SNOW_GRID in scene.wesl.
 const SNOW_CELLS: u32 = 864;
@@ -709,7 +721,7 @@ impl WorldRenderer {
             sun_direction: xyzw(sun, night),
             wind: [cos, sin, environment.wind, environment.time],
             terrain: self.scene.terrain,
-            ground: [SEA_LEVEL, self.scene.grass_distance, look.snow, look.leaves],
+            ground: [environment.sea_level(), self.scene.grass_distance, look.snow, look.leaves],
             season: [look.autumn, look.spring, environment.cloudiness, environment.fog],
             counts: [self.scene.scenery + self.parts.len() as u32, self.scene.root_tiles, self.frame, self.debug as u32],
             hero,
@@ -881,7 +893,7 @@ impl WorldRenderer {
             self.build_hzb(&mut encoder);
         }
         encoder.clear_buffer(&self.targets.water, 0, None);
-        if camera.position.y > SEA_LEVEL {
+        if camera.position.y > environment.sea_level() {
             // The shadow pass is done with its queue by now.
             self.reset_visible(&mut encoder, &self.queues.visible_shadow);
             let test = if self.quality.occlusion_culling { 2 } else { 0 };
@@ -890,6 +902,11 @@ impl WorldRenderer {
         }
 
         let tiles = [self.targets.width.div_ceil(8), self.targets.height.div_ceil(8)];
+        // The debug views want to see which surfel is which.
+        if self.debug == DebugView::None || self.debug == DebugView::Normals {
+            dispatch(&mut encoder, "Resolve Sea", &self.kernels.resolve_sea,
+                &[(&self.scene.bind_group, &[0]), (&self.targets.resolve_sea_group, &[])], tiles);
+        }
         mark(&mut encoder);
         dispatch(&mut encoder, "Resolve", &self.kernels.resolve,
             &[(&self.scene.bind_group, &[0]), (&self.targets.resolve_group, &[])], tiles);
@@ -1001,7 +1018,7 @@ impl WorldRenderer {
                 let roots = if view == SEA_VIEW {
                     SEA_ROOTS
                 } else {
-                    self.scene.scenery + self.parts.len() as u32 + self.scene.root_tiles + self.snow_cells
+                    self.scene.scenery + self.parts.len() as u32 + self.scene.root_tiles + self.snow_cells + SPRAY_CELLS
                 };
                 let workgroups = roots.div_ceil(64);
                 pass.dispatch_workgroups(workgroups.min(1023), workgroups.div_ceil(1023), 1);
@@ -1163,6 +1180,7 @@ fn create_layouts(gpu: &Gpu) -> Layouts {
         splat: gpu.layout("Splat", &[DynamicUniform, Read, ReadWrite]),
         hzb: gpu.layout("Depth Pyramid", &[Uniform, DynamicUniform, Read, ReadWrite]),
         resolve: gpu.layout("Resolve", &[Read, Read, Read, ReadWrite]),
+        resolve_sea: gpu.layout("Resolve Sea", &[Unused, Read, Unused, Unused, ReadWrite]),
         sky_lut: gpu.layout("Sky LUT", &[Uniform, Unused, HdrTarget]),
         sky_ambient: gpu.layout("Sky Ambient", &[Uniform, ReadWrite, Unused, Texture, Sampler]),
         shade: gpu.layout("Lighting", &[
@@ -1202,6 +1220,7 @@ fn create_kernels(gpu: &Gpu, layouts: &Layouts) -> Kernels {
         splat_shadow: gpu.kernel(&splat32, "splat_shadow", &[&layouts.scene, &layouts.splat]),
         hzb: gpu.kernel(&hzb, "main", &[&layouts.hzb]),
         resolve: gpu.kernel(&resolve, "main", &[&layouts.scene, &layouts.resolve]),
+        resolve_sea: gpu.kernel(&resolve, "resolve_sea", &[&layouts.scene, &layouts.resolve_sea]),
         sky_lut: gpu.kernel(&sky, "build_lut", &[&layouts.sky_lut]),
         sky_ambient: gpu.kernel(&sky, "build_ambient", &[&layouts.sky_ambient]),
         shade: gpu.kernel(&shade, "main", &[&layouts.shade]),
@@ -1486,6 +1505,10 @@ fn create_targets(
             (2, queues.visible[1].as_entire_binding()),
             (3, gbuffer.as_entire_binding()),
         ]),
+        resolve_sea_group: gpu.bind("Resolve Sea", &layouts.resolve_sea, &[
+            (1, queues.visible_shadow.as_entire_binding()),
+            (4, water.as_entire_binding()),
+        ]),
         shade_groups: [shade(&history[1]), shade(&history[0])],
         temporal_groups: [temporal(&history[1], &history[0]), temporal(&history[0], &history[1])],
         present_groups: [present(&history[0]), present(&history[1])],
@@ -1513,6 +1536,15 @@ mod tests {
         assert_eq!(offset_of!(ViewUniform, flags), 12 * 16);
         assert_eq!(size_of::<GlobalUniform>(), (12 + 3 + HZB_LEVELS + MAX_LIGHTS + tidepool::MAX_POOLS) * 16);
         assert!(size_of::<ViewUniform>() as u64 <= UNIFORM_STRIDE);
+    }
+
+    #[test]
+    fn the_tide_rises_twice_a_day_unless_it_is_set() {
+        let level = |hour: f32| Environment { hour, ..Environment::default() }.sea_level();
+        assert!((level(4.0) - 0.45).abs() < 1.0e-3 && (level(16.0) - 0.45).abs() < 1.0e-3);
+        assert!((level(10.0) + 0.45).abs() < 1.0e-3 && (level(22.0) + 0.45).abs() < 1.0e-3);
+        assert!((level(0.0) - level(24.0)).abs() < 1.0e-3);
+        assert_eq!(Environment { tide: Some(0.2), ..Environment::default() }.sea_level(), 0.2);
     }
 
     #[test]
