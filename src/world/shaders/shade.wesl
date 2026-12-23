@@ -809,67 +809,108 @@ fn debug_color(id: vec2<u32>, s: Surface, water: f32) -> vec3<f32> {
     return vec3<f32>(s.ao * screen_occlusion(s, vec2<f32>(id) + 0.5, screen_noise(id, globals.counts.z)));
 }
 
-@compute @workgroup_size(8, 8)
-fn main(@builtin(global_invocation_id) id: vec3<u32>) {
-    let size = vec2<u32>(view.size.xy);
-    if (any(id.xy >= size)) {
-        return;
-    }
-    let pixel = vec2<f32>(id.xy) + 0.5;
-    let ray = pixel_ray(view, pixel);
-    let direction = normalize(ray);
-    let origin = view.position.xyz;
-    let noise = screen_noise(id.xy, globals.counts.z);
-    scatter = noise;
-    let covered = gbuffer[id.y * size.x + id.x].w != 0u;
-    let s = read_surface(id.xy);
+// Light on its way through the three kernels below. They could be one, but older
+// GPUs run out of registers in it, and then every pixel pays for every branch.
+@group(0) @binding(10) var<storage, read_write> light: array<vec4<f32>>;
+
+// What there is to light in a pixel.
+struct Pixel {
+    slot: u32,
+    centre: vec2<f32>,
+    origin: vec3<f32>,
+    direction: vec3<f32>,
+    noise: f32,
+    covered: bool,
+    // Not under more water than light comes back from.
+    lit: bool,
     // Distance to the water's surface where it is the first thing seen.
-    var water = 0.0;
-    let wet = bitcast<f32>(waters[id.y * size.x + id.x].y);
+    water: f32,
+};
+
+fn look(id: vec2<u32>, s: Surface) -> Pixel {
+    var p: Pixel;
+    p.slot = id.y * u32(view.size.x) + id.x;
+    p.centre = vec2<f32>(id) + 0.5;
+    let ray = pixel_ray(view, p.centre);
+    p.direction = normalize(ray);
+    p.origin = view.position.xyz;
+    p.noise = screen_noise(id, globals.counts.z);
+    p.covered = gbuffer[p.slot].w != 0u;
+    // Nothing comes back from more than a few dozen metres of water.
+    p.lit = p.covered && !(p.origin.y > globals.ground.x && s.position.y < globals.ground.x - 25.0);
+    let wet = bitcast<f32>(waters[p.slot].y);
     if (wet > 0.0) {
         let reach = NEAR / wet * length(ray);
-        water = select(0.0, reach, !covered || reach < length(s.position - origin));
+        p.water = select(0.0, reach, !p.covered || reach < length(s.position - p.origin));
     }
+    return p;
+}
+
+@compute @workgroup_size(8, 8)
+fn surfaces(@builtin(global_invocation_id) id: vec3<u32>) {
+    if (any(id.xy >= vec2<u32>(view.size.xy)) || globals.counts.w != 0u) {
+        return;
+    }
+    let s = read_surface(id.xy);
+    let p = look(id.xy, s);
+    if (p.lit) {
+        scatter = p.noise;
+        light[p.slot] = vec4<f32>(light_surface(s, p.centre, p.noise), 0.0);
+    }
+}
+
+@compute @workgroup_size(8, 8)
+fn water(@builtin(global_invocation_id) id: vec3<u32>) {
+    if (any(id.xy >= vec2<u32>(view.size.xy)) || globals.counts.w != 0u) {
+        return;
+    }
+    let s = read_surface(id.xy);
+    let p = look(id.xy, s);
+    if (p.water > 0.0) {
+        scatter = p.noise;
+        let beneath = select(vec3<f32>(0.0), light[p.slot].rgb, p.lit);
+        let bottom = select(-60.0, s.position.y - (p.origin.y + p.direction.y * p.water), p.covered);
+        light[p.slot] = vec4<f32>(sea(p.origin, p.direction, p.water, beneath, bottom, p.noise, waters[p.slot].x), 0.0);
+    }
+}
+
+// The sky, and the air in front of everything.
+@compute @workgroup_size(8, 8)
+fn air(@builtin(global_invocation_id) id: vec3<u32>) {
+    if (any(id.xy >= vec2<u32>(view.size.xy))) {
+        return;
+    }
+    let s = read_surface(id.xy);
+    let p = look(id.xy, s);
     if (globals.counts.w != 0u) {
-        let flat = select(vec3<f32>(0.02), debug_color(id.xy, s, water), covered || water > 0.0);
+        let flat = select(vec3<f32>(0.02), debug_color(id.xy, s, p.water), p.covered || p.water > 0.0);
         textureStore(output, id.xy, vec4<f32>(flat, 1.0));
         return;
     }
-
-    var distance = 1.0e6;
-    var color = vec3<f32>(0.0);
-    if (covered) {
-        distance = length(s.position - origin);
-        // Nothing comes back from more than a few dozen metres of water.
-        let drowned = origin.y > globals.ground.x && s.position.y < globals.ground.x - 25.0;
-        if (!drowned) {
-            color = light_surface(s, pixel, noise);
-        }
+    scatter = p.noise;
+    var distance = select(1.0e6, length(s.position - p.origin), p.covered);
+    let cloudy = p.covered && s.material == MAT_CLOUD && p.water <= 0.0;
+    if (p.water > 0.0) {
+        distance = p.water;
     }
-    let reached = distance;
-    if (water > 0.0) {
-        let bottom = select(-60.0, s.position.y - (origin.y + direction.y * water), covered);
-        color = sea(origin, direction, water, color, bottom, noise, waters[id.y * size.x + id.x].x);
-        distance = water;
-    }
-    let cloudy = covered && s.material == MAT_CLOUD && distance == reached;
+    var color = select(vec3<f32>(0.0), light[p.slot].rgb, p.lit || p.water > 0.0);
     if (distance > 9.0e5 || cloudy) {
-        let sky = sky_radiance(direction);
+        let sky = sky_radiance(p.direction);
         if (cloudy) {
             // Distant clouds dissolve into the air in front of them.
             color = mix(sky, color, exp(-distance * 0.00011));
         } else {
-            color = sky + celestial(direction);
+            color = sky + celestial(p.direction);
         }
         // Haze thickens towards the horizon and hides the end of the world.
-        let veil = haze(origin, direction, min(distance, 6000.0), noise);
+        let veil = haze(p.origin, p.direction, min(distance, 6000.0), p.noise);
         color = color * mix(1.0, veil.through, 0.85) + veil.light * 0.85;
     } else {
-        let veil = haze(origin, direction, distance, noise);
+        let veil = haze(p.origin, p.direction, distance, p.noise);
         color = color * veil.through + veil.light;
     }
     if (globals.sun_direction.y < 0.45) {
-        color += lamp_glow(origin, direction, distance);
+        color += lamp_glow(p.origin, p.direction, distance);
     }
     textureStore(output, id.xy, vec4<f32>(min(color, vec3<f32>(400.0)), 1.0));
 }

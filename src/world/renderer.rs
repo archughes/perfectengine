@@ -339,7 +339,7 @@ struct Kernels {
     resolve_sea: wgpu::ComputePipeline,
     sky_lut: wgpu::ComputePipeline,
     sky_ambient: wgpu::ComputePipeline,
-    shade: wgpu::ComputePipeline,
+    shade: [wgpu::ComputePipeline; 3],
     temporal: wgpu::ComputePipeline,
     bloom_down: wgpu::ComputePipeline,
     bloom_up: wgpu::ComputePipeline,
@@ -1036,8 +1036,10 @@ impl WorldRenderer {
             &[(&self.scene.bind_group, &[0]), (&self.targets.resolve_group, &[])], tiles);
         encoder = self.hand_over(encoder, "resolve", &mut timings);
         mark(&mut encoder);
-        dispatch(&mut encoder, "Lighting", &self.kernels.shade, &[(&self.targets.shade_groups[history], &[])], tiles);
-        encoder = self.hand_over(encoder, "lighting", &mut timings);
+        for (kernel, name) in self.kernels.shade.iter().zip(["light surfaces", "light water", "lighting"]) {
+            dispatch(&mut encoder, "Lighting", kernel, &[(&self.targets.shade_groups[history], &[])], tiles);
+            encoder = self.hand_over(encoder, name, &mut timings);
+        }
         mark(&mut encoder);
         dispatch(&mut encoder, "Temporal", &self.kernels.temporal, &[(&self.targets.temporal_groups[history], &[])], tiles);
         let bloom_tiles = |level: usize| self.targets.bloom_sizes[level].map(|size| size.div_ceil(8));
@@ -1456,7 +1458,7 @@ fn create_layouts(gpu: &Gpu) -> Layouts {
         sky_lut: gpu.layout("Sky LUT", &[Uniform, Unused, HdrTarget]),
         sky_ambient: gpu.layout("Sky Ambient", &[Uniform, ReadWrite, Unused, Texture, Sampler]),
         shade: gpu.layout("Lighting", &[
-            Uniform, Uniform, Uniform, Read, RawTexture, Read, Texture, RawTexture, Texture, Sampler, Unused, HdrTarget, Read, Read,
+            Uniform, Uniform, Uniform, Read, RawTexture, Read, Texture, RawTexture, Texture, Sampler, ReadWrite, HdrTarget, Read, Read,
         ]),
         temporal: gpu.layout("Temporal", &[
             Unused, Uniform, Sampler, Texture, Texture, HdrTarget, Read, Unused, Unused, Unused, Uniform,
@@ -1499,7 +1501,7 @@ fn create_kernels(gpu: &Gpu, layouts: &Layouts) -> Kernels {
         resolve_sea: gpu.kernel(&resolve, "resolve_sea", &[&layouts.scene, &layouts.resolve_sea]),
         sky_lut: gpu.kernel(&sky, "build_lut", &[&layouts.sky_lut]),
         sky_ambient: gpu.kernel(&sky, "build_ambient", &[&layouts.sky_ambient]),
-        shade: gpu.kernel(&shade, "main", &[&layouts.shade]),
+        shade: ["surfaces", "water", "air"].map(|entry| gpu.kernel(&shade, entry, &[&layouts.shade])),
         temporal: gpu.kernel(&post, "temporal", &[&layouts.temporal]),
         bloom_down: gpu.kernel(&post, "bloom_down", &[&layouts.bloom_down]),
         bloom_up: gpu.kernel(&post, "bloom_up", &[&layouts.bloom_up]),
@@ -1643,6 +1645,7 @@ fn create_targets(
     let pixels = gpu.buffer("Visibility Buffer", pixel_count * 8, storage);
     let water = gpu.buffer("Sea Layer", pixel_count * 8, storage);
     let gbuffer = gpu.buffer("Surfel G-Buffer", pixel_count * 16, storage);
+    let light = gpu.buffer("Unfinished Light", pixel_count * 16, storage);
     let shadows = gpu.buffer("Shadow Cascades", shadow_bytes, storage | wgpu::BufferUsages::COPY_SRC);
     let across = shadow_resolution + shadow_resolution.max(CLOUD_SHADOW_RESOLUTION);
     let shadow_atlas = gpu.device.create_texture(&wgpu::TextureDescriptor {
@@ -1741,6 +1744,7 @@ fn create_targets(
             (8, TextureView(past)),
             (9, Sampler(shared.linear_clamp)),
             (11, TextureView(&lit)),
+            (10, light.as_entire_binding()),
             (12, pixels.as_entire_binding()),
             (13, water.as_entire_binding()),
         ])
