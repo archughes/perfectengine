@@ -4,6 +4,7 @@ use std::time::Instant;
 
 use crate::geometry::implicit::Vec3;
 use crate::graphics::surfel_renderer::RenderSurfel;
+use super::boat::Boat;
 use super::asset::{ClusterNode, Material, PackedSurfel, SourceSurfel, SurfelAsset};
 use super::camera::Camera;
 use super::clouds;
@@ -44,6 +45,8 @@ pub struct World {
     pub clouds: clouds::Shapes,
     pub hero: Hero,
     pub wildlife: Wildlife,
+    /// The rowing boat on the beach, where it lies to begin with.
+    pub boat: Option<Boat>,
     /// Where tea is served.
     pub tea: Option<Tea>,
     /// Room for cut records among the nodes, and for cross-sections.
@@ -111,6 +114,7 @@ impl World {
             clouds: clouds::Shapes::default(),
             hero: Hero::new([0; hero::PARTS]),
             wildlife: Wildlife::default(),
+            boat: None,
             tea: None,
             cut_base: 0,
             cap_slots: Vec::new(),

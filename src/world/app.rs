@@ -11,6 +11,7 @@ use sdl2::mouse::MouseButton;
 use crate::geometry::implicit::Vec3;
 use crate::graphics::hud::glyph;
 use super::asset::SurfelAsset;
+use super::boat::Rehearsal;
 use super::camera::Camera;
 use super::collide::Shape;
 use super::gpu::Gpu;
@@ -36,7 +37,8 @@ Camera
   at=x,y,z  look=x,y,z  fov=62  orbit=a..b (degrees around the look point)
 Character
   hero=on|off       show the character in headless images (always there in the window)
-  study=walk|run|sprint|jump|slash|face|rest  (at= and look= say where)
+  study=walk|run|sprint|jump|slash|face|rest|row  (at= and look= say where;
+                    row: push the boat out, climb in and row; wait= skips ahead)
                       film her moving, up close: with frames=N movie=DIR;
                     view it from orbit=degrees
   tour=a..b         film the scripted tour between two moments (seconds):
@@ -245,7 +247,7 @@ impl Options {
             "hero" => self.hero = switch(value)?,
             "wait" => self.wait = positive(value, 0.0, 600.0)?,
             "study" => match value {
-                "walk" | "run" | "sprint" | "jump" | "slash" | "face" | "rest" => (self.study, self.hero) = (Some(value.to_owned()), true),
+                "walk" | "run" | "sprint" | "jump" | "slash" | "face" | "rest" | "row" => (self.study, self.hero) = (Some(value.to_owned()), true),
                 _ => return Err(format!("unknown movement '{value}'")),
             },
             "tour" => {
@@ -465,7 +467,8 @@ async fn headless(options: &Options, world: &World) -> Result<(), String> {
             None => {
                 wildlife.sense(&environment, &camera);
                 wildlife.update(1.0 / 60.0, &world.terrain, &world.colliders, None);
-                Live { parts: wildlife.instances().collect(), ..scenery(world, &camera, time) }
+                let boat = world.boat.iter().flat_map(|boat| boat.instances(environment.sea_level()));
+                Live { parts: wildlife.instances().chain(boat).collect(), ..scenery(world, &camera, time) }
             }
         };
         let encoder = renderer.render(&camera, &environment, &live, false);
@@ -504,6 +507,19 @@ fn scenery(world: &World, camera: &Camera, time: f32) -> Live {
     Live { lights: world.lights(camera, time, None, None), ..Live::default() }
 }
 
+/// What `study=row` presses this step.
+fn rehearse(rehearsal: &mut Rehearsal, play: &mut Play, world: &World) -> Controls {
+    let Some(boat) = play.boat else { return Controls::default() };
+    let (controls, aim, act) = rehearsal.advance(1.0 / 60.0, &mut play.player, &boat, &world.terrain);
+    if let Some(yaw) = aim {
+        play.follow.yaw = yaw;
+    }
+    if act {
+        play.use_boat(world);
+    }
+    controls
+}
+
 /// Films one movement from a camera that keeps pace, for judging animation.
 fn film_study(options: &Options, world: &World, renderer: &mut WorldRenderer, motion: &str) -> Result<(), String> {
     let directory = options.movie.as_ref().ok_or("study needs movie=DIR")?;
@@ -518,6 +534,15 @@ fn film_study(options: &Options, world: &World, renderer: &mut WorldRenderer, mo
     }
     let moving = |walk: bool, sprint: bool| Controls { forward: 1.0, stroll: walk, sprint, ..Controls::default() };
     const LEAD: u32 = 90;
+    let mut rehearsal = Rehearsal::default();
+    let row = motion == "row";
+    if row {
+        play.sea_state(&options.environment(0.0, 10.0));
+        for _ in 0..(options.wait * 60.0) as usize {
+            let controls = rehearse(&mut rehearsal, &mut play, world);
+            play.update(1.0 / 60.0, &controls, world);
+        }
+    }
     for step in 0..LEAD + options.frames * 2 {
         let shown = step.checked_sub(LEAD);
         let mut controls = match motion {
@@ -532,6 +557,10 @@ fn film_study(options: &Options, world: &World, renderer: &mut WorldRenderer, mo
         }
         if motion == "slash" && shown.is_some_and(|step| step % 36 == 0) {
             play.slash(false);
+        }
+        if row {
+            play.sea_state(&options.environment(0.0, 10.0 + options.wait + step as f32 / 60.0));
+            controls = rehearse(&mut rehearsal, &mut play, world);
         }
         play.update(1.0 / 60.0, &controls, world);
         // Moods and poses take their time, so these skip ahead between
@@ -552,10 +581,18 @@ fn film_study(options: &Options, world: &World, renderer: &mut WorldRenderer, mo
         let t = shown.unwrap_or(0) as f32 / (options.frames * 2) as f32;
         let angle = play.player.heading + options.orbit.at(t).to_radians();
         let (height, distance) = if motion == "face" { (1.5, 0.95) } else { (0.95, 3.4) };
-        let middle = play.player.position + Vec3::new(0.0, height, 0.0);
-        let away = Vec3::new(angle.sin(), 0.12 * height.recip(), -angle.cos()) * distance;
+        let mut middle = play.player.position + Vec3::new(0.0, height, 0.0);
+        let mut away = Vec3::new(angle.sin(), 0.12 * height.recip(), -angle.cos()) * distance;
+        let mut clock = 10.0 + step as f32 / 60.0;
+        if let Some(boat) = play.boat.filter(|_| row) {
+            // Round the boat: orbit=0 looks aft from ahead of it, 180 from astern.
+            let angle = boat.heading + options.orbit.at(t).to_radians();
+            middle = boat.position + Vec3::new(0.0, 0.65, 0.0);
+            away = Vec3::new(angle.sin(), 0.42, -angle.cos()) * 5.0;
+            clock += options.wait;
+        }
         let camera = Camera::looking_at(middle + away, middle, options.fov.unwrap_or(42.0));
-        let time = 10.0 + step as f32 / 60.0;
+        let time = clock;
         play.wildlife.sense(&options.environment(t, time), &camera);
         renderer.apply(&play.edits());
         let encoder = renderer.render(&camera, &options.environment(t, time), &play.live(world, &camera, time, true), false);
@@ -893,7 +930,11 @@ async fn interactive(options: &Options, world: &World) -> Result<(), Stop> {
                         Keycode::Escape => break 'running,
                         Keycode::Tab => help = !help,
                         Keycode::F if following => play.player.toggle_flight(),
-                        Keycode::E if following => play.take_tea(world),
+                        Keycode::E if following => {
+                            if !play.use_boat(world) {
+                                play.take_tea(world);
+                            }
+                        }
                         Keycode::Q if following => dash = true,
                         Keycode::B => {
                             following = !following;
@@ -950,7 +991,7 @@ async fn interactive(options: &Options, world: &World) -> Result<(), Stop> {
         if dash {
             play.dash(&controls);
         }
-        play.player.sea = environment.sea_level();
+        play.sea_state(&environment);
         play.wildlife.sense(&environment, &camera);
         let view = play.update(step, &controls, world);
         camera = if following { view } else { free };
@@ -1079,6 +1120,11 @@ fn status(renderer: &WorldRenderer, world: &World, environment: &Environment, se
         },
     ));
     if let Some(play) = play {
+        if play.aboard() {
+            lines.push("IN THE BOAT: WASD ROWS, E GETS OUT".to_owned());
+        } else if play.boat.is_some_and(|boat| boat.within_reach(&play.player)) {
+            lines.push("PRESS E TO GET IN THE BOAT".to_owned());
+        }
         if play.near_tea(world) && !play.drinking() {
             lines.push("PRESS E FOR TEA".to_owned());
         } else if play.warmth > 0.0 {
