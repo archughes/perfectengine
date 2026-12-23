@@ -428,7 +428,8 @@ fn asset_surfel(entry: vec2<u32>, index: u32, footprint: f32) -> Surfel {
         }
         // Below the minimum the traversal thins out whole instances, so the
         // survivors also stand in for their missing neighbours.
-        grow = sqrt(f32(count) / max(need, 1.0e-3));
+        let least = select(1.0e-3, ROOT_MINIMUM, (instance.flags & INSTANCE_MOVING) != 0u);
+        grow = sqrt(f32(count) / max(need, least));
     } else {
         // Between two levels of the tree there is a factor of four. Surfels are
         // stored so that any prefix covers the cluster; draw as many as the

@@ -4,7 +4,7 @@
 
 import super::common::{
     View, ClusterNode, NEAR, VIEW_ORTHO, VIEW_GRASS, VIEW_SWEEP, VIEW_SEA, VIEW_CLOUDS, to_view, to_previous_view, rotate, hash_u32, unit,
-    INSTANCE_LEAFY, INSTANCE_CLOTH, INSTANCE_HIDDEN, INSTANCE_GHOST, INSTANCE_CLOUD,
+    INSTANCE_LEAFY, INSTANCE_MOVING, INSTANCE_CLOTH, INSTANCE_HIDDEN, INSTANCE_GHOST, INSTANCE_CLOUD,
 };
 import super::scene::{
     globals, view, nodes, instances, terrain_bounds,
@@ -180,7 +180,8 @@ fn process_asset(entry: vec2<u32>) {
         // Crowds of subpixel assets: draw a stable random subset, and let the
         // splatter enlarge it. Cost then grows with the logarithm of distance.
         let need = root_need(entry, entry_footprint(entry));
-        if (need < ROOT_MINIMUM && unit(hash_u32(instance.seed ^ 0x5bd1e995u)) * ROOT_MINIMUM > need) {
+        // What moves is few, and must not lose a wing.
+        if (need < ROOT_MINIMUM && (instance.flags & INSTANCE_MOVING) == 0u && unit(hash_u32(instance.seed ^ 0x5bd1e995u)) * ROOT_MINIMUM > need) {
             return;
         }
     }

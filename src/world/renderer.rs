@@ -34,9 +34,9 @@ const CLOUD_SHADOW_RESOLUTION: u32 = 640;
 const HZB_LEVELS: usize = 12;
 pub const MAX_LIGHTS: usize = 48;
 /// Moving instances per frame, not counting clouds.
-pub const MAX_PARTS: usize = 320;
+pub const MAX_PARTS: usize = 640;
 /// Moving instances per frame; matches LIVE_CAPACITY in common.wesl.
-pub const MAX_LIVE: usize = 760;
+pub const MAX_LIVE: usize = 1088;
 const VIEW_ORTHO: u32 = 1;
 const VIEW_GRASS: u32 = 2;
 const VIEW_SWEEP: u32 = 4;

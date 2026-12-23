@@ -14,6 +14,7 @@ use super::scatter::{dress_shore, plant, Instance, Palette};
 use super::sunder::{Sunder, CAP_SURFELS, MAX_CAPS, MAX_CUTS};
 use super::terrain::Terrain;
 use super::tree::{Skeleton, Species};
+use super::wildlife::Wildlife;
 use super::{parallel_map, props, tidepool};
 
 /// Where one asset lives inside the shared buffers.
@@ -42,6 +43,7 @@ pub struct World {
     /// What the sky is put together from. The renderer places the clouds.
     pub clouds: clouds::Shapes,
     pub hero: Hero,
+    pub wildlife: Wildlife,
     /// Where tea is served.
     pub tea: Option<Tea>,
     /// Room for cut records among the nodes, and for cross-sections.
@@ -108,6 +110,7 @@ impl World {
             instances: Vec::new(),
             clouds: clouds::Shapes::default(),
             hero: Hero::new([0; hero::PARTS]),
+            wildlife: Wildlife::default(),
             tea: None,
             cut_base: 0,
             cap_slots: Vec::new(),
@@ -249,6 +252,9 @@ impl World {
             Scene::Stress(count) => Self::stress(*count, seed),
         };
         world.populate(seed);
+        if *scene == Scene::Island {
+            world.wildlife = Wildlife::settle(&mut world, seed);
+        }
         println!(
             "WORLD '{}': {} assets, {} clusters, {} stored surfels ({:.1} MiB), {} instances, {:.3} billion virtual surfels, built in {:.2}s",
             world.name,
@@ -485,6 +491,8 @@ impl World {
         let target = stand(&world, downhill, 26.0) + Vec3::new(0.0, 4.2, 0.0);
         world.camera = Camera::looking_at(eye, target, 62.0);
         world.start = (stand(&world, downhill + 2.9, 7.0), world.camera.yaw);
+        // Last, so it can keep clear of everything already standing.
+        super::doodads::furnish(&mut world, seed, downhill);
         Ok(world)
     }
 

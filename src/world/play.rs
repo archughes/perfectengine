@@ -13,6 +13,7 @@ use super::renderer::Live;
 use super::scatter::{rotate, Instance};
 use super::scenes::World;
 use super::sunder::{Edit, Sunder};
+use super::wildlife::Wildlife;
 
 const UP: Vec3 = Vec3::new(0.0, 1.0, 0.0);
 /// A following cut may begin this long after the last one.
@@ -43,6 +44,7 @@ pub struct Play {
     pub hero: Hero,
     pub follow: Follow,
     pub sunder: Sunder,
+    pub wildlife: Wildlife,
     act: Act,
     /// Which cut of the sequence comes next, and time since the last.
     combo: usize,
@@ -71,6 +73,7 @@ impl Play {
             follow: Follow::new(&player, player.heading, world.camera.fov),
             hero: world.hero.clone(),
             sunder: Sunder::new(world),
+            wildlife: world.wildlife.clone(),
             act: Act::None,
             combo: 0,
             rested: 0.0,
@@ -141,6 +144,12 @@ impl Play {
     }
 
     /// Advances everything by one frame and returns the follow camera's view.
+    /// Turns the character, and the camera behind her, to a compass heading.
+    pub fn face(&mut self, heading: f32, world: &World) {
+        self.player.heading = heading;
+        self.follow = Follow::new(&self.player, heading, world.camera.fov);
+    }
+
     pub fn update(&mut self, dt: f32, controls: &Controls, world: &World) -> Camera {
         self.warmth = (self.warmth - dt).max(0.0);
         self.player.vigour = 1.0 + 0.25 * smoothstep(0.0, 4.0, self.warmth);
@@ -152,6 +161,7 @@ impl Play {
         }
         self.travel(dt, world);
         self.sunder.update(dt, &world.terrain, self.player.sea);
+        self.wildlife.update(dt, &world.terrain, &self.sunder.colliders, Some(&self.player));
         let tea = world.tea.as_ref().filter(|_| !world.pavilion.is_some_and(|id| self.sunder.is_cut(id)));
         self.hero.animate(dt, &self.player, (self.follow.yaw, self.follow.pitch), self.act, tea, &world.terrain);
         self.shake(dt);
@@ -230,7 +240,8 @@ impl Play {
             let origin = self.player.position + UP * 1.25;
             let blow = Blow { origin, forward, side, reach, start: 0.0, spread: 1.25 };
             let mut spared = Vec::new();
-            self.sunder.strike_except(world, &blow, &mut spared);
+            let bites = self.sunder.strike_except(world, &blow, &mut spared);
+            self.wildlife.strike(&blow, &bites);
             if self.casting {
                 self.waves.push(Wave { origin, forward, side, travelled: 1.4, spared });
             }
@@ -246,7 +257,8 @@ impl Play {
                 origin: wave.origin, forward: wave.forward, side: wave.side,
                 reach: next, start: wave.travelled, spread: wave_spread(next),
             };
-            self.sunder.strike_except(world, &blow, &mut wave.spared);
+            let bites = self.sunder.strike_except(world, &blow, &mut wave.spared);
+            self.wildlife.strike(&blow, &bites);
             wave.travelled = next;
         }
         waves.retain(|wave| wave.travelled < WAVE_RANGE);
@@ -276,6 +288,7 @@ impl Play {
             let flags = if haunted { Instance::GHOST | Instance::MOVING | opacity << Instance::SHAKE_SHIFT } else { Instance::HIDDEN };
             parts.extend(echo.iter().map(|part| Instance { flags, ..*part }));
         }
+        parts.extend(self.wildlife.instances());
         parts.extend(self.sunder.instances());
         Live {
             shock: self.shock.map(|(at, strength, age)| {
