@@ -66,6 +66,8 @@ struct Globals {
     bound_levels: array<vec4<u32>, 3>,
     // offset, width, height of each hierarchical-depth level.
     hzb_levels: array<vec4<u32>, 12>,
+    // xyz position, w intensity: positive lanterns, negative fireflies, 0 ends
+    lights: array<vec4<f32>, 48>,
 };
 
 struct ClusterNode {

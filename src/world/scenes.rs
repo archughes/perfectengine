@@ -34,6 +34,8 @@ pub struct World {
     pub instances: Vec<Instance>,
     pub camera: Camera,
     pub grass_distance: f32,
+    /// Centres of the lantern flames.
+    pub lanterns: Vec<Vec3>,
     /// A tree that can be regrown at any age, and the asset slot it occupies.
     pub growth: Option<(Skeleton, usize)>,
 }
@@ -84,6 +86,7 @@ impl World {
             instances: Vec::new(),
             camera,
             grass_distance: 85.0,
+            lanterns: Vec::new(),
             growth: None,
         }
     }
@@ -118,6 +121,40 @@ impl World {
             })
             .map(|index| by_root[index].1)
             .sum()
+    }
+
+    /// The point lights around a camera: nearest lanterns first, then
+    /// fireflies wandering over whatever meadow surrounds the viewer.
+    /// Positive intensities are flames, negative ones fireflies.
+    pub fn lights(&self, camera: &Camera, time: f32) -> Vec<[f32; 4]> {
+        let distance = |p: &Vec3| (*p - camera.position).length();
+        let mut lanterns = self.lanterns.clone();
+        lanterns.sort_by(|a, b| distance(a).total_cmp(&distance(b)));
+        let mut lights: Vec<[f32; 4]> = lanterns
+            .iter()
+            .take(16)
+            .enumerate()
+            .map(|(index, p)| {
+                let t = time * 7.0 + index as f32 * 19.0;
+                let flicker = 1.0 + 0.07 * (t.sin() + (t * 2.3).sin() * 0.6);
+                [p.x, p.y, p.z, flicker]
+            })
+            .collect();
+        const CELL: f32 = 7.0;
+        let (cx, cz) = ((camera.position.x / CELL).floor() as i32, (camera.position.z / CELL).floor() as i32);
+        for (dx, dz) in (-3..=3).flat_map(|dz| (-3..=3).map(move |dx| (dx, dz))) {
+            let mut rng = Rng::new(super::noise::hash3(cx + dx, 0, cz + dz, 0xF1E5) as u64);
+            let mut wander = |rate: f32| (time * rate * rng.range(0.6, 1.4) + rng.unit() * 6.28).sin();
+            let x = (cx + dx) as f32 * CELL + CELL * (0.5 + 0.45 * wander(0.23));
+            let z = (cz + dz) as f32 * CELL + CELL * (0.5 + 0.45 * wander(0.19));
+            let hover = 0.75 + 0.45 * wander(0.5);
+            let pulse = wander(1.7);
+            // Meadow only, and never more than the uniform block can hold.
+            if self.terrain.map(x, z)[3] > 0.35 && pulse > -0.4 && lights.len() < super::renderer::MAX_LIGHTS {
+                lights.push([x, self.terrain.height(x, z) + hover, z, -(pulse + 0.4)]);
+            }
+        }
+        lights
     }
 
     pub fn build(scene: &Scene, seed: u64) -> Result<Self, String> {
@@ -230,6 +267,7 @@ impl World {
             for index in 0..9 {
                 let at = stand(&world, downhill + index as f32 * 0.7 + rng.signed() * 0.2, 7.0 + 9.0 * rng.unit());
                 world.instances.push(Instance::new(at, rng.unit() * 6.0, 1.0, root, index));
+                world.lanterns.push(at + Vec3::new(0.0, 0.9, 0.0));
             }
         }
         let eye = stand(&world, downhill + 3.0, 14.0) + Vec3::new(0.0, 2.2, 0.0);

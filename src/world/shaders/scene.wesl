@@ -120,6 +120,15 @@ fn empty_surfel() -> Surfel {
     return Surfel(vec3<f32>(0.0), vec3<f32>(0.0, 1.0, 0.0), vec3<f32>(0.0), vec3<f32>(0.0), 0u);
 }
 
+const ROOT_MINIMUM = 16.0;
+
+// How many footprint-sized surfels it takes to cover a whole asset's area.
+fn root_need(entry: vec2<u32>, footprint: f32) -> f32 {
+    let node = nodes[entry.y];
+    let ratio = node.lod_radius * instances[entry.x].scale / max(footprint, 1.0e-6);
+    return f32(node.counts & 0xffu) * min(ratio * ratio, 1.0);
+}
+
 fn asset_surfel(entry: vec2<u32>, index: u32, footprint: f32) -> Surfel {
     let node = nodes[entry.y];
     let count = node.counts & 0xffu;
@@ -131,12 +140,13 @@ fn asset_surfel(entry: vec2<u32>, index: u32, footprint: f32) -> Surfel {
     if (entry.y == instance.root) {
         // A whole asset smaller than its own root cluster: thin the (shuffled)
         // root surfels out and enlarge the survivors to keep the same area.
-        let ratio = node.lod_radius * instance.scale / max(footprint, 1.0e-6);
-        let keep = clamp(ceil(f32(count) * ratio * ratio), 3.0, f32(count));
-        if (f32(index) >= keep) {
+        let need = root_need(entry, footprint);
+        if (f32(index) >= max(need, ROOT_MINIMUM)) {
             return empty_surfel();
         }
-        grow = sqrt(f32(count) / keep);
+        // Below the minimum the traversal thins out whole instances, so the
+        // survivors also stand in for their missing neighbours.
+        grow = sqrt(f32(count) / max(need, 1.0e-3));
     }
     let slot = node.surfel_offset + index;
     let word = surfels[slot];

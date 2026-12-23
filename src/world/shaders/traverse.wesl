@@ -3,11 +3,12 @@
 // children. Work is proportional to the visible cut, never to the scene size.
 
 import super::common::{
-    View, ClusterNode, NEAR, VIEW_ORTHO, VIEW_GRASS, VIEW_SWEEP, to_view, to_previous_view, rotate,
+    View, ClusterNode, NEAR, VIEW_ORTHO, VIEW_GRASS, VIEW_SWEEP, to_view, to_previous_view, rotate, hash_u32, unit,
 };
 import super::scene::{
     globals, view, nodes, instances, terrain_bounds,
     PROCEDURAL, KIND_TERRAIN, KIND_GRASS, cell_size, cell_origin, terrain_map,
+    root_need, entry_footprint, ROOT_MINIMUM,
 };
 
 struct ReadQueue {
@@ -155,10 +156,19 @@ fn process_asset(entry: vec2<u32>) {
     let instance = instances[entry.x];
     let node = nodes[entry.y];
     let center = instance.position + rotate(instance.rotation, node.center) * instance.scale;
-    let sway = min(0.6 * globals.wind.z, 1.0) * instance.scale;
+    let flex = f32((node.counts >> 16u) & 0xffu) / 255.0;
+    let sway = 0.7 * globals.wind.z * flex * instance.scale;
     let bound = node.bound_radius * instance.scale + sway;
     if (cull(entry, center, bound)) {
         return;
+    }
+    if (entry.y == instance.root) {
+        // Crowds of subpixel assets: draw a stable random subset, and let the
+        // splatter enlarge it. Cost then grows with the logarithm of distance.
+        let need = root_need(entry, entry_footprint(entry));
+        if (need < ROOT_MINIMUM && unit(hash_u32(instance.seed ^ 0x5bd1e995u)) * ROOT_MINIMUM > need) {
+            return;
+        }
     }
     let children = (node.counts >> 8u) & 0xffu;
     if (children == 0u || projected_radius(center, bound, node.lod_radius * instance.scale) <= view.lod.x) {
@@ -173,6 +183,8 @@ fn process_asset(entry: vec2<u32>) {
 struct Bound {
     center: vec3<f32>,
     radius: f32,
+    // Height range divided by width: 0 for flat ground.
+    relief: f32,
 };
 
 fn cell_bound(level: u32, cell: u32) -> Bound {
@@ -188,7 +200,7 @@ fn cell_bound(level: u32, cell: u32) -> Bound {
     // Margin for the detail octaves and Hermite overshoot, plus room for grass.
     let half_height = (range.y - range.x) * 0.55 + 0.9;
     let center = vec3<f32>(origin.x + size * 0.5, (range.x + range.y) * 0.5, origin.y + size * 0.5);
-    return Bound(center, length(vec3<f32>(size * 0.5, half_height, size * 0.5)));
+    return Bound(center, length(vec3<f32>(size * 0.5, half_height, size * 0.5)), (range.y - range.x) / size);
 }
 
 // Grass is emitted once per ancestor chain, at the first cell no larger than
@@ -211,7 +223,13 @@ fn process_terrain(entry: vec2<u32>) {
     let size = cell_size(level);
     // Cells entirely under deep water only need to exist, not to be detailed.
     let sunk = bound.center.y + bound.radius < globals.ground.x - 14.0;
-    let pixels = projected_radius(bound.center, bound.radius * 0.7, size * (0.62 / 8.0));
+    var pixels = projected_radius(bound.center, bound.radius * 0.7, size * (0.62 / 8.0));
+    if ((view.flags.x & VIEW_ORTHO) == 0u) {
+        // Ground seen at a grazing angle is squashed on screen: judge it by the
+        // geometric mean of its two projected axes.
+        let to = bound.center - view.position.xyz;
+        pixels *= sqrt(clamp(abs(to.y) / length(to) + bound.relief, 0.12, 1.0));
+    }
     let terminal = pixels <= view.lod.x || size <= view.lod.y || (sunk && size <= 32.0);
     if ((view.flags.x & VIEW_GRASS) != 0u
         && size <= 4.0

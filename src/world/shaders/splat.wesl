@@ -88,7 +88,7 @@ fn splat(surfel: Surfel, identity: u32, mode: u32) {
     let scale = view.size.z;
     let radius = sqrt(reach);
     if (ortho) {
-        if ((surfel.kind_bits & 0x80u) != 0u && n.z > 0.05) {
+        if ((surfel.kind_bits & 0x80u) != 0u && n.z > 0.45) {
             return;
         }
         center = view.size.xy * 0.5 + vec2<f32>(c.x, -c.y) * scale;
@@ -106,7 +106,8 @@ fn splat(surfel: Surfel, identity: u32, mode: u32) {
             return;
         }
         let facing = dot(n, c);
-        if ((surfel.kind_bits & 0x80u) != 0u && facing > 0.0) {
+        // Relief tilts normals past the silhouette, so cull with some slack.
+        if ((surfel.kind_bits & 0x80u) != 0u && facing > 0.45 * c.z) {
             return;
         }
         let inverse = 1.0 / c.z;

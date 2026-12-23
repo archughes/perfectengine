@@ -165,6 +165,6 @@ fn build_ambient() {
     }
     let scene = luminance(up) * 0.18 + luminance(globals.light_color.rgb) * 0.04 * max(globals.light_direction.y, 0.08);
     // Partial adaptation: night stays darker than day.
-    ambient[6] = vec4<f32>(0.34 / pow(scene + 2.0e-4, 0.82), scene, 0.0, 0.0);
+    ambient[6] = vec4<f32>(0.31 / pow(scene + 2.0e-4, 0.82), scene, 0.0, 0.0);
     ambient[7] = vec4<f32>(0.0);
 }

@@ -12,7 +12,7 @@
 
 use crate::geometry::implicit::Vec3;
 use super::asset::{Material, Shape, SourceSurfel};
-use super::noise::{fbm3, smoothstep, value3, Rng};
+use super::noise::{fbm3, hash3, smoothstep, value3, Rng};
 
 const UP: Vec3 = Vec3::new(0.0, 1.0, 0.0);
 
@@ -210,6 +210,8 @@ pub struct Joint {
     pub radius: f32,
     /// Carries foliage.
     pub twig: bool,
+    /// Stable identity: the same shoot keeps its leaves at every age.
+    pub key: u32,
 }
 
 /// A branching structure whose joints are ordered by birth: `parent < index`.
@@ -232,7 +234,7 @@ impl Skeleton {
             skeleton.grow_whorls(&mut rng);
         } else {
             skeleton.colonize(&mut rng);
-            skeleton.sprout_twigs(&mut rng);
+            skeleton.sprout_twigs();
         }
         for joint in &mut skeleton.joints {
             joint.position = joint.position * scale;
@@ -242,7 +244,14 @@ impl Skeleton {
     }
 
     fn push(&mut self, position: Vec3, parent: usize, twig: bool) -> usize {
-        self.joints.push(Joint { position, parent: parent as u32, radius: 0.0, twig });
+        // Wood is keyed by birth order, shoots by their parent and sibling rank.
+        let key = if twig {
+            let sibling = self.joints[parent + 1..].iter().rev().take(64).filter(|j| j.parent == parent as u32).count();
+            hash3(self.joints[parent].key as i32, sibling as i32, 1, self.seed as u32)
+        } else {
+            self.joints.len() as u32
+        };
+        self.joints.push(Joint { position, parent: parent as u32, radius: 0.0, twig, key });
         self.joints.len() - 1
     }
 
@@ -349,7 +358,7 @@ impl Skeleton {
     }
 
     /// Adds the fine leafy shoots space colonization is too coarse to resolve.
-    fn sprout_twigs(&mut self, rng: &mut Rng) {
+    fn sprout_twigs(&mut self) {
         let style = self.style;
         let woody = self.joints.len();
         // Joints far from any tip are structural wood and stay bare.
@@ -367,6 +376,7 @@ impl Skeleton {
             let along = (base.position - self.joints[base.parent as usize].position).normalized_or(UP);
             let side = along.any_perpendicular();
             let other = along.cross(side);
+            let rng = &mut Rng::new(self.seed ^ (base.key as u64) << 20);
             for _ in 0..style.twigs_per_node {
                 let angle = rng.unit() * std::f32::consts::TAU;
                 let mut heading = (along * 0.65 + side * angle.cos() + other * angle.sin()).normalized_or(UP);
@@ -470,20 +480,14 @@ impl Skeleton {
             return young;
         }
         let keep = ((woody as f32 * age.clamp(0.0, 1.0).powf(1.6)) as usize).clamp(2, woody);
-        let mut remap = vec![u32::MAX; self.joints.len()];
-        young.joints.clear();
-        for (index, joint) in self.joints.iter().enumerate() {
-            let alive = if joint.twig {
-                remap[joint.parent as usize] != u32::MAX
-            } else {
-                index < keep
-            };
-            if alive {
-                remap[index] = young.joints.len() as u32;
-                young.joints.push(Joint { parent: remap[joint.parent as usize], ..*joint });
-            }
+        // Wood precedes shoots and parents precede children, so a prefix is a
+        // valid younger tree; its tips then leaf out for themselves.
+        young.joints.truncate(keep);
+        if keep == woody {
+            young.joints.clone_from(&self.joints);
+        } else {
+            young.sprout_twigs();
         }
-        // Young trees also carry leaves on wood that will later be bare trunk.
         young.assign_radii();
         young
     }
@@ -494,7 +498,7 @@ impl Skeleton {
         let mut surfels = Vec::new();
         self.skin_limbs(&mut rng, &mut surfels);
         let first_leaf = surfels.len();
-        self.skin_foliage(&mut rng, &mut surfels);
+        self.skin_foliage(&mut surfels);
         bake_canopy_occlusion(&mut surfels, first_leaf);
         surfels
     }
@@ -558,12 +562,11 @@ impl Skeleton {
             let radius = (r1 + r2) * 0.5;
             // Twig surfels stretch along the limb; trunk surfels stay round
             // enough to carry bark relief.
-            let across = (radius * 0.75).clamp(0.0025, 0.022);
+            let across = (radius * 0.75).clamp(0.0025, 0.015);
             let along = (across * 2.2).max(if radius < 0.012 { 0.034 } else { 0.012 }).min(length);
-            let rings = (length / (along * 1.25)).ceil() as usize;
-            let around = ((std::f32::consts::TAU * radius / (across * 1.25)).ceil() as usize).max(3);
+            let rings = (length / (along * 1.05)).ceil() as usize;
             for ring in 0..rings {
-                let t = (ring as f32 + rng.unit()) / rings as f32;
+                let t = (ring as f32 + 0.5 + 0.3 * rng.signed()) / rings as f32;
                 let (center, tangent) = catmull_rom(p0, p1, p2, p3, t);
                 let axis = tangent.normalized_or(UP);
                 frame = (frame - axis * frame.dot(axis)).normalized_or(axis.any_perpendicular());
@@ -571,15 +574,17 @@ impl Skeleton {
                 let limb_radius = r1 + (r2 - r1) * t;
                 let distance = travelled + t * length;
                 let twist = rng.unit() * std::f32::consts::TAU;
+                // Root flare: buttresses that die out within a metre.
+                let reach = if is_trunk { (-center.y / (limb_radius * 2.6)).exp() } else { 0.0 };
+                let girth = limb_radius * (1.0 + 1.25 * reach);
+                let around = ((std::f32::consts::TAU * girth / (across * 1.1)).ceil() as usize).max(3);
                 for step in 0..around {
-                    let angle = twist + (step as f32 + 0.4 * rng.signed()) / around as f32 * std::f32::consts::TAU;
+                    let angle = twist + (step as f32 + 0.3 * rng.signed()) / around as f32 * std::f32::consts::TAU;
                     let radial = frame * angle.cos() + side * angle.sin();
                     let (offset, slope, crevice) = self.bark_relief(center, radial, distance, angle, limb_radius);
                     let mut spread = limb_radius + offset;
                     let mut normal = radial;
                     if is_trunk {
-                        // Root flare: buttresses that die out within a metre.
-                        let reach = (-center.y / (limb_radius * 2.6)).exp();
                         let lobes = 0.55 + 0.45 * (angle * 5.0 + self.seed as f32).sin();
                         spread += limb_radius * 1.25 * reach * lobes;
                         normal = (radial + axis * (0.9 * reach)).normalized_or(radial);
@@ -599,6 +604,33 @@ impl Skeleton {
                         flex: self.flex(center, limb_radius, height),
                         ao: 1.0 - 0.65 * crevice,
                     });
+                }
+            }
+            if radius > 0.035 {
+                // Heartwood just under the bark plugs any pinhole between plates.
+                let core = radius * (0.93 - 1.5 * self.style.bark_depth);
+                let axis = (p2 - p1).normalized_or(UP);
+                let side = axis.cross(frame);
+                let size = (radius * 0.55).max(length * 0.4);
+                for step in 0..10 {
+                    let angle = step as f32 * std::f32::consts::TAU / 10.0;
+                    let radial = frame * angle.cos() + side * angle.sin();
+                    for along in [0.25, 0.75] {
+                        let center = p1.lerp(p2, along);
+                        surfels.push(SourceSurfel {
+                            position: center + radial * core,
+                            normal: radial,
+                            tangent: axis,
+                            radius: size,
+                            aspect: (radius * 0.4 / size).clamp(0.05, 1.0),
+                            color: self.bark_color(center, travelled, angle, 0.3, radius),
+                            material: Material::Bark,
+                            shape: Shape::Disc,
+                            closed: true,
+                            flex: self.flex(center, radius, height),
+                            ao: 0.7,
+                        });
+                    }
                 }
             }
             travelled += length;
@@ -650,7 +682,7 @@ impl Skeleton {
         color
     }
 
-    fn skin_foliage(&self, rng: &mut Rng, surfels: &mut Vec<SourceSurfel>) {
+    fn skin_foliage(&self, surfels: &mut Vec<SourceSurfel>) {
         let height = self.height();
         let (size, aspect, color, material, shape) = match self.style.leaf {
             Foliage::None => return,
@@ -667,6 +699,7 @@ impl Skeleton {
             let start = self.joints[joint.parent as usize].position;
             let span = joint.position - start;
             let along = span.normalized_or(UP);
+            let rng = &mut Rng::new(self.seed ^ 0x1EAF ^ (joint.key as u64) << 16);
             let expected = span.length() * self.style.leaves_per_meter;
             let count = expected as usize + usize::from(rng.unit() < expected.fract());
             let side = along.any_perpendicular();
@@ -674,7 +707,7 @@ impl Skeleton {
             for leaf in 0..count {
                 let at = start + span * ((leaf as f32 + rng.unit()) / count as f32);
                 // Phyllotaxis: successive leaves turn by the golden angle.
-                let angle = (index * 7 + leaf) as f32 * 2.399_963 + rng.signed() * 0.5;
+                let angle = (joint.key % 1024 * 7 + leaf as u32) as f32 * 2.399_963 + rng.signed() * 0.5;
                 let outward = side * angle.cos() + other * angle.sin();
                 let (tangent, bias) = match shape {
                     Shape::NeedleSpray => (along * 0.9 + outward * 0.55 + UP * 0.1, UP * 0.9),
@@ -811,5 +844,11 @@ mod tests {
             previous = now;
         }
         assert_eq!(previous.0, tree.joints.len());
+        // A sapling is mostly leaves, and shoots keep their identity.
+        let sapling = tree.at_age(0.2);
+        assert!(sapling.joints.iter().filter(|joint| joint.twig).count() > 100);
+        let older: std::collections::HashSet<u32> = tree.at_age(0.21).joints.iter().map(|joint| joint.key).collect();
+        let kept = sapling.joints.iter().filter(|joint| older.contains(&joint.key)).count();
+        assert!(kept * 10 > sapling.joints.len() * 8, "{kept} of {}", sapling.joints.len());
     }
 }

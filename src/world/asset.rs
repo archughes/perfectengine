@@ -112,7 +112,7 @@ pub struct ClusterNode {
     pub origin: [f32; 3],
     pub extent: f32,
     pub surfel_offset: u32,
-    /// Bits 0..8 surfel count, bits 8..16 child count.
+    /// Bits 0..8 surfel count, 8..16 child count, 16..24 largest wind flex.
     pub counts: u32,
     pub child_offset: u32,
     /// RMS surfel radius, the quantity LOD selection projects to the screen.
@@ -199,7 +199,7 @@ impl PackedSurfel {
         // Square-root coding spends RGB565's few bits where eyes need them.
         let color = surfel.color.map(|c| c.clamp(0.0, 1.0).sqrt());
         let rgb565 = unorm(color[0], 31.0) << 11 | unorm(color[1], 63.0) << 5 | unorm(color[2], 31.0);
-        let class = surfel.material as u32
+        let kind = surfel.material as u32
             | (surfel.shape as u32) << 4
             | (surfel.closed as u32) << 7;
         Self([
@@ -207,7 +207,7 @@ impl PackedSurfel {
             unorm(local.z, 65535.0) | qx << 16 | qz << 24,
             rgb565 | unorm(radius, 255.0) << 16 | unorm(surfel.aspect, 255.0) << 24,
             ((turn * 256.0) as u32 & 0xff)
-                | class << 8
+                | kind << 8
                 | unorm(surfel.flex, 255.0) << 16
                 | unorm(surfel.ao, 255.0) << 24,
         ])
@@ -360,6 +360,7 @@ impl SurfelAsset {
             high = high.max(surfel.position);
         }
         let center = (low + high) * 0.5;
+        let flex = source.iter().map(|s| s.flex).fold(0.0, f32::max);
         let mut bound_radius = source
             .iter()
             .map(|s| (s.position - center).length() + s.radius)
@@ -420,7 +421,8 @@ impl SurfelAsset {
                 origin: [origin.x, origin.y, origin.z],
                 extent: size.x.max(size.y).max(size.z).max(1.0e-6),
                 surfel_offset: 0,
-                counts: surfels.len() as u32 | child_count << 8,
+                // Rounded up: wind must never carry a surfel out of its bound.
+                counts: surfels.len() as u32 | child_count << 8 | ((flex * 255.0).ceil() as u32).min(255) << 16,
                 child_offset,
                 lod_radius: (square_sum / surfels.len() as f32).sqrt(),
             },

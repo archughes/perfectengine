@@ -24,6 +24,7 @@ use super::scenes::{AssetSlot, World};
 const CASCADES: usize = 3;
 const CASCADE_RADII: [f32; CASCADES] = [17.0, 75.0, 520.0];
 const HZB_LEVELS: usize = 12;
+pub const MAX_LIGHTS: usize = 48;
 const VIEW_ORTHO: u32 = 1;
 const VIEW_GRASS: u32 = 2;
 const VIEW_SWEEP: u32 = 4;
@@ -59,7 +60,7 @@ unsafe impl bytemuck::Zeroable for ViewUniform {}
 unsafe impl bytemuck::Pod for ViewUniform {}
 
 #[repr(C)]
-#[derive(Clone, Copy, Debug, Default)]
+#[derive(Clone, Copy, Debug)]
 struct GlobalUniform {
     light_direction: [f32; 4],
     light_color: [f32; 4],
@@ -71,6 +72,7 @@ struct GlobalUniform {
     counts: [u32; 4],
     bound_levels: [[u32; 4]; 3],
     hzb_levels: [[u32; 4]; HZB_LEVELS],
+    lights: [[f32; 4]; MAX_LIGHTS],
 }
 
 unsafe impl bytemuck::Zeroable for GlobalUniform {}
@@ -98,7 +100,7 @@ impl Default for Environment {
             wind: 0.45,
             wind_heading: 0.7,
             cloudiness: 0.55,
-            fog: 0.0022,
+            fog: 0.0014,
             time: 0.0,
         }
     }
@@ -125,7 +127,7 @@ impl Environment {
             autumn: ramp(0.35, 1.15) * (1.0 - ramp(2.4, 2.6)),
             spring: ramp(2.55, 2.9) * (1.0 - ramp(3.5, 4.0)),
             snow: ramp(1.55, 2.0) * (1.0 - ramp(2.3, 2.7)),
-            leaves: 1.0 - 0.94 * ramp(1.05, 1.75) * (1.0 - ramp(2.55, 3.1)),
+            leaves: 1.0 - 0.995 * ramp(1.05, 1.75) * (1.0 - ramp(2.55, 3.1)),
         }
     }
 }
@@ -147,8 +149,8 @@ impl Default for Quality {
     fn default() -> Self {
         Self {
             lod_pixels: 1.0,
-            shadow_resolution: 2048,
-            shadow_lod_pixels: 3.5,
+            shadow_resolution: 1536,
+            shadow_lod_pixels: 4.0,
             occlusion_culling: true,
             shadows: true,
             grass: true,
@@ -528,7 +530,7 @@ impl WorldRenderer {
         );
     }
 
-    fn write_uniforms(&mut self, camera: &Camera, environment: &Environment, bgra: bool) {
+    fn write_uniforms(&mut self, camera: &Camera, environment: &Environment, lights: &[[f32; 4]], bgra: bool) {
         let (width, height) = (self.targets.width as f32, self.targets.height as f32);
         let (right, up, forward) = camera.basis();
         let focal = height * 0.5 / (camera.fov * 0.5).tan();
@@ -585,6 +587,7 @@ impl WorldRenderer {
             counts: [self.scene.instance_count, self.scene.root_tiles, self.frame, self.debug as u32],
             bound_levels: self.scene.bound_levels,
             hzb_levels: self.targets.hzb_levels,
+            lights: std::array::from_fn(|index| lights.get(index).copied().unwrap_or([0.0; 4])),
         };
         for cascade in 0..CASCADES {
             self.cascade_dirty[cascade] = cascade < CASCADES - 1
@@ -660,11 +663,18 @@ impl WorldRenderer {
         }
     }
 
-    /// Renders one frame into the packed image buffer.
-    pub fn render(&mut self, camera: &Camera, environment: &Environment, bgra: bool) -> wgpu::CommandEncoder {
+    /// Renders one frame into the packed image buffer. `lights` holds up to
+    /// [`MAX_LIGHTS`] entries from [`World::lights`].
+    pub fn render(
+        &mut self,
+        camera: &Camera,
+        environment: &Environment,
+        lights: &[[f32; 4]],
+        bgra: bool,
+    ) -> wgpu::CommandEncoder {
         self.collect_stats();
         let had_history = self.previous.is_some();
-        self.write_uniforms(camera, environment, bgra);
+        self.write_uniforms(camera, environment, lights, bgra);
         let history = (self.frame & 1) as usize;
         let mut encoder = self.gpu.device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
             label: Some("Surfel World Frame"),
@@ -1330,7 +1340,7 @@ mod tests {
         assert_eq!(size_of::<ViewUniform>(), 13 * 16);
         assert_eq!(offset_of!(ViewUniform, size), 8 * 16);
         assert_eq!(offset_of!(ViewUniform, flags), 12 * 16);
-        assert_eq!(size_of::<GlobalUniform>(), (8 + 3 + HZB_LEVELS) * 16);
+        assert_eq!(size_of::<GlobalUniform>(), (8 + 3 + HZB_LEVELS + MAX_LIGHTS) * 16);
         assert!(size_of::<ViewUniform>() as u64 <= UNIFORM_STRIDE);
     }
 

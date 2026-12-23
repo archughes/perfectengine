@@ -231,7 +231,7 @@ fn screen_occlusion(s: Surface, pixel: vec2<f32>, noise: f32) -> f32 {
 
 fn light_surface(s: Surface, pixel: vec2<f32>, noise: f32) -> vec3<f32> {
     if (s.material == MAT_GLOW) {
-        return s.albedo * mix(1.2, 5.0, globals.sun_direction.w);
+        return s.albedo * mix(1.2, 1.6, globals.sun_direction.w);
     }
     let l = globals.light_direction.xyz;
     let v = normalize(view.position.xyz - s.position);
@@ -252,6 +252,9 @@ fn light_surface(s: Surface, pixel: vec2<f32>, noise: f32) -> vec3<f32> {
         color += filtered * sun * thin * s.ao * (1.0 / PI);
     }
     color += s.albedo * sun * direct * (1.0 / PI);
+    if (globals.sun_direction.y < 0.12) {
+        color += lamp_light(s);
+    }
     let occlusion = screen_occlusion(s, pixel, noise) * s.ao;
     // Multi-bounce approximation keeps bright albedos from going grey.
     let softened = occlusion / mix(1.0 - 0.45 * luminance(s.albedo) * 2.0, 1.0, occlusion);
@@ -267,6 +270,59 @@ fn light_surface(s: Surface, pixel: vec2<f32>, noise: f32) -> vec3<f32> {
         color += sky_radiance(reflect(-v, s.normal)) * gloss * rim * occlusion;
     }
     return color;
+}
+
+// How strongly artificial light registers: off by day, full after dusk.
+fn lamp_power() -> f32 {
+    return smoothstep(0.12, -0.06, globals.sun_direction.y);
+}
+
+fn lamp_color(intensity: f32) -> vec3<f32> {
+    return select(vec3<f32>(0.10, 0.17, 0.02) * -intensity * 0.04 * (1.0 - globals.ground.z), vec3<f32>(1.0, 0.44, 0.12) * intensity * 0.17, intensity > 0.0);
+}
+
+fn lamp_light(s: Surface) -> vec3<f32> {
+    var light = vec3<f32>(0.0);
+    for (var i = 0; i < 48; i++) {
+        let lamp = globals.lights[i];
+        if (lamp.w == 0.0) {
+            break;
+        }
+        let d = lamp.xyz - s.position;
+        let d2 = dot(d, d);
+        let window = max(1.0 - d2 * d2 / 65536.0, 0.0);
+        if (window <= 0.0) {
+            continue;
+        }
+        // Wrapped a little: flames are not points and grass is not flat.
+        let facing = max(dot(s.normal, d) / sqrt(d2 + 1.0e-6) * 0.8 + 0.2, 0.0);
+        light += lamp_color(lamp.w) * facing * window * window / (d2 + 0.06);
+    }
+    return light * s.albedo * s.ao * lamp_power();
+}
+
+// Light scattered towards the eye by haze around each lamp, integrated
+// analytically along the ray, plus the bright cores of the fireflies.
+fn lamp_glow(origin: vec3<f32>, direction: vec3<f32>, distance: f32) -> vec3<f32> {
+    var light = vec3<f32>(0.0);
+    for (var i = 0; i < 48; i++) {
+        let lamp = globals.lights[i];
+        if (lamp.w == 0.0) {
+            break;
+        }
+        let to = lamp.xyz - origin;
+        let along = dot(to, direction);
+        let h2 = max(dot(to, to) - along * along, 1.0e-6);
+        let h = sqrt(h2 + 0.0016);
+        let angle = atan((distance - along) / h) + atan(along / h);
+        light += lamp_color(lamp.w) * angle / h * (0.0015 + globals.season.w) * 0.6;
+        // Fireflies sit the winter out.
+        if (lamp.w < 0.0 && globals.ground.z < 0.5 && along > NEAR && along < distance) {
+            let size = max(0.012, along * 1.1 / view.size.z);
+            light += vec3<f32>(0.75, 1.0, 0.18) * -lamp.w * exp(-h2 / (size * size)) * 0.35;
+        }
+    }
+    return light * lamp_power();
 }
 
 struct Haze {
@@ -469,6 +525,9 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
     } else {
         let veil = haze(origin, direction, distance, noise);
         color = color * veil.through + veil.light;
+    }
+    if (globals.sun_direction.y < 0.12) {
+        color += lamp_glow(origin, direction, distance);
     }
     textureStore(output, id.xy, vec4<f32>(min(color, vec3<f32>(400.0)), 1.0));
 }

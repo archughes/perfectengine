@@ -36,7 +36,7 @@ Output
   bench=N           time N headless frames
 Quality and debugging
   lod=1.0           target surfel radius in pixels
-  shadow=2048       shadow cascade resolution
+  shadow=1536       shadow cascade resolution
   debug=clusters|surfels|normals|albedo|occlusion
   occlusion=off shadows=off grass=off temporal=off atomic64=off vsync=off";
 
@@ -232,6 +232,8 @@ impl Options {
         if let Some(position) = self.position {
             camera.position = position;
         }
+        // Backfaces are culled, so a camera inside a hill would see through it.
+        camera.collide(&world.terrain, false);
         if let Some(target) = self.look {
             camera = Camera::looking_at(camera.position, target, 60.0);
             camera.fov = world.camera.fov;
@@ -300,7 +302,9 @@ async fn headless(options: &Options, world: &World) -> Result<(), String> {
         return benchmark(options, world, &mut renderer, frames);
     }
     let frame = |renderer: &mut WorldRenderer, t: f32, time: f32| {
-        let encoder = renderer.render(&options.orbit(world, t), &options.environment(t, time), false);
+        let camera = options.orbit(world, t);
+        let lights = world.lights(&camera, time);
+        let encoder = renderer.render(&camera, &options.environment(t, time), &lights, false);
         renderer.submit(encoder);
         renderer.wait();
     };
@@ -359,7 +363,9 @@ fn benchmark(options: &Options, world: &World, renderer: &mut WorldRenderer, fra
     for index in 0..frames + warm_up {
         let t = index.saturating_sub(warm_up) as f32 / (frames.max(2) - 1) as f32;
         let started = Instant::now();
-        let encoder = renderer.render(&options.orbit(world, t), &options.environment(t, index as f32 / 30.0), false);
+        let (camera, time) = (options.orbit(world, t), index as f32 / 30.0);
+        let lights = world.lights(&camera, time);
+        let encoder = renderer.render(&camera, &options.environment(t, time), &lights, false);
         renderer.submit(encoder);
         renderer.wait();
         if index >= warm_up {
@@ -672,14 +678,15 @@ async fn interactive(options: &Options, world: &World) -> Result<(), String> {
             Err(wgpu::SurfaceError::Timeout) => continue,
             Err(error) => return Err(format!("The window surface failed: {error}")),
         };
-        let mut encoder = renderer.render(&camera, &environment, bgra);
+        let lights = world.lights(&camera, environment.time);
+        let mut encoder = renderer.render(&camera, &environment, &lights, bgra);
         renderer.copy_to_texture(&mut encoder, &frame.texture);
         renderer.submit(encoder);
         frame.present();
         if capture {
             screenshots += 1;
             let path = PathBuf::from(format!("surfel-world-{screenshots:03}.png"));
-            let encoder = renderer.render(&camera, &environment, false);
+            let encoder = renderer.render(&camera, &environment, &lights, false);
             renderer.submit(encoder);
             save(&path, &renderer)?;
             println!("SAVED {}", path.display());
@@ -697,7 +704,10 @@ fn status(renderer: &WorldRenderer, world: &World, environment: &Environment, se
     let season = ["SUMMER", "AUTUMN", "WINTER", "SPRING"][(environment.season + 0.5).rem_euclid(4.0) as usize % 4];
     let mut lines = vec![
         format!("{:.1} FPS  {:.1} MS  {width}X{height}", 1.0 / seconds.max(1.0e-4), seconds * 1000.0),
-        format!("{:.2} BILLION VIRTUAL SURFELS", world.virtual_surfels() as f64 / 1.0e9),
+        match world.virtual_surfels() as f64 {
+            count if count < 1.0e9 => format!("{:.2} MILLION VIRTUAL SURFELS", count / 1.0e6),
+            count => format!("{:.2} BILLION VIRTUAL SURFELS", count / 1.0e9),
+        },
         format!("{:.2} M SPLATTED  {} + {} CLUSTERS", stats.splats() as f64 / 1.0e6, stats.clusters[0], stats.clusters[1]),
     ];
     if let Some(stages) = stats.stage_ms {
