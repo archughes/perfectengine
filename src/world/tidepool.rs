@@ -12,6 +12,7 @@ use super::noise::{smoothstep, Rng};
 use super::collide::Shape;
 use super::scatter::{rotate, Instance};
 use super::scenes::World;
+use super::shore;
 use super::terrain::{lattice_noise, Terrain};
 use super::parallel_map;
 
@@ -19,6 +20,8 @@ use super::parallel_map;
 pub const MAX_POOLS: usize = 8;
 /// How far beyond its radius a pool still reshapes the ground.
 const REACH: f32 = 4.6;
+/// How much smaller the rock of a shelf is broken than that of the crags.
+const ROCK: f32 = 2.5;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Pool {
@@ -45,17 +48,8 @@ impl Pool {
         (angle.cos(), angle.sin())
     }
 
-    /// How deep in a joint of the rock this is, 0 to 1.
-    fn crack(&self, x: f32, z: f32) -> f32 {
-        let (cos, sin) = self.strike();
-        let (along, across) = ((x - self.x) * cos + (z - self.z) * sin, (z - self.z) * cos - (x - self.x) * sin);
-        let first = lattice_noise(along * 2.2, across * 0.7, 221).0.abs();
-        let second = lattice_noise(across * 1.7, along * 0.5, 222).0.abs();
-        (1.0 - smoothstep(0.02, 0.1, first)).max(0.7 * (1.0 - smoothstep(0.02, 0.09, second)))
-    }
-
     /// Ground height here, given what it was before; `shape` in tidepool.wesl.
-    fn shape(&self, x: f32, z: f32, base: f32) -> f32 {
+    fn shape(&self, x: f32, z: f32, base: f32, relief: f32) -> f32 {
         let d = self.distance(x, z);
         if d >= self.radius + REACH {
             return base;
@@ -63,16 +57,8 @@ impl Pool {
         let noise = |scale: f32, salt: u32| lattice_noise(x * scale, z * scale, salt).0;
         let (cos, sin) = self.strike();
         let (dx, dz) = (x - self.x, z - self.z);
-        // Tilted beds: each rises gently and breaks off in a small ledge.
-        let ledge = |width: f32, shift: f32| {
-            let s = (dx * cos + dz * sin) / width + shift;
-            let f = s - s.floor();
-            f - smoothstep(0.84, 1.0, f)
-        };
-        let bed = ledge(0.6, 0.8 * noise(0.9, 220));
-        let jag = (1.0 - noise(3.1, 212).abs()).powi(3);
-        let rock = self.level + 0.17 + 0.12 * bed + 0.03 * ledge(0.19, noise(2.0, 223)) + 0.08 * jag
-            - 0.08 * self.crack(x, z);
+        // The coast's own broken, bedded rock, in miniature.
+        let rock = self.level + 0.2 + relief.clamp(-0.35, 0.5);
         let wobble = 1.0 + 0.2 * noise(1.6, 211) + 0.1 * noise(4.0, 224);
         let lumps = noise(5.0, 225);
         let mut h = f32::MAX;
@@ -87,13 +73,13 @@ impl Pool {
             let t = (dx - ax * out * self.radius).hypot(dz - az * out * self.radius) / (size * self.radius * wobble);
             h = h.min(if t < 1.0 {
                 let t2 = t * t;
-                self.level - depth * (1.0 - t2 * t) + (0.1 * bed * t2 + 0.035 * lumps * (1.0 - t2))
+                self.level - depth * (1.0 - t2 * t) + 0.03 * lumps * (1.0 - t2)
             } else {
                 self.level + smoothstep(1.0, 1.25, t) * (rock - self.level)
             });
         }
         let q = d / self.radius;
-        h = h.max(self.level + 0.12 - (1.0 - q).max(0.0) * self.radius * 1.1);
+        h = h.max(self.level + 0.12 + 0.05 * noise(3.1, 212).abs() - (1.0 - q).max(0.0) * self.radius * 1.1);
         let blend = smoothstep(self.radius + 1.1, self.radius + 4.0, d + 0.5 * noise(0.8, 213));
         h + (base - h) * blend
     }
@@ -106,9 +92,11 @@ pub fn carved(pools: &[Pool], x: f32, z: f32, surface: (f32, f32, f32)) -> (f32,
     };
     let (h, gx, gz) = surface;
     let e = 0.02;
-    let here = pool.shape(x, z, h);
-    let east = pool.shape(x + e, z, h + gx * e);
-    let south = pool.shape(x, z + e, h + gz * e);
+    let rock = shore::crag_relief(x * ROCK, z * ROCK, (0.0, 0.0, 0.0), 0.0, 0.0);
+    let (r, rx, rz) = (rock.0 / ROCK, rock.1, rock.2);
+    let here = pool.shape(x, z, h, r);
+    let east = pool.shape(x + e, z, h + gx * e, r + rx * e);
+    let south = pool.shape(x, z + e, h + gz * e, r + rz * e);
     (here, (east - here) / e, (south - here) / e)
 }
 
@@ -130,7 +118,7 @@ pub fn dig(terrain: &mut Terrain, seed: u64, start: Vec3) {
                 for (mip, &offset) in terrain.bound_levels.iter().enumerate() {
                     let range = &mut terrain.bounds[offset as usize + (z >> mip) * (n >> mip) + (x >> mip)];
                     range[0] = range[0].min(pool.level - pool.depth() - 0.1);
-                    range[1] = range[1].max(pool.level + 0.25);
+                    range[1] = range[1].max(pool.level + 0.8);
                 }
             }
         }
@@ -159,7 +147,8 @@ fn sites(terrain: &Terrain, seed: u64, start: Vec3) -> Vec<Pool> {
             if !(0..16).any(|step| ring(x, z, 14.0, step) < -0.6) {
                 continue;
             }
-            let order = (x - start.x).hypot(z - start.z) + 25.0 * rng.unit();
+            // Rock is where pools belong.
+            let order = (x - start.x).hypot(z - start.z) + 25.0 * rng.unit() - 70.0 * terrain.zones(x, z, h)[2];
             candidates.push((order, x, z, h, gx.hypot(gz)));
         }
     }
@@ -172,7 +161,7 @@ fn sites(terrain: &Terrain, seed: u64, start: Vec3) -> Vec<Pool> {
         }
         // The first one found is the showpiece.
         let radius = if pools.is_empty() { 2.9 } else { rng.range(1.2, 2.8) };
-        let level = (h + 0.05).clamp(0.28, 0.55);
+        let level = (h + 0.05).clamp(0.26, 0.4);
         // The nearest may sit on a steeper bank, so that one is within reach.
         let first = pools.is_empty();
         if !first && slope > 0.22 {
@@ -335,20 +324,22 @@ pub fn settle(terrain: &Terrain, seed: u64) -> Vec<Placement> {
                     .then_some((h, gx, gz))
             };
             // What each kind looks for when it picks where to gather.
-            let suits = |x: f32, z: f32, (h, gx, gz): (f32, f32, f32)| match kind {
-                // Shaded walls and ledges.
-                Kind::Anemone => gx.hypot(gz) > 0.45,
-                // Hollows.
-                Kind::Urchin => {
-                    let around: f32 = [(0.15, 0.0), (-0.15, 0.0), (0.0, 0.15), (0.0, -0.15)]
+            let suits = |x: f32, z: f32, (h, gx, gz): (f32, f32, f32)| {
+                let hollow = |step: f32| {
+                    let around: f32 = [(step, 0.0), (-step, 0.0), (0.0, step), (0.0, -step)]
                         .iter()
                         .map(|(a, b)| terrain.surface(x + a, z + b).0)
                         .sum();
                     around * 0.25 > h + 0.004
+                };
+                match kind {
+                    // Shaded walls and ledges.
+                    Kind::Anemone => gx.hypot(gz) > 0.45,
+                    Kind::Urchin => hollow(0.15),
+                    // Cracks.
+                    Kind::Mussels => hollow(0.07),
+                    _ => true,
                 }
-                // Cracks.
-                Kind::Mussels => pool.crack(x, z) > 0.5,
-                _ => true,
             };
             let groups = if kind == Kind::Star {
                 2 + rng.index(2)
@@ -453,8 +444,11 @@ pub fn dress(world: &mut World, seed: u64) {
     }
     let pools = world.terrain.pools.clone();
     world.instances.retain(|instance| {
-        let [x, _, z] = instance.position;
-        pools.iter().all(|pool| pool.distance(x, z) > pool.radius + 4.0)
+        let [x, y, z] = instance.position;
+        // Nothing of the coast may stand or lean into a pool.
+        let reach = world.colliders.reach(instance.root) * instance.scale;
+        let spread = if y < 4.0 { reach + 1.0 } else { 0.0 };
+        pools.iter().all(|pool| pool.distance(x, z) > pool.radius + spread.max(4.0))
     });
     let mut rng = Rng::new(seed ^ 0xB0A7);
     let shapes: Vec<(SurfelAsset, Shape)> = parallel_map(&[0, 1, 2], |&variant| {
@@ -635,7 +629,7 @@ fn boulder(variant: usize) -> Vec<SourceSurfel> {
             let grain = lattice_noise(position.x * 17.0 + position.y * 9.0, position.z * 17.0, salt + 3).0;
             let joint = lattice_noise(position.x * 2.3 + position.y * 0.6, position.z * 0.8, salt + 4).0.abs();
             let dark = if joint < 0.035 || f > 0.86 { 0.45 } else { 1.0 };
-            let color = tint(blend([0.055, 0.047, 0.042], [0.19, 0.155, 0.11], tone), (1.0 + 0.45 * grain) * dark);
+            let color = tint(blend([0.13, 0.12, 0.105], [0.3, 0.265, 0.21], tone), (1.0 + 0.45 * grain) * dark);
             let mut surfel = SourceSurfel::disc(position, normal, 0.026, color, Material::Rock);
             surfel.ao = 0.5 + 0.5 * smoothstep(-0.5, 0.35, position.y);
             surfel
@@ -990,4 +984,3 @@ mod tests {
         }
     }
 }
-
