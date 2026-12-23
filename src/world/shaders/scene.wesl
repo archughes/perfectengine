@@ -9,7 +9,7 @@ import super::common::{ NEAR,
     INSTANCE_LEAFY, INSTANCE_BLOSSOM, INSTANCE_KEEPS_LEAVES, INSTANCE_MOVING, INSTANCE_CLOTH, INSTANCE_CUT, INSTANCE_GHOST,
     INSTANCE_CLOUD, LIVE_CAPACITY, MAT_PLASMA, MAT_CLOUD, swell,
 };
-import super::tidepool::{pooled_ground, pooled_water};
+import super::tidepool::{pooled_ground, pooled_water, near_pool, ROCK};
 
 @group(0) @binding(0) var<uniform> globals: Globals;
 @group(0) @binding(1) var<uniform> view: View;
@@ -148,7 +148,12 @@ fn terrain_surface(xz: vec2<f32>, spacing: f32) -> vec3<f32> {
     } else if (zones.x > 0.0) {
         surface = mix(surface, beach_ripples(surface, spacing), zones.x);
     }
-    return pooled_ground(globals.pools, xz, surface);
+    var shelf = vec3<f32>(0.0);
+    if (near_pool(globals.pools, xz)) {
+        let broken = crag_relief(xz * ROCK, vec3<f32>(0.0), 0.0, 0.0);
+        shelf = vec3<f32>(broken.x / ROCK, broken.yz);
+    }
+    return pooled_ground(globals.pools, xz, surface, shelf);
 }
 
 // The lower half of the texture holds what the land is like, the upper half
