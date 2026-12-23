@@ -9,7 +9,8 @@ use std::f32::consts::{PI, TAU};
 use crate::geometry::implicit::Vec3;
 use super::asset::{Material, SourceSurfel, SurfelAsset};
 use super::noise::{smoothstep, Rng};
-use super::scatter::Instance;
+use super::collide::Shape;
+use super::scatter::{rotate, Instance};
 use super::scenes::World;
 use super::terrain::{lattice_noise, Terrain};
 use super::parallel_map;
@@ -38,6 +39,21 @@ impl Pool {
         (x - self.x).hypot(z - self.z)
     }
 
+    /// Which way the rock's beds run.
+    fn strike(&self) -> (f32, f32) {
+        let angle = 3.14 * lattice_noise(self.x * 0.37, self.z * 0.37, 219).0;
+        (angle.cos(), angle.sin())
+    }
+
+    /// How deep in a joint of the rock this is, 0 to 1.
+    fn crack(&self, x: f32, z: f32) -> f32 {
+        let (cos, sin) = self.strike();
+        let (along, across) = ((x - self.x) * cos + (z - self.z) * sin, (z - self.z) * cos - (x - self.x) * sin);
+        let first = lattice_noise(along * 2.2, across * 0.7, 221).0.abs();
+        let second = lattice_noise(across * 1.7, along * 0.5, 222).0.abs();
+        (1.0 - smoothstep(0.02, 0.1, first)).max(0.7 * (1.0 - smoothstep(0.02, 0.09, second)))
+    }
+
     /// Ground height here, given what it was before; `shape` in tidepool.wesl.
     fn shape(&self, x: f32, z: f32, base: f32) -> f32 {
         let d = self.distance(x, z);
@@ -45,17 +61,42 @@ impl Pool {
             return base;
         }
         let noise = |scale: f32, salt: u32| lattice_noise(x * scale, z * scale, salt).0;
-        let lumps = noise(2.3, 212);
-        let edge = 0.76 + 0.12 * noise(1.6, 211);
-        let q = d / self.radius;
-        let inner = if q < edge {
-            let t = q / edge;
-            self.level - self.depth() * (1.0 - t * t * t * t) + 0.045 * lumps * (1.0 - t * t)
-        } else {
-            self.level + smoothstep(edge, 0.98, q) * (0.15 + 0.03 * lumps)
+        let (cos, sin) = self.strike();
+        let (dx, dz) = (x - self.x, z - self.z);
+        // Tilted beds: each rises gently and breaks off in a small ledge.
+        let ledge = |width: f32, shift: f32| {
+            let s = (dx * cos + dz * sin) / width + shift;
+            let f = s - s.floor();
+            f - smoothstep(0.84, 1.0, f)
         };
+        let bed = ledge(0.6, 0.8 * noise(0.9, 220));
+        let jag = (1.0 - noise(3.1, 212).abs()).powi(3);
+        let rock = self.level + 0.17 + 0.12 * bed + 0.03 * ledge(0.19, noise(2.0, 223)) + 0.08 * jag
+            - 0.08 * self.crack(x, z);
+        let wobble = 1.0 + 0.2 * noise(1.6, 211) + 0.1 * noise(4.0, 224);
+        let lumps = noise(5.0, 225);
+        let mut h = f32::MAX;
+        // The main basin, and two small ones beside it.
+        for (turn, out, size, depth) in [
+            (0.0f32, 0.14f32, 0.66f32, self.depth()),
+            (2.3, 0.68, 0.24, 0.22),
+            (-2.0, 0.67, 0.2, 0.18),
+        ] {
+            let (s, c) = turn.sin_cos();
+            let (ax, az) = (cos * c - sin * s, sin * c + cos * s);
+            let t = (dx - ax * out * self.radius).hypot(dz - az * out * self.radius) / (size * self.radius * wobble);
+            h = h.min(if t < 1.0 {
+                let t2 = t * t;
+                self.level - depth * (1.0 - t2 * t2) + (0.12 * bed * t2 + 0.035 * lumps * (1.0 - t2))
+            } else {
+                self.level + smoothstep(1.0, 1.12, t) * (rock - self.level)
+            });
+        }
+        let q = d / self.radius;
+        let rim = smoothstep(0.86, 1.0, q);
+        h = h.max(self.level - 2.0 + 2.14 * rim);
         let blend = smoothstep(self.radius + 1.1, self.radius + 4.0, d + 0.5 * noise(0.8, 213));
-        inner + (base - inner) * blend
+        h + (base - h) * blend
     }
 }
 
@@ -113,29 +154,35 @@ fn sites(terrain: &Terrain, seed: u64, start: Vec3) -> Vec<Pool> {
             let x = (column as f32 + rng.unit()) * STEP - terrain.size * 0.45;
             let z = (row as f32 + rng.unit()) * STEP - terrain.size * 0.45;
             let (h, gx, gz) = terrain.sample(x, z);
-            if !(-0.2..0.8).contains(&h) || gx.hypot(gz) > 0.22 {
+            if !(-0.2..0.8).contains(&h) || gx.hypot(gz) > 0.4 {
                 continue;
             }
             if !(0..16).any(|step| ring(x, z, 14.0, step) < -0.6) {
                 continue;
             }
             let order = (x - start.x).hypot(z - start.z) + 25.0 * rng.unit();
-            candidates.push((order, x, z, h));
+            candidates.push((order, x, z, h, gx.hypot(gz)));
         }
     }
     candidates.sort_by(|a, b| a.0.total_cmp(&b.0));
     let wanted = 5 + rng.index(3);
     let mut pools: Vec<Pool> = Vec::new();
-    for (_, x, z, h) in candidates {
+    for (_, x, z, h, slope) in candidates {
         if pools.len() == wanted {
             break;
         }
         // The first one found is the showpiece.
         let radius = if pools.is_empty() { 2.9 } else { rng.range(1.2, 2.8) };
         let level = (h + 0.05).clamp(0.28, 0.55);
+        // The nearest may sit on a steeper bank, so that one is within reach.
+        let first = pools.is_empty();
+        if !first && slope > 0.22 {
+            continue;
+        }
+        let range = if first { level - 2.2..level + 1.8 } else { level - 1.3..level + 0.7 };
         let apart = pools.iter().all(|p| p.distance(x, z) > 26.0);
         let level_ground = [radius * 0.6, radius + 1.0].iter().all(|&r| {
-            (0..16).all(|step| (level - 1.3..level + 0.7).contains(&ring(x, z, r, step)))
+            (0..16).all(|step| range.contains(&ring(x, z, r, step)))
         });
         if apart && level_ground {
             pools.push(Pool { x, z, radius, level });
@@ -156,6 +203,24 @@ pub enum Kind {
     Shells,
 }
 
+/// How a kind gathers in a pool of two metres radius.
+struct Habit {
+    /// Groups, and the fewest and most in each.
+    groups: f32,
+    members: (usize, usize),
+    /// Radius of a group, and the room one member takes.
+    spread: f32,
+    room: f32,
+    /// Distance from the middle as a share of the radius, and height
+    /// relative to the water.
+    near: f32,
+    far: f32,
+    low: f32,
+    high: f32,
+    /// Smallest and largest size; most are near the smallest.
+    size: (f32, f32),
+}
+
 impl Kind {
     const ALL: [Self; 8] = [
         Self::Star, Self::Anemone, Self::Urchin, Self::Mussels,
@@ -163,33 +228,28 @@ impl Kind {
     ];
     const VARIANTS: usize = 3;
 
-    /// Lives under water, clings to the waterline, or lies about anywhere.
-    /// The range of distance from the middle, as a share of the radius, and of
-    /// height relative to the water.
-    fn habitat(self) -> (f32, f32, f32, f32) {
-        match self {
-            Self::Star => (0.0, 0.72, -0.9, -0.05),
-            Self::Anemone => (0.0, 0.7, -0.9, -0.12),
-            Self::Urchin => (0.0, 0.7, -0.9, -0.1),
-            Self::Weed => (0.2, 0.75, -0.9, -0.1),
-            Self::Mussels => (0.65, 1.0, -0.14, 0.14),
-            Self::Barnacles => (0.75, 1.3, -0.06, 0.25),
-            Self::Pebbles => (0.0, 1.5, -0.9, 0.35),
-            Self::Shells => (0.0, 1.3, -0.9, 0.3),
-        }
+    fn habit(self) -> Habit {
+        let (groups, members, spread, room, near, far, low, high, size) = match self {
+            Self::Star => (3.5, (1, 1), 0.0, 0.13, 0.0, 0.85, -0.9, -0.03, (0.8, 1.2)),
+            Self::Anemone => (5.0, (7, 18), 0.24, 0.032, 0.0, 0.85, -0.6, -0.06, (0.6, 1.4)),
+            Self::Urchin => (4.0, (3, 9), 0.18, 0.036, 0.0, 0.8, -0.9, -0.1, (0.75, 1.2)),
+            Self::Mussels => (4.0, (8, 18), 0.22, 0.042, 0.4, 1.2, -0.12, 0.14, (0.75, 1.15)),
+            Self::Barnacles => (7.0, (5, 14), 0.3, 0.055, 0.7, 1.5, 0.05, 0.45, (0.6, 1.5)),
+            Self::Weed => (8.0, (5, 12), 0.25, 0.028, 0.2, 1.0, -0.14, 0.05, (0.55, 1.65)),
+            Self::Pebbles => (16.0, (1, 4), 0.25, 0.08, 0.0, 2.3, -0.9, 0.6, (0.45, 1.5)),
+            Self::Shells => (2.0, (1, 4), 0.2, 0.04, 0.0, 1.1, -0.9, 0.0, (0.5, 1.2)),
+        };
+        Habit { groups, members, spread, room, near, far, low, high, size }
     }
 
-    /// How many a pool of two metres radius holds, and the room each takes.
-    fn crowd(self) -> (f32, f32) {
+    /// Modelled large, then brought to life size.
+    fn scale(self) -> f32 {
         match self {
-            Self::Star => (5.0, 0.18),
-            Self::Anemone => (9.0, 0.13),
-            Self::Urchin => (7.0, 0.11),
-            Self::Weed => (9.0, 0.1),
-            Self::Mussels => (9.0, 0.14),
-            Self::Barnacles => (14.0, 0.1),
-            Self::Pebbles => (18.0, 0.08),
-            Self::Shells => (12.0, 0.06),
+            Self::Star => 0.4,
+            Self::Anemone => 0.3,
+            Self::Urchin => 0.31,
+            Self::Mussels => 0.55,
+            _ => 1.0,
         }
     }
 }
@@ -204,53 +264,191 @@ pub struct Placement {
     pub up: Vec3,
     pub yaw: f32,
     pub scale: f32,
+    /// Crusted on a boulder instead of the ground.
+    pub on_rock: bool,
 }
 
-/// Scatters the life of every pool over its floor and rim.
+/// A dark block half sunk in or beside a pool.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Boulder {
+    pub pool: usize,
+    pub variant: usize,
+    pub at: Vec3,
+    pub yaw: f32,
+    pub scale: f32,
+}
+
+const BOULDERS: usize = 3;
+
+pub fn boulders(terrain: &Terrain, seed: u64) -> Vec<Boulder> {
+    let mut placed = Vec::new();
+    for (index, pool) in terrain.pools.iter().enumerate() {
+        let mut rng = Rng::new(seed ^ 0xB0_1DE5 ^ (index as u64) << 32);
+        let count = 7 + rng.index(6);
+        let (cos, sin) = pool.strike();
+        let mut angle = sin.atan2(cos) + 1.0;
+        for n in 0..count {
+            // Gathered in a few heaps rather than set round like a fence.
+            angle += if n % 3 == 0 { rng.range(1.4, 2.6) } else { rng.range(-0.35, 0.35) };
+            let inside = n % 5 == 4;
+            let scale = if inside {
+                rng.range(0.14, 0.34)
+            } else if n % 3 == 0 {
+                rng.range(0.6, 1.0)
+            } else {
+                rng.range(0.15, 0.42)
+            };
+            let d = if inside {
+                pool.radius * rng.range(0.35, 0.7)
+            } else if n % 3 == 0 {
+                pool.radius + scale * 0.7 + rng.range(-0.1, 0.8)
+            } else {
+                pool.radius * rng.range(0.9, 1.0) + rng.range(0.0, 1.2)
+            };
+            let (x, z) = (pool.x + d * angle.cos(), pool.z + d * angle.sin());
+            placed.push(Boulder {
+                pool: index,
+                variant: rng.index(BOULDERS),
+                at: Vec3::new(x, terrain.surface(x, z).0 + 0.06 * scale, z),
+                yaw: rng.unit() * TAU,
+                scale,
+            });
+        }
+    }
+    placed
+}
+
+/// Gathers the life of every pool into its groups and crusts.
 pub fn settle(terrain: &Terrain, seed: u64) -> Vec<Placement> {
+    let rocks = boulders(terrain, seed);
+    let shapes: Vec<Vec<SourceSurfel>> = (0..BOULDERS).map(boulder).collect();
     let mut placed = Vec::new();
     for (index, pool) in terrain.pools.iter().enumerate() {
         let mut rng = Rng::new(seed ^ 0x5EA5_7A12 ^ (index as u64) << 32);
         let mut taken: Vec<(f32, f32, f32)> = Vec::new();
+        let share = (pool.radius / 2.0).powf(1.3);
         for kind in Kind::ALL {
-            let (near, far, low, high) = kind.habitat();
-            let (crowd, room) = kind.crowd();
-            let wanted = (crowd * (pool.radius / 2.0).powf(1.3)).round().max(2.0) as usize;
+            let habit = kind.habit();
+            let ground = |x: f32, z: f32| {
+                let (h, gx, gz) = terrain.surface(x, z);
+                ((habit.low..habit.high).contains(&(h - pool.level))
+                    && pool.distance(x, z) <= pool.radius * habit.far)
+                    .then_some((h, gx, gz))
+            };
+            // What each kind looks for when it picks where to gather.
+            let suits = |x: f32, z: f32, (h, gx, gz): (f32, f32, f32)| match kind {
+                // Shaded walls and ledges.
+                Kind::Anemone => gx.hypot(gz) > 0.45,
+                // Hollows.
+                Kind::Urchin => {
+                    let around: f32 = [(0.15, 0.0), (-0.15, 0.0), (0.0, 0.15), (0.0, -0.15)]
+                        .iter()
+                        .map(|(a, b)| terrain.surface(x + a, z + b).0)
+                        .sum();
+                    around * 0.25 > h + 0.004
+                }
+                // Cracks.
+                Kind::Mussels => pool.crack(x, z) > 0.5,
+                _ => true,
+            };
+            let groups = if kind == Kind::Star {
+                3 + rng.index(3)
+            } else {
+                (habit.groups * share).round().max(1.0) as usize
+            };
             let mut found = 0;
-            for _ in 0..wanted * 60 {
-                if found == wanted {
+            for attempt in 0..groups * 120 {
+                if found == groups {
                     break;
                 }
                 let angle = rng.unit() * TAU;
-                let d = pool.radius * (near * near + (far * far - near * near) * rng.unit()).sqrt();
-                let (x, z) = (pool.x + d * angle.cos(), pool.z + d * angle.sin());
-                let (h, gx, gz) = terrain.surface(x, z);
-                if !(low..high).contains(&(h - pool.level))
-                    || taken.iter().any(|&(px, pz, r)| (x - px).hypot(z - pz) < r + room)
-                {
+                let far = habit.near * habit.near + (habit.far * habit.far - habit.near * habit.near) * rng.unit();
+                let d = pool.radius * far.sqrt();
+                let (cx, cz) = (pool.x + d * angle.cos(), pool.z + d * angle.sin());
+                let Some(centre) = ground(cx, cz) else { continue };
+                // Settle for less if the ideal spot never turns up.
+                if attempt < groups * 80 && !suits(cx, cz, centre) {
                     continue;
                 }
-                taken.push((x, z, room));
-                let up = Vec3::new(-gx, 1.0, -gz).normalized_or(Vec3::new(0.0, 1.0, 0.0));
+                found += 1;
+                let members = habit.members.0 + rng.index(habit.members.1 - habit.members.0 + 1);
+                let family = rng.index(Kind::VARIANTS);
+                let mut count = 0;
+                for _ in 0..members * 12 {
+                    if count == members {
+                        break;
+                    }
+                    let (a, r) = (rng.unit() * TAU, habit.spread * rng.unit());
+                    let (x, z) = if count == 0 { (cx, cz) } else { (cx + r * a.cos(), cz + r * a.sin()) };
+                    let Some((h, gx, gz)) = ground(x, z) else { continue };
+                    let buried = rocks
+                        .iter()
+                        .any(|b| (x - b.at.x).hypot(z - b.at.z) < b.scale * 0.8);
+                    if buried || taken.iter().any(|&(px, pz, r)| (x - px).hypot(z - pz) < r + habit.room) {
+                        continue;
+                    }
+                    taken.push((x, z, habit.room));
+                    let mut up = Vec3::new(-gx, 1.0, -gz).normalized_or(UP);
+                    if kind == Kind::Weed {
+                        // Fronds hang in towards the water.
+                        let inward = Vec3::new(pool.x - x, 0.0, pool.z - z).normalized_or(UP);
+                        up = (up + inward * 1.6).normalized_or(up);
+                    }
+                    let u = rng.unit();
+                    placed.push(Placement {
+                        kind,
+                        // A group is mostly of one colour.
+                        variant: if rng.unit() < 0.85 { family } else { rng.index(Kind::VARIANTS) },
+                        pool: index,
+                        at: Vec3::new(x, h, z),
+                        up,
+                        yaw: rng.unit() * TAU,
+                        scale: habit.size.0 + (habit.size.1 - habit.size.0) * u * u,
+                        on_rock: false,
+                    });
+                    count += 1;
+                }
+            }
+        }
+        // Barnacles crust the tops of the boulders above the water.
+        for rock in rocks.iter().filter(|rock| rock.pool == index) {
+            let shape = &shapes[rock.variant];
+            let turn = Instance::new(rock.at, rock.yaw, rock.scale, 0, 0);
+            let mut crusts: Vec<Vec3> = Vec::new();
+            let wanted = (rock.scale * rock.scale * 40.0) as usize;
+            for _ in 0..wanted * 8 {
+                if crusts.len() >= wanted {
+                    break;
+                }
+                // One side only: the other stays bare.
+                let surfel = &shape[rng.index(shape.len())];
+                if surfel.position.x < -0.2 || !(0.15..0.95).contains(&surfel.normal.y) {
+                    continue;
+                }
+                let at = rock.at + rotate(turn.rotation, surfel.position) * rock.scale;
+                if !(0.05..0.55).contains(&(at.y - pool.level)) || crusts.iter().any(|c| (*c - at).length() < 0.07) {
+                    continue;
+                }
+                crusts.push(at);
                 placed.push(Placement {
-                    kind,
+                    kind: Kind::Barnacles,
                     variant: rng.index(Kind::VARIANTS),
                     pool: index,
-                    at: Vec3::new(x, h, z),
-                    up,
+                    at,
+                    up: rotate(turn.rotation, surfel.normal),
                     yaw: rng.unit() * TAU,
-                    scale: rng.range(0.75, 1.3),
+                    scale: rng.range(0.5, 1.1),
+                    on_rock: true,
                 });
-                found += 1;
             }
         }
     }
     placed
 }
 
-/// Moves shore rocks out of the pools, stocks them, and sets a few small
-/// boulders around each. Call before anything remembers instance numbers.
-pub fn dress(world: &mut World, seed: u64, rocks: &[u32]) {
+/// Moves shore rocks out of the pools, sets their own dark boulders, and
+/// stocks them. Call before anything remembers instance numbers.
+pub fn dress(world: &mut World, seed: u64) {
     if world.terrain.pools.is_empty() {
         return;
     }
@@ -260,16 +458,22 @@ pub fn dress(world: &mut World, seed: u64, rocks: &[u32]) {
         pools.iter().all(|pool| pool.distance(x, z) > pool.radius + 4.0)
     });
     let mut rng = Rng::new(seed ^ 0xB0A7);
-    for pool in &pools {
-        for _ in 0..if rocks.is_empty() { 0 } else { 7 } {
-            let angle = rng.unit() * TAU;
-            let scale = rng.range(0.18, 0.55);
-            let d = pool.radius + scale * 1.2 + rng.range(0.3, 2.2);
-            let (x, z) = (pool.x + d * angle.cos(), pool.z + d * angle.sin());
-            let at = Vec3::new(x, world.terrain.surface(x, z).0 - 0.2 * scale, z);
-            let root = rocks[rng.index(rocks.len())];
-            world.instances.push(Instance::new(at, angle * 3.0, scale, root, rng.next_u64() as u32));
-        }
+    let shapes: Vec<(SurfelAsset, Shape)> = parallel_map(&[0, 1, 2], |&variant| {
+        let surfels = boulder(variant);
+        let shape = Shape::star(&surfels, Vec3::ZERO);
+        (SurfelAsset::build("pool boulder", surfels), shape)
+    });
+    let stones: Vec<u32> = shapes
+        .into_iter()
+        .map(|(asset, shape)| {
+            let root = world.add_asset(&asset);
+            world.colliders.set_shape(root, shape);
+            root
+        })
+        .collect();
+    for rock in boulders(&world.terrain, seed) {
+        let seed = rng.next_u64() as u32;
+        world.instances.push(Instance::new(rock.at, rock.yaw, rock.scale, stones[rock.variant], seed));
     }
     let jobs: Vec<(Kind, usize)> = Kind::ALL
         .iter()
@@ -385,12 +589,64 @@ fn creature(kind: Kind, variant: usize) -> Vec<SourceSurfel> {
         Kind::Pebbles => pebbles(&mut out, &mut rng),
         Kind::Shells => shells(&mut out, &mut rng, variant),
     }
+    let size = kind.scale();
+    for surfel in &mut out {
+        surfel.position = surfel.position * size;
+        surfel.radius *= size;
+        surfel.flex *= size;
+    }
     out
 }
 
+/// A block of dark, bedded rock, about a metre in radius.
+fn boulder(variant: usize) -> Vec<SourceSurfel> {
+    const SURFELS: usize = 14_000;
+    let mut rng = Rng::new(0x5_1A7E + variant as u64);
+    let bed = Vec3::new(rng.range(0.2, 0.55), 1.0, rng.signed() * 0.25).normalized_or(UP);
+    let planes: Vec<(Vec3, f32)> = (0..11).map(|_| (rng.direction(), rng.range(0.5, 1.0))).collect();
+    let squash = Vec3::new(rng.range(0.9, 1.35), rng.range(0.55, 0.8), rng.range(0.75, 1.1));
+    let salt = 230 + variant as u32;
+    let stratum = |p: Vec3| {
+        let s = p.dot(bed) * 6.0 + 0.35 * lattice_noise(p.x * 2.0, p.z * 2.0, salt).0;
+        (s - s.floor(), s.floor())
+    };
+    let point = |direction: Vec3| {
+        // A sharp soft minimum keeps the broken faces and edges.
+        let sum: f32 = planes.iter().map(|(n, d)| (-38.0 * d / direction.dot(*n).max(0.08)).exp()).sum();
+        let radius = (-sum.ln() / 38.0).min(1.05);
+        let (f, _) = stratum(direction * radius);
+        let rough = lattice_noise(direction.x * 7.0 + direction.y * 3.0, direction.z * 7.0, salt + 1).0;
+        let p = direction * (radius * (1.0 + 0.1 * (f - smoothstep(0.8, 1.0, f) - 0.4) + 0.035 * rough));
+        Vec3::new(p.x * squash.x, p.y * squash.y, p.z * squash.z)
+    };
+    let step = 0.5 / (SURFELS as f32).sqrt();
+    spiral(SURFELS)
+        .map(|direction| {
+            let side = direction.any_perpendicular();
+            let other = direction.cross(side);
+            let position = point(direction);
+            let along = point((direction + side * step).normalized_or(direction)) - position;
+            let across = point((direction + other * step).normalized_or(direction)) - position;
+            let mut normal = along.cross(across).normalized_or(direction);
+            if normal.dot(direction) < 0.0 {
+                normal = -normal;
+            }
+            let (f, layer) = stratum(position);
+            let tone = 0.5 + 0.5 * lattice_noise(layer * 0.73 + 0.31, 0.5, salt + 2).0;
+            let grain = lattice_noise(position.x * 17.0 + position.y * 9.0, position.z * 17.0, salt + 3).0;
+            let joint = lattice_noise(position.x * 2.3 + position.y * 0.6, position.z * 0.8, salt + 4).0.abs();
+            let dark = if joint < 0.035 || f > 0.86 { 0.45 } else { 1.0 };
+            let color = tint(blend([0.055, 0.047, 0.042], [0.19, 0.155, 0.11], tone), (1.0 + 0.45 * grain) * dark);
+            let mut surfel = SourceSurfel::disc(position, normal, 0.026, color, Material::Rock);
+            surfel.ao = 0.5 + 0.5 * smoothstep(-0.5, 0.35, position.y);
+            surfel
+        })
+        .collect()
+}
+
 fn star(out: &mut Vec<SourceSurfel>, rng: &mut Rng, variant: usize) {
-    let skin = [[0.85, 0.22, 0.015], [0.36, 0.06, 0.45], [0.72, 0.025, 0.035]][variant % 3];
-    let knob = [[1.0, 0.72, 0.3], [0.85, 0.5, 0.9], [1.0, 0.45, 0.25]][variant % 3];
+    let skin = [[0.75, 0.27, 0.03], [0.22, 0.05, 0.2], [0.5, 0.06, 0.03]][variant % 3];
+    let knob = [[0.8, 0.55, 0.25], [0.4, 0.22, 0.38], [0.65, 0.3, 0.16]][variant % 3];
     let length = 0.2;
     for arm in 0..5 {
         let heading = arm as f32 / 5.0 * TAU + rng.signed() * 0.12;
@@ -432,9 +688,9 @@ fn frame(yaw: f32) -> [Vec3; 3] {
 
 fn anemone(out: &mut Vec<SourceSurfel>, rng: &mut Rng, variant: usize) {
     let (body, arm, tip) = [
-        ([0.04, 0.16, 0.07], [0.09, 0.55, 0.22], [0.95, 0.25, 0.55]),
-        ([0.4, 0.02, 0.09], [0.82, 0.06, 0.3], [1.0, 0.65, 0.75]),
-        ([0.5, 0.1, 0.02], [0.95, 0.36, 0.04], [1.0, 0.85, 0.45]),
+        ([0.035, 0.07, 0.03], [0.1, 0.19, 0.06], [0.45, 0.18, 0.24]),
+        ([0.17, 0.012, 0.018], [0.38, 0.02, 0.035], [0.55, 0.09, 0.08]),
+        ([0.09, 0.055, 0.02], [0.23, 0.17, 0.07], [0.55, 0.45, 0.28]),
     ][variant % 3];
     let column = 0.052;
     let height = 0.06;
@@ -462,9 +718,9 @@ fn anemone(out: &mut Vec<SourceSurfel>, rng: &mut Rng, variant: usize) {
 
 fn urchin(out: &mut Vec<SourceSurfel>, rng: &mut Rng, variant: usize) {
     let (shell, spine) = [
-        ([0.07, 0.015, 0.11], [0.3, 0.05, 0.48]),
-        ([0.1, 0.01, 0.01], [0.55, 0.04, 0.06]),
-        ([0.03, 0.09, 0.02], [0.28, 0.52, 0.09]),
+        ([0.035, 0.01, 0.055], [0.11, 0.03, 0.17]),
+        ([0.05, 0.008, 0.008], [0.2, 0.025, 0.03]),
+        ([0.025, 0.035, 0.012], [0.1, 0.13, 0.04]),
     ][variant % 3];
     let center = UP * 0.035;
     blob(out, center, frame(0.0), [0.058, 0.045, 0.058], 700, |d| {
@@ -508,35 +764,35 @@ fn mussels(out: &mut Vec<SourceSurfel>, rng: &mut Rng) {
 }
 
 fn barnacles(out: &mut Vec<SourceSurfel>, rng: &mut Rng) {
-    for index in 0..38 {
+    for index in 0..85 {
         let angle = index as f32 * 2.399_963;
-        let d = 0.12 * (index as f32 / 38.0).sqrt() + rng.signed() * 0.008;
+        // A ragged patch, not a round one.
+        let d = 0.085 * (index as f32 / 85.0).sqrt() * (1.0 + 0.45 * (angle * 0.21).sin()) + rng.signed() * 0.006;
         let base = Vec3::new(angle.cos() * d, 0.0, angle.sin() * d);
-        let size = rng.range(0.009, 0.022);
-        let shade = tint([0.68, 0.64, 0.54], rng.range(0.7, 1.15));
-        for ring in 0..5 {
-            let t = ring as f32 / 4.0;
-            let radius = size * (1.0 - 0.55 * t);
-            for k in 0..14 {
-                let a = k as f32 / 14.0 * TAU;
+        let size = 0.0042 + 0.0062 * rng.unit().powi(2);
+        let shade = tint([0.42, 0.4, 0.33], rng.range(0.55, 1.2));
+        for ring in 0..3 {
+            let t = ring as f32 / 2.0;
+            for k in 0..10 {
+                let a = k as f32 / 10.0 * TAU;
                 let out_dir = Vec3::new(a.cos(), 0.0, a.sin());
-                let position = base + out_dir * radius + UP * (size * 0.95 * t);
+                let position = base + out_dir * (size * (1.0 - 0.55 * t)) + UP * (size * 0.85 * t);
                 let ridge = if k % 2 == 0 { 1.1 } else { 0.7 };
                 let normal = (out_dir + UP * 0.6).normalized_or(UP);
-                out.push(SourceSurfel::disc(position, normal, size * 0.22, tint(shade, ridge), Material::Rock));
+                out.push(SourceSurfel::disc(position, normal, size * 0.34, tint(shade, ridge), Material::Rock));
             }
         }
-        let mouth = base + UP * (size * 0.8);
-        out.push(SourceSurfel::disc(mouth, UP, size * 0.42, [0.05, 0.035, 0.03], Material::Solid));
+        let mouth = base + UP * (size * 0.7);
+        out.push(SourceSurfel::disc(mouth, UP, size * 0.42, [0.04, 0.03, 0.025], Material::Solid));
     }
 }
 
 fn weed(out: &mut Vec<SourceSurfel>, rng: &mut Rng, variant: usize) {
     // Olive straps, frilled green lettuce, and crimson tufts.
     let (color, blades, long, width) = [
-        ([0.2, 0.19, 0.02], 11, 0.24, 0.014),
-        ([0.12, 0.5, 0.04], 8, 0.14, 0.035),
-        ([0.45, 0.015, 0.07], 24, 0.14, 0.006),
+        ([0.1, 0.075, 0.012], 13, 0.24, 0.012),
+        ([0.065, 0.14, 0.022], 9, 0.13, 0.028),
+        ([0.17, 0.012, 0.03], 24, 0.12, 0.006),
     ][variant % 3];
     for blade in 0..blades {
         let heading = blade as f32 * 2.399_963;
@@ -574,7 +830,7 @@ fn weed(out: &mut Vec<SourceSurfel>, rng: &mut Rng, variant: usize) {
 }
 
 fn pebbles(out: &mut Vec<SourceSurfel>, rng: &mut Rng) {
-    let stones = [[0.42, 0.34, 0.25], [0.16, 0.17, 0.19], [0.48, 0.18, 0.1], [0.62, 0.58, 0.5], [0.1, 0.18, 0.14]];
+    let stones = [[0.2, 0.17, 0.13], [0.07, 0.075, 0.09], [0.16, 0.09, 0.06], [0.33, 0.3, 0.25], [0.11, 0.11, 0.095]];
     for index in 0..11 {
         let angle = index as f32 * 2.399_963;
         let d = 0.14 * (index as f32 / 11.0).sqrt();
@@ -591,9 +847,9 @@ fn pebbles(out: &mut Vec<SourceSurfel>, rng: &mut Rng) {
 
 fn shells(out: &mut Vec<SourceSurfel>, rng: &mut Rng, variant: usize) {
     let (pale, dark) = [
-        ([0.85, 0.68, 0.5], [0.55, 0.2, 0.1]),
-        ([0.9, 0.5, 0.5], [0.6, 0.12, 0.22]),
-        ([0.9, 0.62, 0.2], [0.5, 0.25, 0.04]),
+        ([0.55, 0.47, 0.36], [0.27, 0.14, 0.08]),
+        ([0.45, 0.33, 0.3], [0.22, 0.09, 0.09]),
+        ([0.5, 0.4, 0.22], [0.2, 0.13, 0.05]),
     ][variant % 3];
     // Fan shells lying dome up.
     for index in 0..4 {
@@ -685,13 +941,18 @@ mod tests {
         for kind in Kind::ALL {
             assert!(placed.iter().any(|p| p.kind == kind), "no {kind:?}");
         }
-        for p in &placed {
+        for p in placed.iter().filter(|p| !p.on_rock) {
             let pool = terrain.pools[p.pool];
             assert!((terrain.surface(p.at.x, p.at.z).0 - p.at.y).abs() < 1.0e-4);
-            assert!(p.up.y > 0.3);
-            let (_, far, low, high) = p.kind.habitat();
-            assert!(pool.distance(p.at.x, p.at.z) <= pool.radius * far + 1.0e-3);
-            assert!((low..high).contains(&(p.at.y - pool.level)));
+            let habit = p.kind.habit();
+            assert!(pool.distance(p.at.x, p.at.z) <= pool.radius * habit.far + 1.0e-3);
+            assert!((habit.low..habit.high).contains(&(p.at.y - pool.level)));
+        }
+        for (index, _) in terrain.pools.iter().enumerate() {
+            let stars = placed.iter().filter(|p| p.pool == index && p.kind == Kind::Star).count();
+            assert!(stars <= 5, "{stars} sea stars");
+            let rocks = boulders(&terrain, 7).iter().filter(|b| b.pool == index).count();
+            assert!((6..=12).contains(&rocks));
         }
     }
 
@@ -700,9 +961,10 @@ mod tests {
         for kind in Kind::ALL {
             for variant in 0..Kind::VARIANTS {
                 let surfels = creature(kind, variant);
-                assert!((1_000..9_000).contains(&surfels.len()), "{kind:?} {variant}: {}", surfels.len());
-                assert!(surfels.iter().all(|s| s.position.length() < 0.45 && s.position.y > -0.05));
+                assert!((700..9_000).contains(&surfels.len()), "{kind:?} {variant}: {}", surfels.len());
+                assert!(surfels.iter().all(|s| s.position.length() < 0.45 && s.position.y > -0.05 && s.radius < 0.05));
             }
         }
     }
 }
+

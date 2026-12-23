@@ -371,7 +371,7 @@ impl World {
             }
         }
         world.instances = plant(&world.terrain, &palette, seed, 4.4, (glade, 24.0));
-        tidepool::dress(&mut world, seed, &palette.rock);
+        tidepool::dress(&mut world, seed);
 
         // Downhill from the glade is the view worth framing.
         let (_, gx, gz) = world.terrain.sample(glade.x, glade.z);

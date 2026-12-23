@@ -12,7 +12,7 @@ import super::scene::{
     sea_rest, sea_point, leaf_look, SurfelLook, previous_position, instances,
 };
 
-import super::tidepool::pooled_rock;
+import super::tidepool::{pooled_rock, pooled_wet};
 
 struct ReadQueue {
     dispatch: vec3<u32>,
@@ -171,6 +171,10 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
                 normal *= select(1.0, -1.0, dot(normal, ray) > 0.0);
             }
         }
+    }
+
+    if (material == MAT_ROCK || material == MAT_TERRAIN) {
+        wetness = max(wetness, pooled_wet(globals.pools, position));
     }
 
     // Snow settles on whatever faces the sky, thinning on noise and steepness.
