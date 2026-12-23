@@ -1005,8 +1005,11 @@ impl WorldRenderer {
 
         mark(&mut encoder);
         if !self.quality.shadows {
-            encoder.clear_buffer(&self.targets.shadows, 0, None);
-            (0..CASCADES).for_each(|cascade| self.copy_shadow(&mut encoder, cascade));
+            // Empty maps stay empty until something makes new ones.
+            if !had_history {
+                encoder.clear_buffer(&self.targets.shadows, 0, None);
+                (0..CASCADES).for_each(|cascade| self.copy_shadow(&mut encoder, cascade));
+            }
         } else {
             for cascade in (0..CASCADES).filter(|&cascade| self.cascade_dirty[cascade]) {
                 let (offset, resolution) = shadow_slice(cascade, self.quality.shadow_resolution);
@@ -1470,7 +1473,8 @@ fn halton(mut index: u32, base: u32) -> f32 {
 /// Where a cascade's texels start in the shadow buffer, and how many it has to
 /// a side.
 fn shadow_slice(cascade: usize, resolution: u32) -> (u32, u32) {
-    let own = if cascade == CLOUD_CASCADE { CLOUD_SHADOW_RESOLUTION } else { resolution };
+    // Clouds have soft shadows, and need fewer texels than the ground.
+    let own = if cascade == CLOUD_CASCADE { CLOUD_SHADOW_RESOLUTION.min((resolution * 5 / 8).next_multiple_of(64)) } else { resolution };
     (cascade as u32 * resolution * resolution, own)
 }
 

@@ -297,7 +297,10 @@ fn process_sea(entry: vec2<u32>) {
     let pixels = projected_radius(center, bound, size * (0.62 / 8.0)) * sqrt(clamp(abs(to.y) / length(to) + 0.06, 0.1, 1.0));
     // Pools are a few metres across: coarse samples would miss them.
     let pool = size > 1.0 && holds_pool(origin, size);
-    if (level >= SEA_LEVELS || (pixels <= view.lod.x * 1.8 && !pool)) {
+    // Surfels that fill the screen take long to draw, however few there are, and
+    // only coarse views have them.
+    let vast = view.lod.x > view.size.z * 0.006 && size > 2.0 && length(to) < bound * 8.0;
+    if (level >= SEA_LEVELS || (pixels <= view.lod.x * 1.8 && !pool && !vast)) {
         push_visible(entry);
         return;
     }

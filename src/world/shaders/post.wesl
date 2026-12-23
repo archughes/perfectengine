@@ -273,6 +273,14 @@ fn picture(at: vec2<i32>, uv: vec2<f32>, full: vec2<i32>) -> vec3<f32> {
     return expand(min(smooth_picture(uv), vec3<f32>(0.995)));
 }
 
+// The same with a cheaper filter, for the pixels beside the one to sharpen.
+fn rough_picture(at: vec2<i32>, uv: vec2<f32>, full: vec2<i32>) -> vec3<f32> {
+    if (all(full == vec2<i32>(view.size.xy))) {
+        return textureLoad(source, at, 0).rgb;
+    }
+    return textureSampleLevel(source, linear_clamp, uv, 0.0).rgb;
+}
+
 @compute @workgroup_size(8, 8)
 fn present(@builtin(global_invocation_id) id: vec3<u32>) {
     let full = vec2<i32>(vec2<u32>(stage.c, stage.d));
@@ -288,7 +296,7 @@ fn present(@builtin(global_invocation_id) id: vec3<u32>) {
         for (var i = 0; i < 4; i++) {
             let offset = array<vec2<i32>, 4>(vec2<i32>(1, 0), vec2<i32>(-1, 0), vec2<i32>(0, 1), vec2<i32>(0, -1))[i];
             let beside = clamp(at + offset, vec2<i32>(0), full - 1);
-            around += compress(picture(beside, (vec2<f32>(beside) + 0.5) / vec2<f32>(full), full));
+            around += compress(rough_picture(beside, (vec2<f32>(beside) + 0.5) / vec2<f32>(full), full));
         }
         let c = compress(color);
         color = expand(clamp(c + (c - around * 0.25) * 0.25, vec3<f32>(0.0), vec3<f32>(0.995)));
