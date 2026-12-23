@@ -193,7 +193,6 @@ pub enum Slot {
     Texture,
     /// 32-bit float texture, fetched but never filtered.
     RawTexture,
-    Volume,
     HdrTarget,
     Sampler,
 }
@@ -205,9 +204,9 @@ impl Slot {
             has_dynamic_offset,
             min_binding_size: None,
         };
-        let texture = |filterable, view_dimension| wgpu::BindingType::Texture {
+        let texture = |filterable| wgpu::BindingType::Texture {
             sample_type: wgpu::TextureSampleType::Float { filterable },
-            view_dimension,
+            view_dimension: wgpu::TextureViewDimension::D2,
             multisampled: false,
         };
         match self {
@@ -216,9 +215,8 @@ impl Slot {
             Self::DynamicUniform => buffer(wgpu::BufferBindingType::Uniform, true),
             Self::Read => buffer(wgpu::BufferBindingType::Storage { read_only: true }, false),
             Self::ReadWrite => buffer(wgpu::BufferBindingType::Storage { read_only: false }, false),
-            Self::Texture => texture(true, wgpu::TextureViewDimension::D2),
-            Self::RawTexture => texture(false, wgpu::TextureViewDimension::D2),
-            Self::Volume => texture(true, wgpu::TextureViewDimension::D3),
+            Self::Texture => texture(true),
+            Self::RawTexture => texture(false),
             Self::HdrTarget => wgpu::BindingType::StorageTexture {
                 access: wgpu::StorageTextureAccess::WriteOnly,
                 format: wgpu::TextureFormat::Rgba16Float,

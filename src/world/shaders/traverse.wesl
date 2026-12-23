@@ -3,14 +3,14 @@
 // children. Work is proportional to the visible cut, never to the scene size.
 
 import super::common::{
-    View, ClusterNode, NEAR, VIEW_ORTHO, VIEW_GRASS, VIEW_SWEEP, to_view, to_previous_view, rotate, hash_u32, unit,
-    INSTANCE_LEAFY, INSTANCE_CLOTH, INSTANCE_HIDDEN, INSTANCE_GHOST,
+    View, ClusterNode, NEAR, VIEW_ORTHO, VIEW_GRASS, VIEW_SWEEP, VIEW_CLOUDS, to_view, to_previous_view, rotate, hash_u32, unit,
+    INSTANCE_LEAFY, INSTANCE_CLOTH, INSTANCE_HIDDEN, INSTANCE_GHOST, INSTANCE_CLOUD,
 };
 import super::scene::{
     globals, view, nodes, instances, terrain_bounds,
     PROCEDURAL, KIND_TERRAIN, KIND_GRASS, KIND_LEAVES, KIND_SNOW, SNOW_CELL, LEAF_BATCHES, LEAF_RANGE,
     snow_corner, snow_drift, shedding, cell_size, cell_origin, terrain_map,
-    root_need, entry_footprint, ROOT_MINIMUM, cut_away, cloth_bend,
+    root_need, entry_footprint, ROOT_MINIMUM, cut_away, cloth_bend, target_pixels,
 };
 
 struct ReadQueue {
@@ -183,7 +183,7 @@ fn process_asset(entry: vec2<u32>) {
         }
     }
     let children = (node.counts >> 8u) & 0xffu;
-    if (children == 0u || projected_radius(center, bound, node.lod_radius * instance.scale) <= view.lod.x) {
+    if (children == 0u || projected_radius(center, bound, node.lod_radius * instance.scale) <= target_pixels(instance.flags)) {
         push_visible(entry);
         return;
     }
@@ -282,7 +282,7 @@ fn shed(index: u32) {
     let instance = instances[index];
     // Only the camera and the sharpest shadow cascade can resolve a leaf.
     if (((instance.flags & INSTANCE_LEAFY) == 0u && (instance.flags >> 24u) == 0u)
-        || (instance.flags & INSTANCE_GHOST) != 0u || (view.flags.x & VIEW_GRASS) == 0u
+        || (instance.flags & (INSTANCE_GHOST | INSTANCE_CLOUD)) != 0u || (view.flags.x & VIEW_GRASS) == 0u
         || length(instance.position - grass_eye()) > LEAF_RANGE) {
         return;
     }
@@ -318,6 +318,13 @@ fn process(entry: vec2<u32>) {
 @compute @workgroup_size(64)
 fn seed(@builtin(global_invocation_id) id: vec3<u32>) {
     let index = id.y * 65472u + id.x;
+    if ((view.flags.x & VIEW_CLOUDS) != 0u) {
+        let cloud = view.flags.z + index;
+        if (cloud < globals.counts.x) {
+            process(vec2<u32>(cloud, instances[cloud].root));
+        }
+        return;
+    }
     if (index < globals.counts.y) {
         let side = u32(globals.terrain.x / globals.terrain.w);
         process(vec2<u32>(PROCEDURAL | (KIND_TERRAIN << 8u), (index % side) | ((index / side) << 16u)));
@@ -326,7 +333,7 @@ fn seed(@builtin(global_invocation_id) id: vec3<u32>) {
     let instance = index - globals.counts.y;
     if (instance < globals.counts.x) {
         let flags = instances[instance].flags;
-        if ((flags & INSTANCE_HIDDEN) != 0u || ((flags & INSTANCE_GHOST) != 0u && (view.flags.x & VIEW_ORTHO) != 0u)) {
+        if ((flags & INSTANCE_HIDDEN) != 0u || ((flags & (INSTANCE_GHOST | INSTANCE_CLOUD)) != 0u && (view.flags.x & VIEW_ORTHO) != 0u)) {
             return;
         }
         process(vec2<u32>(instance, instances[instance].root));

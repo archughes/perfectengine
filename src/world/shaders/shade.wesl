@@ -1,8 +1,8 @@
 // Deferred lighting: sun with cascaded surfel shadows, sky ambient, screen-space
-// occlusion, foliage transmission, volumetric haze, clouds, and the ray-traced sea.
+// occlusion, foliage transmission, clouds, volumetric haze, and the ray-traced sea.
 
 import super::common::{
-    MATERIAL_MOVING, MAT_METAL, MAT_SILK, MAT_PLASMA,
+    MATERIAL_MOVING, MAT_METAL, MAT_SILK, MAT_PLASMA, MAT_CLOUD,
     View, Globals, NEAR, PI, TAU, MAT_LEAF, MAT_NEEDLE, MAT_PETAL, MAT_GRASS, MAT_GLOW, MAT_TERRAIN, MAT_ROCK,
     pixel_ray, oct_decode, screen_noise, luminance, hash_u32, unit, unit2, noise2, fbm2, to_view, to_previous_view,
 };
@@ -10,20 +10,18 @@ import super::sky::lut_uv;
 
 @group(0) @binding(0) var<uniform> globals: Globals;
 @group(0) @binding(1) var<uniform> view: View;
-@group(0) @binding(2) var<uniform> cascades: array<View, 3>;
+@group(0) @binding(2) var<uniform> cascades: array<View, 4>;
 @group(0) @binding(3) var<storage, read> gbuffer: array<vec4<u32>>;
 @group(0) @binding(4) var<storage, read> shadows: array<u32>;
 @group(0) @binding(5) var<storage, read> ambient: array<vec4<f32>, 8>;
 @group(0) @binding(6) var sky_lut: texture_2d<f32>;
-@group(0) @binding(7) var cloud_volume: texture_3d<f32>;
 @group(0) @binding(8) var history: texture_2d<f32>;
 @group(0) @binding(9) var linear_clamp: sampler;
-@group(0) @binding(10) var linear_repeat: sampler;
 @group(0) @binding(11) var output: texture_storage_2d<rgba16float, write>;
 @group(0) @binding(12) var<storage, read> pixels: array<vec2<u32>>;
 
-const CLOUD_BASE = 700.0;
-const CLOUD_TOP = 1250.0;
+// Where a reflected ray is taken to meet the clouds.
+const CLOUD_HEIGHT = 900.0;
 
 fn shadow_texel(cascade: u32, at: vec2<i32>) -> f32 {
     let size = i32(cascades[cascade].size.x);
@@ -85,136 +83,49 @@ fn ambient_light(n: vec3<f32>) -> vec3<f32> {
     return (x * w.x + y * w.y + z * w.z) * PI;
 }
 
-// Weather wanders: within minutes a clear sky gathers clouds and loses them
-// again, around the amount asked for. Each layer keeps its own time. The low
-// cumulus stays near the request; the higher sheets come and go more freely.
-var<private> cover: vec3<f32>;
+// This pixel's share of the screen noise, for lookups that blur by scattering.
+var<private> scatter: f32;
 
-fn cloudiness(layer: f32) -> f32 {
-    let wish = globals.season.z;
-    let mood = noise2(vec2<f32>(globals.wind.w * 0.006 + layer * 37.0, layer * 11.0 + 0.4), 190u).x;
-    let live = smoothstep(0.0, 0.2, wish) * smoothstep(1.0, 0.85, wish);
-    let low = layer < 0.5;
-    return clamp(wish + (select(0.6, 0.3, low) * mood - select(0.15, 0.0, low)) * live, 0.0, 1.0);
-}
-
-fn cloud_density(p: vec3<f32>, detailed: bool) -> f32 {
-    let height = (p.y - CLOUD_BASE) / (CLOUD_TOP - CLOUD_BASE);
-    if (height < 0.0 || height > 1.0) {
-        return 0.0;
-    }
-    let drift = globals.wind.xy * globals.wind.w * 7.0;
-    let q = vec3<f32>(p.x - drift.x, p.y, p.z - drift.y);
-    let base = textureSampleLevel(cloud_volume, linear_repeat, q / vec3<f32>(2600.0, 1500.0, 2600.0), 0.0);
-    let weather = textureSampleLevel(cloud_volume, linear_repeat, vec3<f32>(q.x / 9000.0, 0.37, q.z / 9000.0), 0.0).r;
-    // Flat bottoms, domed tops.
-    let profile = smoothstep(0.0, 0.07, height) * smoothstep(1.0, 0.3, height);
-    // Puffs stand where the billows rise above a level set by the cover, and
-    // gather in fields with open sky between them. Past three quarters the
-    // level drops away and they close into an overcast.
-    let threshold = 0.84 - 0.34 * cover.x - 0.3 * smoothstep(0.7, 1.0, cover.x)
-        - 0.14 * (smoothstep(0.42, 0.7, weather) - 0.5);
-    var excess = base.r - 0.22 * (1.0 - profile) - threshold;
-    if (excess <= -0.05) {
-        return 0.0;
-    }
-    if (detailed) {
-        // Cauliflower edges.
-        excess += (0.47 - textureSampleLevel(cloud_volume, linear_repeat, q / 520.0, 0.0).b) * 0.14;
-    }
-    return clamp(excess / 0.1, 0.0, 1.0) * smoothstep(0.0, 0.05, height);
-}
-
+// Share of the light that clouds let through to a point. Their shadow map is
+// coarse and the lookup wide: they have no sharp edges to cast.
 fn cloud_shadow(p: vec3<f32>) -> f32 {
     let l = globals.light_direction.xyz;
-    if (l.y < 0.03 || globals.season.z <= 0.0) {
+    let map = cascades[3];
+    let c = to_view(map, p);
+    let at = map.size.xy * 0.5 + vec2<f32>(c.x, -c.y) * map.size.z;
+    let inside = min(min(at.x, map.size.x - at.x), min(at.y, map.size.y - at.y));
+    if (l.y < 0.03 || globals.season.z <= 0.0 || inside < 5.0) {
         return 1.0;
     }
-    let at = p + l * ((CLOUD_BASE + 170.0 - p.y) / l.y);
-    return mix(1.0, exp(-2.6 * cloud_density(at, false)), smoothstep(0.03, 0.2, l.y));
+    let depth = 1.0 - c.z / map.position.w;
+    var lit = 0.0;
+    for (var i = 0; i < 8; i++) {
+        let angle = (f32(i) + scatter) * 2.39996323;
+        let q = at + vec2<f32>(cos(angle), sin(angle)) * sqrt((f32(i) + 0.5) / 8.0) * 4.0;
+        lit += select(0.125, 0.0, shadow_texel(3u, vec2<i32>(q)) > depth);
+    }
+    return mix(1.0, 0.1 + 0.9 * lit, smoothstep(0.03, 0.2, l.y) * smoothstep(5.0, 40.0, inside));
 }
 
-// Returns (scattered light, transmittance).
-fn clouds(origin: vec3<f32>, direction: vec3<f32>, steps: i32, noise: f32) -> vec4<f32> {
-    if (direction.y < 0.015 || globals.season.z <= 0.0) {
-        return vec4<f32>(0.0, 0.0, 0.0, 1.0);
-    }
-    let start = (CLOUD_BASE - origin.y) / direction.y;
-    let end = min((CLOUD_TOP - origin.y) / direction.y, start + 3600.0);
-    let step = (end - start) / f32(steps);
+// Vapour: light wanders about inside it, so shading is soft and the edges
+// facing the sun glow.
+fn light_cloud(s: Surface) -> vec3<f32> {
     let l = globals.light_direction.xyz;
-    let cosine = dot(direction, l);
-    // Two lobes: a silver lining towards the sun plus broad back scatter.
-    let phase = mix(0.35, 0.45 / pow(1.36 - 1.2 * cosine, 1.5), 0.55);
-    var through = 1.0;
-    var light = vec3<f32>(0.0);
-    for (var i = 0; i < steps; i++) {
-        let p = origin + direction * (start + (f32(i) + noise) * step);
-        let density = cloud_density(p, true);
-        if (density <= 0.002) {
-            continue;
-        }
-        var optical = 0.0;
-        for (var j = 1; j <= 3; j++) {
-            optical += cloud_density(p + l * (f32(j * j) * 26.0), false) * f32(2 * j - 1) * 26.0;
-        }
-        let height = (p.y - CLOUD_BASE) / (CLOUD_TOP - CLOUD_BASE);
-        let sunlight = globals.light_color.rgb * phase * (exp(-0.03 * optical) + 0.25 * exp(-0.006 * optical));
-        let skylight = ambient[2].rgb * mix(0.55, 1.25, height);
-        let extinct = exp(-density * 0.028 * step);
-        light += through * (1.0 - extinct) * (sunlight * 0.6 + skylight * 1.2);
-        through *= extinct;
-        if (through < 0.02) {
-            break;
-        }
-    }
-    // Distant clouds dissolve into the haze.
-    let fade = exp(-start * 0.00014);
-    return vec4<f32>(light * fade, mix(1.0, through, fade));
-}
-
-// Ice clouds far above the others: combed streaks that catch the last light.
-fn cirrus(direction: vec3<f32>) -> vec4<f32> {
-    if (direction.y < 0.02) {
-        return vec4<f32>(0.0, 0.0, 0.0, 1.0);
-    }
-    let p = direction.xz / (direction.y + 0.08) * 2.1 + globals.wind.xy * globals.wind.w * 0.0035;
-    let along = globals.wind.xy;
-    let q = vec2<f32>(dot(p, along) * 0.8, dot(p, vec2<f32>(-along.y, along.x)) * 1.25);
-    let warp = fbm2(q * 0.7, 3, 160u);
-    let streaks = fbm2(vec2<f32>(q.x * 1.3 + warp * 2.0, q.y * 2.0 + warp * 2.6), 5, 163u);
-    let cover = smoothstep(0.2, 0.9, streaks + 0.8 * warp + 0.8 * (cover.z - 0.55));
-    // None at all in a sky asked to be clear.
-    let amount = cover * 0.42 * smoothstep(0.02, 0.2, direction.y) * smoothstep(0.0, 0.15, globals.season.z);
-    let cosine = dot(direction, globals.light_direction.xyz);
-    let phase = 0.12 + 0.16 / pow(1.5 - 1.35 * cosine, 1.4);
-    return vec4<f32>((globals.light_color.rgb * phase * 0.55 + ambient[2].rgb * 0.75) * amount, 1.0 - amount * 0.75);
-}
-
-// A sheet of small ripples halfway up, lit from the side: mackerel sky.
-fn altocumulus(direction: vec3<f32>) -> vec4<f32> {
-    let share = cover.y;
-    if (direction.y < 0.03 || share <= 0.02) {
-        return vec4<f32>(0.0, 0.0, 0.0, 1.0);
-    }
-    let l = globals.light_direction.xyz;
-    let p = direction.xz / (direction.y + 0.06) + globals.wind.xy * globals.wind.w * 0.0022;
-    let wind = globals.wind.xy;
-    let bent = textureSampleLevel(cloud_volume, linear_repeat, vec3<f32>(p * 0.11, 0.61), 0.0).r;
-    let q = vec2<f32>(dot(p, wind) * 1.5 + bent * 0.8, dot(p, vec2<f32>(-wind.y, wind.x)));
-    let patches = smoothstep(0.98 - 0.36 * share, 1.14 - 0.36 * share, bent + 0.25 * textureSampleLevel(cloud_volume, linear_repeat, vec3<f32>(p * 0.31, 0.13), 0.0).r);
-    if (patches <= 0.0) {
-        return vec4<f32>(0.0, 0.0, 0.0, 1.0);
-    }
-    let puff = textureSampleLevel(cloud_volume, linear_repeat, vec3<f32>(q * 0.62, 0.27), 0.0);
-    let aside = normalize(l.xz + vec2<f32>(1.0e-4)) * 0.09;
-    let lee = textureSampleLevel(cloud_volume, linear_repeat, vec3<f32>((q + aside) * 0.62, 0.27), 0.0);
-    let thick = smoothstep(0.4, 0.74, puff.r * 0.62 + puff.b * 0.2 + 0.36 * textureSampleLevel(cloud_volume, linear_repeat, vec3<f32>(q * 1.9, 0.77), 0.0).b) * patches;
-    let shade = clamp(0.75 + (puff.r - lee.r) * 2.6, 0.35, 1.3);
-    let cosine = dot(direction, l);
-    let phase = 0.2 + 0.2 / pow(1.42 - 1.25 * cosine, 1.5);
-    let amount = thick * 0.8 * smoothstep(0.03, 0.18, direction.y);
-    return vec4<f32>((globals.light_color.rgb * phase * shade * 0.7 + ambient[2].rgb * 0.95) * amount, 1.0 - amount);
+    let direction = normalize(s.position - view.position.xyz);
+    let thin = s.albedo.r;
+    let ice = s.albedo.b;
+    // Starting a little way out, or every puff would shade itself.
+    let open = mix(cloud_shadow(s.position + l * 110.0), 1.0, max(ice, 0.6 * thin));
+    let wrapped = mix(smoothstep(-0.7, 1.0, dot(s.normal, l)), 0.7, ice);
+    let toward = dot(direction, l);
+    let forward = 0.1 / pow(1.3 - 1.2 * toward, 1.5);
+    let edge = pow(1.0 - abs(dot(s.normal, direction)), 3.0);
+    let direct = 0.36 * wrapped * open * mix(0.45, 1.0, s.ao) + 0.035 * s.ao
+        + forward * mix(0.025 + 0.6 * edge, 0.9, thin * thin) * mix(0.4, 1.0, open);
+    // From up there the ground is as blue as the distance.
+    let below = ambient[2].rgb * 0.5 + ambient[3].rgb * 0.3;
+    let around = mix(ambient_light(s.normal) / PI, below, smoothstep(0.3, -0.7, s.normal.y)) * mix(0.45, 1.05, s.ao);
+    return globals.light_color.rgb * direct + around;
 }
 
 fn sky_radiance(direction: vec3<f32>) -> vec3<f32> {
@@ -398,7 +309,7 @@ fn surroundings(eye: vec3<f32>, direction: vec3<f32>, noise: f32) -> vec3<f32> {
     let below = ambient_light(vec3<f32>(0.0, -1.0, 0.0)) / PI * 1.5;
     let horizon = ambient_light(vec3<f32>(flat.x, 0.0, flat.y)) / PI * 0.4;
     let up = smoothstep(0.02, 0.3, direction.y);
-    var seen = mix(mix(horizon, below, smoothstep(0.0, -0.55, direction.y)), sky_radiance(direction) * 1.15, up);
+    var seen = mix(mix(horizon, below, smoothstep(0.0, -0.55, direction.y)), reflected_sky(eye, direction) * 1.15, up);
     // Broken cloud drifting through the reflection keeps it alive.
     let drift = noise2(flat * 2.3 + direction.y * 3.0 + globals.wind.xy * globals.wind.w * 0.02, 171u).x;
     seen *= 1.0 + 0.35 * drift * up;
@@ -452,6 +363,9 @@ fn light_surface(s: Surface, pixel: vec2<f32>, noise: f32) -> vec3<f32> {
     if (s.material == MAT_GLOW) {
         let flicker = 1.0 + 0.12 * sin(globals.wind.w * 9.0 + s.position.x * 3.0) * sin(globals.wind.w * 5.3 + s.position.z);
         return s.albedo * mix(1.8, 2.6, globals.sun_direction.w) * flicker;
+    }
+    if (s.material == MAT_CLOUD) {
+        return light_cloud(s);
     }
     if (s.material == MAT_PLASMA) {
         // Looks equally bright by day and by night, whatever the exposure.
@@ -784,6 +698,33 @@ fn reflect_scene(origin: vec3<f32>, direction: vec3<f32>, noise: f32) -> vec4<f3
     return vec4<f32>(0.0);
 }
 
+// The sky as a mirror sees it: last frame's picture of it, clouds and all, where
+// that part of it is on screen, and the clear sky elsewhere.
+fn reflected_sky(origin: vec3<f32>, direction: vec3<f32>) -> vec3<f32> {
+    let plain = sky_radiance(direction);
+    let travel = max(CLOUD_HEIGHT - origin.y, 0.0) / max(direction.y, 0.03);
+    let p = origin + direction * min(travel, 12000.0);
+    let c = to_view(view, p);
+    if (c.z < NEAR || direction.y <= 0.0) {
+        return plain;
+    }
+    let at = view.size.xy * 0.5 + view.jitter.xy + vec2<f32>(c.x, -c.y) / c.z * view.size.z;
+    if (any(at < vec2<f32>(0.0)) || any(at >= view.size.xy)) {
+        return plain;
+    }
+    let pixel = vec2<u32>(at);
+    let g = gbuffer[pixel.y * u32(view.size.x) + pixel.x];
+    if (g.w != 0u && ((g.x >> 24u) & 15u) != MAT_CLOUD) {
+        return plain;
+    }
+    let old = to_previous_view(view, p);
+    let uv = (view.size.xy * 0.5 + vec2<f32>(old.x, -old.y) / old.z * view.size.w) / view.size.xy;
+    let edge = min(min(uv.x, 1.0 - uv.x), min(uv.y, 1.0 - uv.y));
+    // The sun's own reflection is drawn separately.
+    let aside = smoothstep(0.9997, 0.998, dot(direction, globals.light_direction.xyz));
+    return mix(plain, textureSampleLevel(history, linear_clamp, uv, 0.0).rgb, smoothstep(0.0, 0.1, edge) * aside);
+}
+
 fn sea(origin: vec3<f32>, direction: vec3<f32>, distance: f32, beneath: vec3<f32>, bottom: f32, noise: f32) -> vec3<f32> {
     var p = origin + direction * distance;
     let l = globals.light_direction.xyz;
@@ -804,9 +745,7 @@ fn sea(origin: vec3<f32>, direction: vec3<f32>, distance: f32, beneath: vec3<f32
     let fresnel = 0.02 + 0.98 * pow(1.0 - cosine, 5.0);
     var mirrored = reflect(direction, normal);
     mirrored.y = abs(mirrored.y);
-    var reflected = sky_radiance(mirrored);
-    let puffs = clouds(p, mirrored, 5, noise);
-    reflected = reflected * puffs.a + puffs.rgb;
+    var reflected = reflected_sky(p, mirrored);
     let traced = reflect_scene(p, mirrored, noise);
     reflected = mix(reflected, traced.rgb, traced.a);
     let visible = sun_visibility(p, normal, 1.5, noise) * cloud_shadow(p);
@@ -881,12 +820,12 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
     if (any(id.xy >= size)) {
         return;
     }
-    cover = vec3<f32>(cloudiness(0.0), cloudiness(1.0), cloudiness(2.0));
     let pixel = vec2<f32>(id.xy) + 0.5;
     let ray = pixel_ray(view, pixel);
     let direction = normalize(ray);
     let origin = view.position.xyz;
     let noise = screen_noise(id.xy, globals.counts.z);
+    scatter = noise;
     let covered = gbuffer[id.y * size.x + id.x].w != 0u;
     let s = read_surface(id.xy);
     if (globals.counts.w != 0u) {
@@ -905,6 +844,7 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
             color = light_surface(s, pixel, noise);
         }
     }
+    let reached = distance;
     // The sea is an analytic plane, traced rather than splatted.
     let sea_level = globals.ground.x;
     if (direction.y < -1.0e-4 && origin.y > sea_level) {
@@ -915,14 +855,17 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
             distance = hit;
         }
     }
-    if (distance > 9.0e5) {
-        color = sky_radiance(direction);
-        let puffs = clouds(origin, direction, 18, noise);
-        let ice = cirrus(direction);
-        let ripples = altocumulus(direction);
-        color = (((color + celestial(direction)) * ice.a + ice.rgb) * ripples.a + ripples.rgb) * puffs.a + puffs.rgb;
+    let cloudy = covered && s.material == MAT_CLOUD && distance == reached;
+    if (distance > 9.0e5 || cloudy) {
+        let sky = sky_radiance(direction);
+        if (cloudy) {
+            // Distant clouds dissolve into the air in front of them.
+            color = mix(sky, color, exp(-distance * 0.00011));
+        } else {
+            color = sky + celestial(direction);
+        }
         // Haze thickens towards the horizon and hides the end of the world.
-        let veil = haze(origin, direction, 6000.0, noise);
+        let veil = haze(origin, direction, min(distance, 6000.0), noise);
         color = color * mix(1.0, veil.through, 0.85) + veil.light * 0.85;
     } else {
         let veil = haze(origin, direction, distance, noise);

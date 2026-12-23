@@ -52,6 +52,9 @@ impl Instance {
     pub const HIDDEN: u32 = 64;
     /// An afterimage: see-through, and made of light.
     pub const GHOST: u32 = 128;
+    /// One of the clouds, which only their own shadow cascade draws. The top
+    /// byte is its opacity.
+    pub const CLOUD: u32 = 256;
     /// The top byte says how hard a tree was just shaken: it sheds leaves.
     pub const SHAKE_SHIFT: u32 = 24;
 

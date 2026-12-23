@@ -6,6 +6,7 @@ use crate::geometry::implicit::Vec3;
 use crate::graphics::surfel_renderer::RenderSurfel;
 use super::asset::{ClusterNode, Material, PackedSurfel, SourceSurfel, SurfelAsset};
 use super::camera::Camera;
+use super::clouds;
 use super::collide::{Colliders, Limb, Shape};
 use super::hero::{self, Hero, Tea};
 use super::noise::Rng;
@@ -38,6 +39,8 @@ pub struct World {
     pub assets: Vec<AssetSlot>,
     /// The scenery. Whatever moves is handed to the renderer every frame.
     pub instances: Vec<Instance>,
+    /// What the sky is put together from. The renderer places the clouds.
+    pub clouds: clouds::Shapes,
     pub hero: Hero,
     /// Where tea is served.
     pub tea: Option<Tea>,
@@ -103,6 +106,7 @@ impl World {
             surfels: Vec::new(),
             assets: Vec::new(),
             instances: Vec::new(),
+            clouds: clouds::Shapes::default(),
             hero: Hero::new([0; hero::PARTS]),
             tea: None,
             cut_base: 0,
@@ -144,8 +148,8 @@ impl World {
     }
 
     /// Completes a scene once its scenery stands: sorts out colliders and adds
-    /// the character.
-    fn populate(&mut self) {
+    /// the character and the clouds.
+    fn populate(&mut self, seed: u64) {
         let flags: std::collections::HashMap<u32, u32> = self.assets.iter().map(|asset| (asset.root, asset.flags)).collect();
         for instance in &mut self.instances {
             instance.flags |= flags.get(&instance.root).copied().unwrap_or(0);
@@ -159,6 +163,10 @@ impl World {
         let pot = self.tea.map_or(0, |tea| tea.pot);
         let roots: Vec<u32> = parts.iter().map(|part| if part.is_empty() { pot } else { self.add_asset(part) }).collect();
         self.hero = Hero::new(std::array::from_fn(|part| roots[part]));
+        for (sheet, asset) in clouds::assets(seed) {
+            let root = self.add_asset(&asset);
+            self.clouds.0[sheet].push(root);
+        }
         let (mut position, yaw) = self.start;
         position.y = self.terrain.surface(position.x, position.z).0;
         self.start = (position, yaw);
@@ -240,7 +248,7 @@ impl World {
             Scene::Growth => Self::growth(seed),
             Scene::Stress(count) => Self::stress(*count, seed),
         };
-        world.populate();
+        world.populate(seed);
         println!(
             "WORLD '{}': {} assets, {} clusters, {} stored surfels ({:.1} MiB), {} instances, {:.3} billion virtual surfels, built in {:.2}s",
             world.name,
