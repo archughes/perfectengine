@@ -8,11 +8,12 @@ import super::common::{
 };
 import super::scene::{
     globals, view, fetch_surfel, accept_spare_lanes, entry_footprint, asset_look, grass_look, grass_color,
-    terrain_surface, terrain_surfel, terrain_map, shore_zones, BED_DIP, BED_PAIR, BED_THIN, PROCEDURAL, KIND_TERRAIN, KIND_LEAVES, KIND_SNOW,
+    terrain_surface, terrain_surfel, terrain_map, shore_zones, BED_DIP, BED_PAIR, BED_THIN, PROCEDURAL, KIND_TERRAIN, KIND_LEAVES, KIND_SNOW, KIND_WISPS,
     sea_rest, sea_point, leaf_look, SurfelLook, previous_position, instances,
 };
 
 import super::tidepool::{pooled_rock, pooled_wet};
+import super::holes::wisp_look;
 
 struct ReadQueue {
     dispatch: vec3<u32>,
@@ -234,6 +235,8 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
                 moving = true;
                 if (kind == KIND_LEAVES) {
                     look = leaf_look(entry, lane, material);
+                } else if (kind == KIND_WISPS) {
+                    look = wisp_look(entry, lane);
                 }
             }
             color = look.color;

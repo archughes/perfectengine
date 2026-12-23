@@ -21,6 +21,7 @@ use super::asset::SurfelAsset;
 use super::camera::Camera;
 use super::clouds;
 use super::gpu::{Gpu, Slot};
+use super::holes::{self, Hole};
 use super::scatter::Instance;
 use super::scenes::{AssetSlot, World};
 use super::sunder::Edit;
@@ -97,6 +98,9 @@ struct GlobalUniform {
     pools: [[f32; 4]; tidepool::MAX_POOLS],
     /// Hull position (w: present), its turn, the blade tips, drift and splash.
     boat: [[f32; 4]; 4],
+    vapour: [f32; 4],
+    hole_bound: [f32; 4],
+    holes: [[[f32; 4]; 3]; holes::MAX_POINTS],
 }
 
 unsafe impl bytemuck::Zeroable for GlobalUniform {}
@@ -142,6 +146,8 @@ pub struct Live {
     pub parts: Vec<Instance>,
     /// Character position and speed: grass bends and leaves stir around it.
     pub hero: Option<[f32; 4]>,
+    /// The trail torn through the clouds, oldest point first.
+    pub holes: Vec<Hole>,
     /// A blast wave along the ground: where it started, and metres travelled.
     pub shock: Option<[f32; 4]>,
     /// The boat, from `Boat::uniform`; all zero without one.
@@ -161,7 +167,7 @@ impl Environment {
         self.tide.unwrap_or_else(|| 0.45 * ((self.hour - 4.0) / 12.0 * std::f32::consts::TAU).cos())
     }
 
-    fn sun_direction(&self) -> Vec3 {
+    pub fn sun_direction(&self) -> Vec3 {
         let angle = (self.hour - 6.0) / 12.0 * std::f32::consts::PI;
         // A mid-latitude arc: the sun never passes straight overhead.
         Vec3::new(angle.cos(), angle.sin() * 0.82, angle.sin() * 0.57 + 0.12).normalized_or(Vec3::new(0.0, 1.0, 0.0))
@@ -414,6 +420,8 @@ pub struct WorldRenderer {
     wake: [f32; 4],
     /// Snow cells seeded this frame.
     snow_cells: u32,
+    /// Points of the trail through the clouds.
+    hole_points: u32,
     time: f32,
     cascade_views: [ViewUniform; CASCADES],
     cascade_dirty: [bool; CASCADES],
@@ -521,6 +529,7 @@ impl WorldRenderer {
             clouds: Vec::new(),
             wake: [0.0; 4],
             snow_cells: 0,
+            hole_points: 0,
             time: 0.0,
             cascade_views: [ViewUniform::default(); CASCADES],
             cascade_dirty: [true; CASCADES],
@@ -662,7 +671,11 @@ impl WorldRenderer {
     }
 
     fn write_uniforms(&mut self, camera: &Camera, environment: &Environment, live: &Live, bgra: bool) {
-        self.write_parts(&live.parts, clouds::drifting(&self.scene.clouds, environment, camera.position));
+        let mut sky = clouds::drifting(&self.scene.clouds, environment, camera.position);
+        let vapour = holes::vapour(&self.scene.clouds, &sky, camera.position);
+        let trail = &live.holes[..live.holes.len().min(holes::MAX_POINTS)];
+        holes::fill(&self.scene.clouds, &mut sky, camera.position, trail);
+        self.write_parts(&live.parts, sky);
         let (width, height) = (self.targets.width as f32, self.targets.height as f32);
         let (right, up, forward) = camera.basis();
         let focal = height * 0.5 / (camera.fov * 0.5).tan();
@@ -723,6 +736,7 @@ impl WorldRenderer {
         self.wake[3] += (super::noise::smoothstep(1.5, 9.0, speed) - self.wake[3]) * (1.0 - (-3.0 * elapsed).exp());
         self.snow_cells = if look.snow > 0.55 { SNOW_CELLS } else { 0 };
         let (sin, cos) = environment.wind_heading.sin_cos();
+        let drift = clouds::drift(0, environment) * elapsed;
         let global = GlobalUniform {
             light_direction: xyzw(light, 0.0),
             light_color: {
@@ -746,7 +760,11 @@ impl WorldRenderer {
             lights: std::array::from_fn(|index| live.lights.get(index).copied().unwrap_or([0.0; 4])),
             pools: self.scene.pools,
             boat: live.boat,
+            vapour: [vapour, trail.len() as f32, drift.x, drift.z],
+            hole_bound: holes::bound(trail),
+            holes: std::array::from_fn(|index| trail.get(index).map_or([[0.0; 4]; 3], Hole::pack)),
         };
+        self.hole_points = trail.len() as u32;
         for cascade in 0..CASCADES {
             // The nearest is always fresh; the others take turns.
             let due = match cascade {
@@ -1073,7 +1091,7 @@ impl WorldRenderer {
                 } else if view == UNIFORM_STRIDE as u32 * (CLOUD_CASCADE as u32 + 1) {
                     self.clouds.len() as u32
                 } else {
-                    self.instance_count() + self.scene.root_tiles + self.snow_cells + SPRAY_CELLS
+                    self.instance_count() + self.scene.root_tiles + self.snow_cells + SPRAY_CELLS + self.hole_points
                 };
                 let workgroups = roots.div_ceil(64);
                 pass.dispatch_workgroups(workgroups.min(1023), workgroups.div_ceil(1023), 1);
@@ -1595,7 +1613,7 @@ mod tests {
         assert_eq!(size_of::<ViewUniform>(), 13 * 16);
         assert_eq!(offset_of!(ViewUniform, size), 8 * 16);
         assert_eq!(offset_of!(ViewUniform, flags), 12 * 16);
-        assert_eq!(size_of::<GlobalUniform>(), (12 + 3 + HZB_LEVELS + MAX_LIGHTS + tidepool::MAX_POOLS + 4) * 16);
+        assert_eq!(size_of::<GlobalUniform>(), (12 + 3 + HZB_LEVELS + MAX_LIGHTS + tidepool::MAX_POOLS + 4 + 2 + 3 * holes::MAX_POINTS) * 16);
         assert!(size_of::<ViewUniform>() as u64 <= UNIFORM_STRIDE);
     }
 

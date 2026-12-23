@@ -7,6 +7,7 @@ use crate::geometry::implicit::Vec3;
 use super::boat::Boat;
 use super::camera::Camera;
 use super::collide::Blow;
+use super::holes::{Flight, Holes};
 use super::hero::{Act, Hero, STRIKE_LENGTH, STRIKE_MOMENT, TEA_LENGTH};
 use super::noise::smoothstep;
 use super::player::{Controls, Follow, Player};
@@ -47,6 +48,8 @@ pub struct Play {
     pub sunder: Sunder,
     pub wildlife: Wildlife,
     pub boat: Option<Boat>,
+    /// What her flight tore into the clouds.
+    pub holes: Holes,
     act: Act,
     /// Which cut of the sequence comes next, and time since the last.
     combo: usize,
@@ -77,6 +80,7 @@ impl Play {
             sunder: Sunder::new(world),
             wildlife: world.wildlife.clone(),
             boat: world.boat,
+            holes: Holes::default(),
             act: Act::None,
             combo: 0,
             rested: 0.0,
@@ -172,6 +176,12 @@ impl Play {
     pub fn face(&mut self, heading: f32, world: &World) {
         self.player.heading = heading;
         self.follow = Follow::new(&self.player, heading, world.camera.fov);
+    }
+
+    /// Tears holes into the clouds of this moment where she flies through them.
+    pub fn part_clouds(&mut self, environment: &Environment, world: &World) {
+        let player = &self.player;
+        self.holes.update(&world.clouds, environment, player.position + UP * 0.9, player.velocity, player.dashing());
     }
 
     pub fn update(&mut self, dt: f32, controls: &Controls, world: &World) -> Camera {
@@ -327,6 +337,7 @@ impl Play {
             }),
             lights: world.lights(camera, time, Some(self.heart()), Some(&self.sunder)),
             parts,
+            holes: self.holes.list(),
             // Aboard, her speed is the boat's: no spray at her feet.
             hero: Some([self.player.position.x, self.player.position.y, self.player.position.z, if self.aboard() { 0.0 } else { self.player.velocity.length() }]),
             boat: self.boat.map_or([[0.0; 4]; 4], |boat| boat.uniform(self.player.sea)),
@@ -362,6 +373,8 @@ enum Cue {
     /// Run, jump and glide.
     Leap(f32),
     Soar,
+    /// Up through a cloud, and back for a look at the hole.
+    Pierce(Flight),
 }
 
 /// Plays through what the engine can do, for headless films.
@@ -401,6 +414,19 @@ impl Tour {
         }
         script.extend([Cue::Vault, Cue::Surge(3.6), Cue::Leap(5.0), Cue::Soar]);
         Self { play, clock: 0.0, script, cue: 0, since: 0.0 }
+    }
+
+    /// A flight up through the nearest cloud, and how long there is to see.
+    pub fn pierce(world: &World, environment: &Environment) -> Option<(Self, f32)> {
+        let mut play = Play::new(world);
+        let flight = Flight::plan(&world.clouds, environment)?;
+        play.player.position = flight.start();
+        let (yaw, pitch) = flight.heading(play.player.position, 0.0);
+        play.player.toggle_flight();
+        play.player.heading = yaw;
+        play.follow = Follow::new(&play.player, yaw, world.camera.fov);
+        play.follow.pitch = pitch;
+        Some((Self { play, clock: 0.0, script: vec![Cue::Pierce(flight)], cue: 0, since: 0.0 }, flight.length()))
     }
 
     pub fn clock(&self) -> f32 {
@@ -521,6 +547,16 @@ impl Tour {
                 controls.sprint = t > 4.0;
                 self.play.follow.turn(0.13 * Self::STEP, (if t < 3.0 { 0.1 } else { -0.15 } - self.play.follow.pitch) * 0.02);
                 false
+            }
+            Cue::Pierce(flight) => {
+                let (yaw, pitch) = flight.heading(self.play.player.position, t);
+                (self.play.follow.yaw, self.play.follow.pitch) = (yaw, pitch);
+                controls.sprint = flight.under_way(self.play.player.position, t);
+                controls.forward = if controls.sprint { 1.0 } else { 0.0 };
+                self.since += Self::STEP;
+                self.clock += Self::STEP;
+                let own = self.play.update(Self::STEP, &controls, world);
+                return flight.camera(self.play.player.position, t, own, &world.terrain);
             }
         };
         self.since += Self::STEP;

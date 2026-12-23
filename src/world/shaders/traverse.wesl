@@ -8,12 +8,13 @@ import super::common::{
 };
 import super::scene::{
     globals, view, nodes, instances, terrain_bounds,
-    PROCEDURAL, KIND_TERRAIN, KIND_GRASS, KIND_LEAVES, KIND_SNOW, KIND_SPRAY, SPRAY_CELL, SPRAY_SIDE, SPRAY_BATCHES, KIND_SEA, SEA_SIDE, SEA_LEVELS, sea_cell_size, sea_cell_origin, SNOW_CELL, LEAF_BATCHES, LEAF_RANGE,
+    PROCEDURAL, KIND_TERRAIN, KIND_GRASS, KIND_LEAVES, KIND_SNOW, KIND_SPRAY, KIND_WISPS, SPRAY_CELL, SPRAY_SIDE, SPRAY_BATCHES, KIND_SEA, SEA_SIDE, SEA_LEVELS, sea_cell_size, sea_cell_origin, SNOW_CELL, LEAF_BATCHES, LEAF_RANGE,
     snow_corner, snow_drift, terrain_base, shedding, cell_size, cell_origin, terrain_map,
     root_need, entry_footprint, ROOT_MINIMUM, cut_away, cloth_bend, target_pixels,
 };
 
 import super::tidepool::pooled_cell;
+import super::holes::{stir, wisp_bound, WISP_BATCHES};
 
 struct ReadQueue {
     dispatch: vec3<u32>,
@@ -172,7 +173,13 @@ fn process_asset(entry: vec2<u32>) {
     let center = instance.position + rotate(instance.rotation, middle) * instance.scale;
     let flex = f32((node.counts >> 16u) & 0xffu) / 255.0;
     let sway = 0.7 * globals.wind.z * flex * instance.scale;
-    let bound = (node.bound_radius + slack) * instance.scale + sway;
+    var bound = (node.bound_radius + slack) * instance.scale + sway;
+    var detail = 1.0e9;
+    if ((instance.flags & INSTANCE_CLOUD) != 0u && globals.vapour.y > 0.0) {
+        let moved = stir(center, bound);
+        bound += moved.slack;
+        detail = moved.detail;
+    }
     if (cull(entry, center, bound)) {
         return;
     }
@@ -186,7 +193,8 @@ fn process_asset(entry: vec2<u32>) {
         }
     }
     let children = (node.counts >> 8u) & 0xffu;
-    if (children == 0u || projected_radius(center, bound, node.lod_radius * instance.scale) <= target_pixels(instance.flags)) {
+    let coarse = node.lod_radius * instance.scale;
+    if (children == 0u || (coarse <= detail && projected_radius(center, bound, coarse) <= target_pixels(instance.flags))) {
         push_visible(entry);
         return;
     }
@@ -342,6 +350,13 @@ fn process_spray(index: u32) {
     }
 }
 
+fn process_wisps(entry: vec2<u32>) {
+    let bound = wisp_bound(entry);
+    if (bound.w > 0.0 && !cull(entry, bound.xyz, bound.w)) {
+        push_visible(entry);
+    }
+}
+
 fn process(entry: vec2<u32>) {
     if ((entry.x & PROCEDURAL) != 0u) {
         let kind = (entry.x >> 8u) & 0xffu;
@@ -351,6 +366,8 @@ fn process(entry: vec2<u32>) {
             process_leaves(entry);
         } else if (kind == KIND_SNOW) {
             process_snow(entry);
+        } else if (kind == KIND_WISPS) {
+            process_wisps(entry);
         } else {
             process_terrain(entry);
         }
@@ -399,6 +416,11 @@ fn seed(@builtin(global_invocation_id) id: vec3<u32>) {
         process_snow(vec2<u32>(PROCEDURAL | (KIND_SNOW << 8u), cell));
     } else if (cell - u32(globals.drift.y) < SPRAY_SIDE * SPRAY_SIDE) {
         process_spray(cell - u32(globals.drift.y));
+    } else if (cell - u32(globals.drift.y) - SPRAY_SIDE * SPRAY_SIDE < u32(globals.vapour.y)) {
+        let point = cell - u32(globals.drift.y) - SPRAY_SIDE * SPRAY_SIDE;
+        for (var batch = 0u; batch < WISP_BATCHES; batch++) {
+            process_wisps(vec2<u32>(PROCEDURAL | (KIND_WISPS << 8u) | batch, point));
+        }
     }
 }
 

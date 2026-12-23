@@ -95,7 +95,19 @@ struct Globals {
     boat_turn: vec4<f32>,
     blades: vec4<f32>,
     boat_motion: vec4<f32>,
+    // Thickness of the cloud around the camera, points in `holes`, and how far
+    // the holes drifted since the last frame, along x and z.
+    vapour: vec4<f32>,
+    // Sphere around all that the holes touch.
+    hole_bound: vec4<f32>,
+    // The trail torn through the clouds, three vectors a point: position and
+    // radius; last frame's radius, age, whether it is joined to the point
+    // before, kind of mouth (0 none, 1 entry, 2 exit); the surface's normal at
+    // a mouth and a number of its own.
+    holes: array<vec4<f32>, 72>,
 };
+
+const HOLE_POINTS = 24u;
 
 struct ClusterNode {
     center: vec3<f32>,
