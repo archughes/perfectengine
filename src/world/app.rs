@@ -22,6 +22,7 @@ use super::play::{Play, Tour};
 use super::player::{Controls, Gait};
 use super::renderer::{DebugView, Environment, FrameStats, Live, Quality, WorldRenderer, STAGES};
 use super::scenes::{Scene, World};
+use super::settings;
 
 pub const USAGE: &str = "\
 Surfel world: a GPU-driven, triangle-free landscape.
@@ -64,7 +65,9 @@ Quality and debugging
   lod=1.0           target surfel radius in pixels
   shadow=1536       shadow cascade resolution
   debug=clusters|surfels|normals|albedo|occlusion
-  occlusion=off shadows=off grass=off temporal=off atomic64=off vsync=off";
+  occlusion=off shadows=off grass=off temporal=off atomic64=off vsync=off
+  split=off         hand the GPU whole frames instead of one stage at a time
+Any option can be kept in a .env file as WORLD_NAME, e.g. WORLD_PRESET=low";
 
 /// A constant, or a value swept across a frame sequence.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -124,6 +127,10 @@ pub struct Options {
     debug: DebugView,
     atomic64: bool,
     vsync: bool,
+    /// Each stage of a frame is submitted on its own.
+    split: bool,
+    /// Size or quality were asked for, so they are not ours to choose.
+    tuned: bool,
 }
 
 impl Default for Options {
@@ -161,6 +168,8 @@ impl Default for Options {
             debug: DebugView::None,
             atomic64: true,
             vsync: true,
+            split: true,
+            tuned: false,
         }
     }
 }
@@ -219,6 +228,7 @@ impl Options {
                 .filter(|number| (low..=high).contains(number))
                 .ok_or_else(|| format!("expected a number from {low} to {high}, got '{text}'"))
         };
+        self.tuned |= ["size", "preset", "detail", "lod", "shadow", "shadows"].contains(&key);
         match key {
             "scene" => self.scene = Scene::parse(value)?,
             "seed" => self.seed = integer(value, 0, u32::MAX as u64)?,
@@ -289,6 +299,7 @@ impl Options {
             "temporal" => self.quality.temporal = switch(value)?,
             "atomic64" => self.atomic64 = switch(value)?,
             "vsync" => self.vsync = switch(value)?,
+            "split" => self.split = switch(value)?,
             "debug" => {
                 self.debug = match value {
                     "clusters" => DebugView::Clusters,
@@ -426,8 +437,53 @@ pub async fn run(options: Options) -> Result<(), String> {
     if options.headless() {
         headless(&options, &world).await
     } else {
-        interactive(&options, &world).await
+        let mut options = options;
+        loop {
+            match interactive(&options, &world).await {
+                // Again, with less to do at a time.
+                Err(Stop::Lost(reason)) if options.quality.lod_pixels < 5.0 => {
+                    eprintln!("{reason}");
+                    options.quality.lod_pixels *= 1.8;
+                    options.quality.shadow_resolution = (options.quality.shadow_resolution / 2).max(512);
+                    options.size = ((options.size.0 * 3 / 4).max(480), (options.size.1 * 3 / 4).max(270));
+                    options.tuned = true;
+                    eprintln!("Trying again with size={}x{} lod={:.1} shadow={}.",
+                        options.size.0, options.size.1, options.quality.lod_pixels, options.quality.shadow_resolution);
+                }
+                Err(Stop::Lost(reason) | Stop::Error(reason)) => return Err(reason),
+                Ok(()) => return Ok(()),
+            }
+        }
     }
+}
+
+/// Why the window closed on its own.
+enum Stop {
+    /// The driver reset the GPU; a new window may do better.
+    Lost(String),
+    Error(String),
+}
+
+impl From<String> for Stop {
+    fn from(error: String) -> Self {
+        Self::Error(error)
+    }
+}
+
+impl From<&str> for Stop {
+    fn from(error: &str) -> Self {
+        Self::Error(error.to_owned())
+    }
+}
+
+/// What to tell someone whose GPU was reset, with the stage that was running.
+fn reset_report(renderer: &WorldRenderer) -> Option<String> {
+    let reason = renderer.gpu.lost()?;
+    let place = match renderer.timings.last() {
+        Some((name, seconds)) => format!(" during '{name}', after {seconds:.2} s"),
+        None => String::new(),
+    };
+    Some(format!("The graphics driver was reset{place}: {reason}"))
 }
 
 fn describe(gpu: &Gpu) -> String {
@@ -451,6 +507,7 @@ async fn headless(options: &Options, world: &World) -> Result<(), String> {
     let gpu = Gpu::new(&Gpu::instance(), None, options.atomic64).await?;
     println!("ADAPTER: {}", describe(&gpu));
     let mut renderer = WorldRenderer::new(gpu, world, options.size.0, options.size.1, options.quality)?;
+    renderer.split = options.split;
     renderer.debug = options.debug;
     if let Some(frames) = options.bench {
         return benchmark(options, world, &mut renderer, frames);
@@ -869,9 +926,9 @@ fn catch_mouse(mouse: &MouseUtil, caught: &mut bool, wanted: bool) {
     mouse.set_relative_mouse_mode(wanted);
 }
 
-async fn interactive(options: &Options, world: &World) -> Result<(), String> {
+async fn interactive(options: &Options, world: &World) -> Result<(), Stop> {
     let sdl = sdl2::init()?;
-    let window = sdl
+    let mut window = sdl
         .video()?
         .window("Perfect Engine: Surfel World", options.size.0, options.size.1)
         .position_centered()
@@ -889,7 +946,7 @@ async fn interactive(options: &Options, world: &World) -> Result<(), String> {
     println!("ADAPTER: {}", describe(&gpu));
     let capabilities = surface.get_capabilities(&gpu.adapter);
     if !capabilities.usages.contains(wgpu::TextureUsages::COPY_DST) {
-        return Err("This window system cannot receive buffer copies; use shot= or movie= instead.".to_owned());
+        return Err("This window system cannot receive buffer copies; use shot= or movie= instead.".into());
     }
     use wgpu::TextureFormat::{Bgra8Unorm, Bgra8UnormSrgb, Rgba8Unorm, Rgba8UnormSrgb};
     // The image is already sRGB-encoded and copied as raw bytes, so the plain
@@ -899,18 +956,27 @@ async fn interactive(options: &Options, world: &World) -> Result<(), String> {
         .find(|format| capabilities.formats.contains(format))
         .ok_or("The window offers no 8-bit colour format.")?;
     let bgra = matches!(format, Bgra8Unorm | Bgra8UnormSrgb);
+    let (mut size, mut quality) = (options.size, options.quality);
+    if !gpu.atomic64 && !options.tuned {
+        (size, quality) = ((960, 540), Quality { lod_pixels: 1.7, shadow_resolution: 1024, shadow_lod_pixels: 5.0, ..quality });
+        window.set_size(size.0, size.1).map_err(|error| error.to_string())?;
+        println!("An older GPU: starting with preset=low size=960x540. Set preset= or size= to choose for yourself.");
+    }
     let mut configuration = wgpu::SurfaceConfiguration {
         usage: wgpu::TextureUsages::COPY_DST,
         format,
-        width: options.size.0,
-        height: options.size.1,
+        width: size.0,
+        height: size.1,
         present_mode: if options.vsync { wgpu::PresentMode::AutoVsync } else { wgpu::PresentMode::AutoNoVsync },
         desired_maximum_frame_latency: 2,
         alpha_mode: capabilities.alpha_modes[0],
         view_formats: vec![],
     };
-    let mut renderer = WorldRenderer::new(gpu, world, options.size.0, options.size.1, options.quality)?;
+    let mut renderer = WorldRenderer::new(gpu, world, size.0, size.1, quality)?;
     renderer.debug = options.debug;
+    renderer.split = options.split;
+    // The first frames draw everything at once, so they are watched.
+    let mut watched = 3;
     surface.configure(&renderer.gpu.device, &configuration);
 
     let mut events = sdl.event_pump()?;
@@ -1095,6 +1161,12 @@ async fn interactive(options: &Options, world: &World) -> Result<(), String> {
         }
         match order {
             Some(Order::Quit) => break 'running,
+            Some(Order::Save) => {
+                if let Focus::Menu(menu) = &mut front.focus {
+                    let choices = menu.choices(&Settings { quality: &mut quality, mousing: &mut front.mousing });
+                    menu.tell(settings::save(&choices).map_or_else(|error| error, |()| "saved in .env".to_owned()));
+                }
+            }
             Some(order) => {
                 if order == Order::Restart {
                     entered = Some("reset".to_owned());
@@ -1206,11 +1278,27 @@ async fn interactive(options: &Options, world: &World) -> Result<(), String> {
                 continue;
             }
             Err(wgpu::SurfaceError::Timeout) => continue,
-            Err(error) => return Err(format!("The window surface failed: {error}")),
+            Err(error) => {
+                return Err(match reset_report(&renderer) {
+                    Some(report) => Stop::Lost(report),
+                    None => Stop::Error(format!("The window surface failed: {error}")),
+                });
+            }
         };
         let visible = !(following && play.follow.first_person());
         let live = play.live(world, &camera, environment.time, visible);
+        renderer.careful = watched > 0;
         let mut encoder = renderer.render(&camera, &environment, &live, bgra);
+        if watched > 0 {
+            if let Some(report) = reset_report(&renderer) {
+                return Err(Stop::Lost(report));
+            }
+            let slow: Vec<String> = renderer.timings.iter().filter(|(_, seconds)| *seconds > 0.02)
+                .map(|(name, seconds)| format!("{name} {:.0} ms", seconds * 1000.0)).collect();
+            let total: f32 = renderer.timings.iter().map(|(_, seconds)| seconds).sum();
+            println!("FIRST FRAMES: {:.0} ms ({})", total * 1000.0, slow.join(", "));
+            watched -= 1;
+        }
         renderer.copy_to_texture(&mut encoder, &frame.texture);
         renderer.submit(encoder);
         frame.present();

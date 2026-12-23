@@ -1,5 +1,7 @@
 //! Thin helpers over WGPU: device selection and compact compute-kernel layouts.
 
+use std::sync::{Arc, Mutex};
+
 use wgpu::util::DeviceExt;
 
 pub struct Gpu {
@@ -9,6 +11,7 @@ pub struct Gpu {
     /// 64-bit atomic max on storage buffers: depth and identity in one pass.
     pub atomic64: bool,
     pub timestamps: bool,
+    lost: Arc<Mutex<Option<String>>>,
 }
 
 impl Gpu {
@@ -54,7 +57,30 @@ impl Gpu {
             })
             .await
             .map_err(|error| format!("Could not create the surfel world device: {error}"))?;
-        Ok(Self { adapter, device, queue, atomic64, timestamps })
+        // WGPU reports everything else by itself, but a loss only in here.
+        let lost = Arc::new(Mutex::new(None));
+        let shared = Arc::clone(&lost);
+        device.set_device_lost_callback(move |reason, message| {
+            if reason != wgpu::DeviceLostReason::Destroyed {
+                let message = if message.is_empty() { format!("{reason:?}") } else { message };
+                shared.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).get_or_insert(message);
+            }
+        });
+        Ok(Self { adapter, device, queue, atomic64, timestamps, lost })
+    }
+
+    /// Why the driver gave up on this device, if it did.
+    pub fn lost(&self) -> Option<String> {
+        self.lost.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).clone()
+    }
+
+    /// Waits for all submitted work. False when the device is lost.
+    pub fn finish(&self) -> bool {
+        // WGPU panics when the device is lost while waiting.
+        let waited = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            self.device.poll(wgpu::PollType::wait()).is_ok()
+        }));
+        waited.unwrap_or(false) && self.lost().is_none()
     }
 
     pub fn buffer(&self, label: &str, size: u64, usage: wgpu::BufferUsages) -> wgpu::Buffer {

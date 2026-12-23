@@ -14,24 +14,7 @@ fn strike(pool: vec4<f32>) -> vec2<f32> {
     return vec2<f32>(cos(angle), sin(angle));
 }
 
-// How deep in a joint of the rock this is, 0 to 1.
-fn crack(pool: vec4<f32>, xz: vec2<f32>) -> f32 {
-    let dir = strike(pool);
-    let p = xz - pool.xy;
-    let along = dot(p, dir);
-    let across = dot(p, vec2<f32>(-dir.y, dir.x));
-    let first = abs(noise2(vec2<f32>(along * 2.2, across * 0.7), 221u).x);
-    let second = abs(noise2(vec2<f32>(across * 1.7, along * 0.5), 222u).x);
-    return max(1.0 - smoothstep(0.02, 0.1, first), 0.7 * (1.0 - smoothstep(0.02, 0.09, second)));
-}
-
-// A tilted bed: rises gently and breaks off in a small ledge.
-fn ledge(s: f32) -> f32 {
-    let f = fract(s);
-    return f - smoothstep(0.84, 1.0, f);
-}
-
-fn shape(pool: vec4<f32>, xz: vec2<f32>, base: f32) -> f32 {
+fn shape(pool: vec4<f32>, xz: vec2<f32>, base: f32, relief: f32) -> f32 {
     let d = length(xz - pool.xy);
     if (d >= pool.z + REACH) {
         return base;
@@ -39,10 +22,8 @@ fn shape(pool: vec4<f32>, xz: vec2<f32>, base: f32) -> f32 {
     let dir = strike(pool);
     let p = xz - pool.xy;
     let depth = clamp(0.18 + 0.2 * pool.z, 0.3, 0.8);
-    let bed = ledge(dot(p, dir) / 0.6 + 0.8 * noise2(xz * 0.9, 220u).x);
-    let knap = 1.0 - abs(noise2(xz * 3.1, 212u).x);
-    let rock = pool.w + 0.17 + 0.12 * bed + 0.03 * ledge(dot(p, dir) / 0.19 + noise2(xz * 2.0, 223u).x)
-        + 0.08 * knap * knap * knap - 0.08 * crack(pool, xz);
+    // The coast's own broken, bedded rock, in miniature.
+    let rock = pool.w + 0.2 + clamp(relief, -0.35, 0.5);
     let wobble = 1.0 + 0.2 * noise2(xz * 1.6, 211u).x + 0.1 * noise2(xz * 4.0, 224u).x;
     let lumps = noise2(xz * 5.0, 225u).x;
     // The main basin, and two small ones beside it: turn, offset, size, depth.
@@ -57,19 +38,36 @@ fn shape(pool: vec4<f32>, xz: vec2<f32>, base: f32) -> f32 {
         var v: f32;
         if (t < 1.0) {
             let t2 = t * t;
-            v = pool.w - bowl.w * (1.0 - t2 * t) + (0.1 * bed * t2 + 0.035 * lumps * (1.0 - t2));
+            v = pool.w - bowl.w * (1.0 - t2 * t) + 0.03 * lumps * (1.0 - t2);
         } else {
             v = pool.w + smoothstep(1.0, 1.25, t) * (rock - pool.w);
         }
         h = min(h, v);
     }
-    h = max(h, pool.w + 0.12 - max(pool.z - d, 0.0) * 1.1);
+    h = max(h, pool.w + 0.12 + 0.05 * abs(noise2(xz * 3.1, 212u).x) - max(pool.z - d, 0.0) * 1.1);
     let blend = smoothstep(pool.z + 1.1, pool.z + 4.0, d + 0.5 * noise2(xz * 0.8, 213u).x);
     return h + (base - h) * blend;
 }
 
+// How much smaller the rock of a shelf is broken than that of the crags.
+const ROCK = 2.5;
+
+fn near_pool(pools: array<vec4<f32>, 8>, xz: vec2<f32>) -> bool {
+    for (var i = 0u; i < POOLS; i++) {
+        let pool = pools[i];
+        if (pool.z <= 0.0) {
+            break;
+        }
+        if (length(xz - pool.xy) < pool.z + REACH) {
+            return true;
+        }
+    }
+    return false;
+}
+
 // The terrain surface (height, d/dx, d/dz) with the basins cut into it.
-fn pooled_ground(pools: array<vec4<f32>, 8>, xz: vec2<f32>, surface: vec3<f32>) -> vec3<f32> {
+// `rock` is the relief of the shelf there, with its gradient.
+fn pooled_ground(pools: array<vec4<f32>, 8>, xz: vec2<f32>, surface: vec3<f32>, rock: vec3<f32>) -> vec3<f32> {
     for (var i = 0u; i < POOLS; i++) {
         let pool = pools[i];
         if (pool.z <= 0.0) {
@@ -77,9 +75,9 @@ fn pooled_ground(pools: array<vec4<f32>, 8>, xz: vec2<f32>, surface: vec3<f32>) 
         }
         if (length(xz - pool.xy) < pool.z + REACH) {
             let e = 0.02;
-            let here = shape(pool, xz, surface.x);
-            let east = shape(pool, xz + vec2<f32>(e, 0.0), surface.x + surface.y * e);
-            let south = shape(pool, xz + vec2<f32>(0.0, e), surface.x + surface.z * e);
+            let here = shape(pool, xz, surface.x, rock.x);
+            let east = shape(pool, xz + vec2<f32>(e, 0.0), surface.x + surface.y * e, rock.x + rock.y * e);
+            let south = shape(pool, xz + vec2<f32>(0.0, e), surface.x + surface.z * e, rock.x + rock.z * e);
             return vec3<f32>(here, (east - here) / e, (south - here) / e);
         }
     }
@@ -142,7 +140,7 @@ fn pooled_cell(pools: array<vec4<f32>, 8>, origin: vec2<f32>, size: f32) -> bool
 
 // Bare rock round each pool, breaking up into rubble on the sand. Pink crust
 // and weed grow only in patches under the water.
-fn pooled_rock(pools: array<vec4<f32>, 8>, p: vec3<f32>, ground: vec3<f32>, spacing: f32) -> vec3<f32> {
+fn pooled_rock(pools: array<vec4<f32>, 8>, p: vec3<f32>, ground: vec3<f32>, stone: vec3<f32>, spacing: f32) -> vec3<f32> {
     for (var i = 0u; i < POOLS; i++) {
         let pool = pools[i];
         if (pool.z <= 0.0) {
@@ -152,16 +150,9 @@ fn pooled_rock(pools: array<vec4<f32>, 8>, p: vec3<f32>, ground: vec3<f32>, spac
         if (d >= pool.z + REACH) {
             continue;
         }
-        let dir = strike(pool);
         let sharp = 1.0 - smoothstep(0.03, 0.12, spacing);
         let fine = noise2(p.xz * 11.0, 215u).x * sharp;
-        let layer = floor(dot(p.xz - pool.xy, dir) / 0.6 + 0.8 * noise2(p.xz * 0.9, 220u).x);
-        let tone = 0.5 + 0.5 * noise2(vec2<f32>(layer * 0.73 + 0.31, 0.5), 226u).x + 0.4 * noise2(p.xz * 2.1, 216u).x;
-        var rock = mix(vec3<f32>(0.065, 0.055, 0.048), vec3<f32>(0.25, 0.205, 0.145), clamp(tone, 0.0, 1.0));
-        rock *= (1.0 + 0.6 * fine) * (1.0 - 0.5 * crack(pool, p.xz));
-        // Pale lichen and barnacle speckle high up.
-        let speckle = smoothstep(0.5, 0.7, noise2(p.xz * 17.0, 227u).x + 0.5 * noise2(p.xz * 2.7, 228u).x);
-        rock = mix(rock, vec3<f32>(0.34, 0.32, 0.25), speckle * smoothstep(pool.w + 0.12, pool.w + 0.3, p.y) * 0.8 * sharp);
+        var rock = stone * (1.0 + 0.3 * fine);
         let wet = smoothstep(pool.w + 0.01, pool.w - 0.08, p.y);
         let pink = smoothstep(0.45, 0.62, noise2(p.xz * 2.6, 217u).x + 0.5 * fine);
         let weed = smoothstep(0.2, 0.55, noise2(p.xz * 3.4, 218u).x + 0.3 * fine);
@@ -171,6 +162,8 @@ fn pooled_rock(pools: array<vec4<f32>, 8>, p: vec3<f32>, ground: vec3<f32>, spac
         rock = mix(rock, vec3<f32>(0.3, 0.255, 0.185) * (1.0 + 0.7 * fine), silt * 0.85);
         let line = wet * smoothstep(pool.w - 0.3, pool.w - 0.06, p.y);
         rock = mix(rock, vec3<f32>(0.055, 0.058, 0.025), weed * line * 0.85);
+        // A sharp dark band where the water has just drawn back.
+        rock *= 1.0 - 0.6 * smoothstep(pool.w - 0.015, pool.w, p.y) * (1.0 - smoothstep(pool.w + 0.05, pool.w + 0.08, p.y));
         let ragged = noise2(p.xz * 1.1, 214u).x;
         let solid = 1.0 - smoothstep(pool.z + 0.9, pool.z + 2.3, d + 0.9 * ragged);
         let thin = clamp((d - pool.z - 1.0) / 3.4, 0.0, 1.0);
@@ -179,6 +172,20 @@ fn pooled_rock(pools: array<vec4<f32>, 8>, p: vec3<f32>, ground: vec3<f32>, spac
         return mix(ground, rock, max(solid, rubble * sharp + (1.0 - sharp) * (1.0 - thin) * 0.4));
     }
     return ground;
+}
+
+// The height of the water over a point: the tide, or a pool's own level.
+fn pool_level(pools: array<vec4<f32>, 8>, xz: vec2<f32>, tide: f32) -> f32 {
+    for (var i = 0u; i < POOLS; i++) {
+        let pool = pools[i];
+        if (pool.z <= 0.0) {
+            break;
+        }
+        if (length(xz - pool.xy) < pool.z) {
+            return max(tide, pool.w);
+        }
+    }
+    return tide;
 }
 
 // How wet the rock is just above a pool's water, where it glistens.

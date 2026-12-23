@@ -63,7 +63,7 @@ fn ground_material(p: vec3<f32>, normal: vec3<f32>, spacing: f32) -> Ground {
     if (zones.x > 0.3) {
         color = drift_line(p, color, zones.x * (1.0 - zones.y), broad, spacing);
     }
-    color = pooled_rock(globals.pools, p, color, spacing);
+    color = pooled_rock(globals.pools, p, color, bedded_stone(p, broad, fine), spacing);
     let fallen = globals.season.x * smoothstep(0.15, 0.6, forest + 0.35 * broad) * (1.0 - cliff) * (1.0 - sand);
     if (fallen > 0.01) {
         color = leaf_carpet(p.xz, color, fallen, spacing);

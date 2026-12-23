@@ -383,6 +383,13 @@ pub struct WorldRenderer {
     pub gpu: Gpu,
     pub quality: Quality,
     pub debug: DebugView,
+    /// Hands each stage to the GPU on its own. The picture is the same, but a
+    /// slow GPU is never busy for so long that the system resets it.
+    pub split: bool,
+    /// Also waits for each stage and times it.
+    pub careful: bool,
+    /// The stages of the last careful frame and what each took, in seconds.
+    pub timings: Vec<(&'static str, f32)>,
     layouts: Layouts,
     kernels: Kernels,
     queues: Queues,
@@ -504,7 +511,7 @@ impl WorldRenderer {
         };
         let targets = create_targets(&gpu, &layouts, &queues, &shared, width, height, quality.shadow_resolution)?;
         Ok(Self {
-            gpu, quality, debug: DebugView::None, layouts, kernels, queues, scene, targets,
+            gpu, quality, debug: DebugView::None, split: true, careful: false, timings: Vec::new(), layouts, kernels, queues, scene, targets,
             globals, views, cascades, stages, ambient, sky_lut_group, sky_ambient_group,
             sky, overlay, placement: Placement::default(), linear_clamp,
             previous: None,
@@ -846,6 +853,7 @@ impl WorldRenderer {
         bgra: bool,
     ) -> wgpu::CommandEncoder {
         self.collect_stats();
+        self.timings.clear();
         let had_history = self.previous.is_some();
         self.write_uniforms(camera, environment, live, bgra);
         let history = (self.frame & 1) as usize;
@@ -853,6 +861,7 @@ impl WorldRenderer {
             label: Some("Surfel World Frame"),
         });
         let sample = *self.stats.state.lock().unwrap() == ReadbackState::Idle;
+        let mut timings = Vec::new();
         let mut stage = 0;
         let mut mark = |encoder: &mut wgpu::CommandEncoder| {
             if let (true, Some((queries, _))) = (sample, &self.stats.queries) {
@@ -872,6 +881,7 @@ impl WorldRenderer {
         dispatch(&mut encoder, "Sky", &self.kernels.sky_lut, &[(&self.sky_lut_group, &[])],
             [SKY_SIZE[0].div_ceil(8), SKY_SIZE[1].div_ceil(8)]);
         dispatch(&mut encoder, "Ambient", &self.kernels.sky_ambient, &[(&self.sky_ambient_group, &[])], [1, 1]);
+        encoder = self.hand_over(encoder, "sky and uploads", &mut timings);
 
         mark(&mut encoder);
         if !self.quality.shadows {
@@ -883,6 +893,7 @@ impl WorldRenderer {
                 let view = UNIFORM_STRIDE as u32 * (cascade as u32 + 1);
                 self.reset_visible(&mut encoder, &self.queues.visible_shadow);
                 self.traverse(&mut encoder, view, 0, &self.targets.traverse_groups.shadow, None);
+                encoder = self.hand_over(encoder, ["cull shadows 0", "cull shadows 1", "cull shadows 2", "cull shadows 3"][cascade], &mut timings);
                 self.splat(&mut encoder, view, 0, &self.targets.splat_shadow,
                     std::slice::from_ref(&self.kernels.splat_shadow), &self.queues.visible_shadow);
                 if sample {
@@ -890,6 +901,7 @@ impl WorldRenderer {
                         &self.queues.visible_shadow, 0, &self.stats.staging, 16 * (3 + cascade as u64), 16,
                     );
                 }
+                encoder = self.hand_over(encoder, ["draw shadows 0", "draw shadows 1", "draw shadows 2", "draw shadows 3"][cascade], &mut timings);
             }
         }
 
@@ -901,7 +913,9 @@ impl WorldRenderer {
         self.reset_queue(&mut encoder, &self.queues.deferred);
         let occlusion = self.quality.occlusion_culling && had_history;
         self.traverse(&mut encoder, 0, u64::from(occlusion), &self.targets.traverse_groups.first, None);
+        encoder = self.hand_over(encoder, "cull", &mut timings);
         self.splat(&mut encoder, 0, 0, &self.targets.splat_main[0], &self.kernels.splat, &self.queues.visible[0]);
+        encoder = self.hand_over(encoder, "draw", &mut timings);
 
         mark(&mut encoder);
         if self.quality.occlusion_culling {
@@ -913,6 +927,7 @@ impl WorldRenderer {
                 Some((&self.targets.traverse_groups.retry, &self.queues.deferred)));
             self.splat(&mut encoder, 0, 1, &self.targets.splat_main[1], &self.kernels.splat, &self.queues.visible[1]);
             self.build_hzb(&mut encoder);
+            encoder = self.hand_over(encoder, "draw what was hidden", &mut timings);
         }
         encoder.clear_buffer(&self.targets.water, 0, None);
         if camera.position.y > environment.sea_level() {
@@ -929,11 +944,14 @@ impl WorldRenderer {
             dispatch(&mut encoder, "Resolve Sea", &self.kernels.resolve_sea,
                 &[(&self.scene.bind_group, &[0]), (&self.targets.resolve_sea_group, &[])], tiles);
         }
+        encoder = self.hand_over(encoder, "sea", &mut timings);
         mark(&mut encoder);
         dispatch(&mut encoder, "Resolve", &self.kernels.resolve,
             &[(&self.scene.bind_group, &[0]), (&self.targets.resolve_group, &[])], tiles);
+        encoder = self.hand_over(encoder, "resolve", &mut timings);
         mark(&mut encoder);
         dispatch(&mut encoder, "Lighting", &self.kernels.shade, &[(&self.targets.shade_groups[history], &[])], tiles);
+        encoder = self.hand_over(encoder, "lighting", &mut timings);
         mark(&mut encoder);
         dispatch(&mut encoder, "Temporal", &self.kernels.temporal, &[(&self.targets.temporal_groups[history], &[])], tiles);
         let bloom_tiles = |level: usize| self.targets.bloom_sizes[level].map(|size| size.div_ceil(8));
@@ -958,7 +976,24 @@ impl WorldRenderer {
             *self.stats.state.lock().unwrap() = ReadbackState::Pending;
         }
         self.frame = self.frame.wrapping_add(1);
+        encoder = self.hand_over(encoder, "finishing", &mut timings);
+        self.timings = timings;
         encoder
+    }
+
+    /// Submits what is recorded so far, if stages go one by one, and goes on
+    /// in a new encoder.
+    fn hand_over(&self, encoder: wgpu::CommandEncoder, name: &'static str, timings: &mut Vec<(&'static str, f32)>) -> wgpu::CommandEncoder {
+        if !(self.split || self.careful) || self.gpu.lost().is_some() {
+            return encoder;
+        }
+        let begun = std::time::Instant::now();
+        self.gpu.queue.submit(Some(encoder.finish()));
+        if self.careful {
+            self.gpu.finish();
+            timings.push((name, begun.elapsed().as_secs_f32()));
+        }
+        self.gpu.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("Surfel World Frame") })
     }
 
     /// Submits a frame and starts the asynchronous statistics readback.

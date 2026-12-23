@@ -85,6 +85,8 @@ pub enum Order {
     Resume,
     Restart,
     Quit,
+    /// Keep [`Menu::choices`] for next time.
+    Save,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -105,6 +107,7 @@ enum Item {
     Invert,
     Detail,
     SurfelSize,
+    Save,
     Back,
 }
 
@@ -129,6 +132,8 @@ pub struct Menu {
     row: usize,
     /// The chosen row needs a second press, because it can't be undone.
     armed: bool,
+    /// What became of the last order.
+    news: String,
 }
 
 const LEFT: u32 = 14;
@@ -146,8 +151,8 @@ impl Menu {
     fn items(&self) -> &'static [Item] {
         match self.page {
             Page::Main => &[Item::Resume, Item::Open(Page::Controls), Item::Open(Page::Graphics), Item::Restart, Item::Quit],
-            Page::Controls => &[Item::MouseSpeed, Item::Invert, Item::Back],
-            Page::Graphics => &[Item::Detail, Item::SurfelSize, Item::Back],
+            Page::Controls => &[Item::MouseSpeed, Item::Invert, Item::Save, Item::Back],
+            Page::Graphics => &[Item::Detail, Item::SurfelSize, Item::Save, Item::Back],
         }
     }
 
@@ -158,10 +163,34 @@ impl Menu {
             (Page::Graphics, Page::Main) => 2,
             _ => 0,
         };
-        *self = Self { page, row, armed: false };
+        *self = Self { page, row, ..Self::default() };
+    }
+
+    /// The options this page is about, by the names they have in `.env`.
+    pub fn choices(&self, settings: &Settings) -> Vec<(&'static str, Option<String>)> {
+        if self.page == Page::Controls {
+            let inverted = if settings.mousing.inverted { "on" } else { "off" };
+            return vec![("mouse", Some(format!("{:.1}", settings.mousing.speed))), ("invert", Some(inverted.to_owned()))];
+        }
+        let level = Detail::of(settings.quality).0;
+        let plain = level.apply(*settings.quality);
+        let own = |differs: bool, value: String| differs.then_some(value);
+        vec![
+            // `detail` is another name for it; one of them is enough.
+            ("detail", None),
+            ("preset", Some(level.name().to_owned())),
+            ("lod", own(plain.lod_pixels != settings.quality.lod_pixels, format!("{:.2}", settings.quality.lod_pixels))),
+            ("shadow", own(plain.shadow_resolution != settings.quality.shadow_resolution, settings.quality.shadow_resolution.to_string())),
+        ]
+    }
+
+    /// Says how saving went.
+    pub fn tell(&mut self, news: String) {
+        self.news = news;
     }
 
     pub fn press(&mut self, key: Key, settings: &mut Settings) -> Option<Order> {
+        self.news.clear();
         let count = self.items().len();
         match key {
             Key::Up => (self.row, self.armed) = ((self.row + count - 1) % count, false),
@@ -174,6 +203,7 @@ impl Menu {
                 Item::Resume => return Some(Order::Resume),
                 Item::Open(page) => self.turn_to(page),
                 Item::Back => self.turn_to(Page::Main),
+                Item::Save => return Some(Order::Save),
                 item @ (Item::Restart | Item::Quit) if self.armed => {
                     self.armed = false;
                     return Some(if item == Item::Quit { Order::Quit } else { Order::Restart });
@@ -238,6 +268,7 @@ impl Menu {
         match self.items()[self.row] {
             // The arrows on either side of a value.
             Item::MouseSpeed | Item::Detail | Item::SurfelSize => {
+                self.news.clear();
                 if x >= VALUES as i32 - 8 {
                     let right = x >= (VALUES + VALUE_WIDTH / 2) as i32;
                     self.adjust(right, settings);
@@ -275,6 +306,7 @@ impl Menu {
                 Item::Restart => ("Restart", None),
                 Item::Quit => ("Quit", None),
                 Item::Back => ("Back", None),
+                Item::Save => ("Save for next time", None),
                 Item::MouseSpeed => ("Mouse speed", Some(format!("{:.1}", settings.mousing.speed))),
                 Item::Invert => ("Invert up and down", Some(if settings.mousing.inverted { "on" } else { "off" }.to_owned())),
                 Item::Detail => {
@@ -289,6 +321,9 @@ impl Menu {
                 let inset = VALUE_WIDTH.saturating_sub(value.len() as u32 * ADVANCE) / 2;
                 sheet.text(values + inset, y, &value, ink);
                 sheet.text(values + VALUE_WIDTH - ADVANCE, y, ">", KEY);
+            }
+            if *item == Item::Save {
+                sheet.text(values, y, &self.news, KEY);
             }
             if chosen && self.armed {
                 sheet.text(left + 60, y, "sure? Once more: yes. Esc: no", ALERT);
@@ -397,6 +432,12 @@ mod tests {
             menu.press(Key::Enter, settings);
         });
         assert!(quality.lod_pixels > 1.3 && Detail::of(&quality) == (Detail::Medium, false));
+        let (mut quality, mut mousing) = (quality, mousing);
+        let settings = Settings { quality: &mut quality, mousing: &mut mousing };
+        let choices = Menu::open(Page::Graphics).choices(&settings);
+        assert_eq!(choices[1], ("preset", Some("medium".to_owned())));
+        assert!(choices[2].1.is_some() && choices[3].1.is_none(), "{choices:?}");
+        assert_eq!(Menu::open(Page::Controls).choices(&settings)[1], ("invert", Some("on".to_owned())));
         assert!((mousing.speed - 1.1).abs() < 1.0e-5 && mousing.inverted);
     }
 
@@ -423,7 +464,7 @@ mod tests {
     fn the_list_of_keys_fits_the_sheet() {
         for groups in [[Group::Moving, Group::World], [Group::Numbers, Group::Game]] {
             let rows = TOPICS.iter().filter(|topic| groups.contains(&topic.group)).count() as u32;
-            let bottom = TOP + 3 * PITCH + 8 + rows * (LINE - 1) + 2 * (LINE + 1) + 12;
+            let bottom = TOP + 4 * PITCH + 8 + rows * (LINE - 1) + 2 * (LINE + 1) + 12;
             assert!(bottom <= OVERLAY_SIZE[1], "{bottom}");
         }
         let widest = TOPICS.iter().map(|topic| topic.brief.len()).max().unwrap() + KEYS;

@@ -660,7 +660,7 @@ impl Console {
         let mut row = String::new();
         for word in text.split(' ') {
             if !row.is_empty() && row.len() + 1 + word.len() > COLUMNS {
-                self.said.push((std::mem::take(&mut row), tone));
+                self.said.push((std::mem::take(&mut row).trim_end().to_owned(), tone));
             } else if !row.is_empty() {
                 row.push(' ');
             }

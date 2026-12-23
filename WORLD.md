@@ -28,7 +28,23 @@ Keys are positions, so WASD lies under the same fingers on every keyboard layout
 
 The `` ` `` key opens a line to type in. `help` lists the commands, `help weather` explains one. `Tab` completes, `Up` brings back earlier lines, and a mistyped word gets the closest suggestion.
 
-@@CONSOLE@@
+| Command | |
+|---|---|
+| `time 18:30` | set the time of day |
+| `season autumn` | set the season |
+| `weather storm` | clouds, wind and mist together |
+| `wind 1.2` | set the wind |
+| `tide low` | set the height of the sea |
+| `go beach` | go somewhere |
+| `spawn deer` | bring something here |
+| `look` | what is near |
+| `detail low` | faster, or finer |
+| `slowmo 0.25` | slow motion |
+| `fly` | fly, or stop flying |
+| `mend` | make everything whole again |
+| `shot sunset` | save a picture |
+| `reset` | start over |
+| `help weather` | this list, or more on one |
 
 Several commands fit on one line: `time dusk; weather storm; go beach`. The same line works for pictures:
 

@@ -1842,7 +1842,18 @@ impl Deer {
     }
 
     fn passable(here: &Here, p: Vec3, size: f32) -> bool {
-        here.standable(p, 0.45 * size + 0.1, 1.6, 120.0, 0.75)
+        here.standable(p, 0.45 * size + 0.1, 1.6, 120.0, 0.75) && Self::drop_at(here, p, size) < 0.62 * size
+    }
+
+    /// How far the ground falls across its stance: ledges are steps that the
+    /// slope of the land does not show.
+    fn drop_at(here: &Here, p: Vec3, size: f32) -> f32 {
+        let reach = 0.4 * size;
+        let (low, high) = [(reach, 0.0), (-reach, 0.0), (0.0, reach), (0.0, -reach)]
+            .map(|(dx, dz)| here.ground(p + Vec3::new(dx, 0.0, dz)))
+            .iter()
+            .fold((f32::MAX, f32::MIN), |(low, high), &level| (low.min(level), high.max(level)));
+        high - low
     }
 
     /// A free spot somewhere around `center`.
@@ -2004,7 +2015,8 @@ impl Deer {
             let rate = if bolting { 4.2 } else { 1.3 };
             let turned = (off * ease(5.0)).clamp(-rate * TICK, rate * TICK);
             self.yaw = (self.yaw + turned).rem_euclid(TAU);
-            self.lean += (turned / TICK * self.speed / GRAVITY * 0.5 - self.lean) * ease(6.0);
+            let tilt = (turned / TICK * self.speed / GRAVITY * 0.5).clamp(-0.32, 0.32);
+            self.lean += (tilt - self.lean) * ease(6.0);
         } else {
             self.lean *= 1.0 - ease(6.0);
         }
@@ -2019,7 +2031,12 @@ impl Deer {
 
     fn walk(&mut self, here: &Here) {
         let next = self.at + toward(self.yaw, 0.0) * (self.speed * TICK);
-        if Self::passable(here, next, self.size) || !Self::passable(here, self.at, self.size) {
+        // Whoever is stuck may go anywhere but down a steeper drop.
+        let freed = || {
+            !Self::passable(here, self.at, self.size)
+                && Self::drop_at(here, next, self.size) <= Self::drop_at(here, self.at, self.size).max(0.62 * self.size)
+        };
+        if Self::passable(here, next, self.size) || freed() {
             (self.at.x, self.at.z) = (next.x, next.z);
         } else {
             self.speed *= 0.8;
@@ -2126,7 +2143,9 @@ impl Deer {
             hoof = flat(hoof) * (0.62 * self.size / aside.max(1.0e-3)).min(1.0) + UP * hoof.y.min(-0.32 * self.size);
             let wanted = (joint + hoof).lerp(slack, smoothstep(0.0, 0.6, fall));
             // Knees bend forwards and hocks backwards, wherever the leg points.
-            let hinge = rotate(body.turn, if leg < 2 { RIGHT } else { -RIGHT });
+            // The hinge ignores the lean: lined up with the leg, it would flip.
+            let level = attitude(self.yaw, 0.0, 1.42 * fall * self.fall.1.x);
+            let hinge = rotate(level, if leg < 2 { RIGHT } else { -RIGHT });
             let (knee, foot) = reach(joint, wanted, lengths.0 * self.size, lengths.1 * self.size, hinge.cross(wanted - joint));
             let front = rotate(body.turn, -BACK);
             out.push(moving(parts[0], joint, hang(joint, knee, front), self.size));
