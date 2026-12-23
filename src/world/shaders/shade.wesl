@@ -56,6 +56,10 @@ fn sun_visibility(p: vec3<f32>, normal: vec3<f32>, spread: f32, noise: f32) -> f
             continue;
         }
         let depth = 1.0 - c.z / light.position.w + texel * 1.5 / light.position.w;
+        if (depth < 0.0) {
+            // Seen from high up, the ground lies beyond what this one covers.
+            continue;
+        }
         if (cascade < 2u && distant_shadow(p, light.lod.z) == 0.0) {
             return 0.0;
         }
