@@ -33,8 +33,7 @@ use events::event_handler::EventHandler;
 const DEFAULT_WIDTH: u32 = 800;
 const DEFAULT_HEIGHT: u32 = 600;
 const SCALE: f32 = 1000.0;
-const FPS: u32 = 23;
-const FRAME_DURATION: Duration = Duration::from_millis(1000 / FPS as u64);
+const DEFAULT_FPS_LIMIT: u32 = 60;
 
 fn cpu_surfel_renderer<'a>(
     canvas: Canvas<Window>,
@@ -320,6 +319,7 @@ async fn main() {
     let mut framerate_log = false;
     let mut gpu_info = false;
     let mut fullscreen = false;
+    let mut fps_limit = DEFAULT_FPS_LIMIT;
     let mut field_demo = false;
     let mut teapot_only = false;
     let mut teapot_surfel_alias = false;
@@ -334,6 +334,7 @@ async fn main() {
 
     let width_regex = Regex::new(r"^w=(\d+)$").unwrap();
     let height_regex = Regex::new(r"^h=(\d+)$").unwrap();
+    let fps_regex = Regex::new(r"^fps=(\d{1,4})$").unwrap();
     let smoke_frames_regex = Regex::new(r"^smoke-test-frames=(\d+)$").unwrap();
     let smoke_resize_regex = Regex::new(r"^smoke-test-resize=(\d+)x(\d+)$").unwrap();
 
@@ -377,6 +378,12 @@ async fn main() {
                     height = caps.get(1).map(|m| m.as_str().parse().unwrap());
                 }
             }
+            _ if fps_regex.is_match(arg) => {
+                fps_limit = fps_regex.captures(arg).unwrap()[1].parse().unwrap();
+                if fps_limit == 0 {
+                    panic!("fps must be greater than zero.");
+                }
+            }
             _ if smoke_frames_regex.is_match(arg) => {
                 let frames = smoke_frames_regex.captures(arg).unwrap()[1].parse::<u32>().unwrap();
                 if frames == 0 {
@@ -394,7 +401,7 @@ async fn main() {
                 smoke_test_resize = Some((target_width, target_height));
             }
             _ => panic!(
-                "Invalid argument: {}. Use renderer=legacy-gpu|legacy-cpu|surfel-cpu|surfel-adaptive-cpu|surfel-gpu, gpu, cpu, surfel-demo, gpu-surfel-demo, teapot, teapot-surfel, gpu-info, framerate, fullscreen, w={{}}, or h={{}}.",
+                "Invalid argument: {}. Use renderer=legacy-gpu|legacy-cpu|surfel-cpu|surfel-adaptive-cpu|surfel-gpu, gpu, cpu, surfel-demo, gpu-surfel-demo, teapot, teapot-surfel, gpu-info, framerate, fullscreen, fps={{}}, w={{}}, or h={{}}.",
                 arg
             ),
         }
@@ -576,7 +583,8 @@ async fn main() {
     };
 
     println!("\nFULLSCREEN:   {}\t\tWIDTH: {}\t\tHEIGHT: {}", fullscreen, width, height);
-    println!("FPS LIMIT: {:5}\t\tSAMPLE COUNT: {:10}", FPS, sample_count);
+    println!("FPS LIMIT: {:5}\t\tSAMPLE COUNT: {:10}", fps_limit, sample_count);
+    let frame_duration = Duration::from_secs(1) / fps_limit;
     if renderer_smoke {
         println!("SMOKE TEST: rendering {} frames.", smoke_test_frames.unwrap());
     }
@@ -657,8 +665,8 @@ async fn main() {
             )
             .await;
         }
-        if process_duration < FRAME_DURATION {
-            task::sleep(FRAME_DURATION - process_duration).await;
+        if process_duration < frame_duration {
+            task::sleep(frame_duration - process_duration).await;
         }
     }
 }
