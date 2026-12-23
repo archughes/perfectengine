@@ -115,28 +115,185 @@ fn terrain_base(xz: vec2<f32>) -> vec3<f32> {
 }
 
 // Base surface plus every noise octave the given sample spacing can resolve.
+// On the coast the noise gives way to what belongs there; `surface` in
+// terrain.rs is the same function.
 fn terrain_surface(xz: vec2<f32>, spacing: f32) -> vec3<f32> {
     var surface = terrain_base(xz);
+    let zones = shore_zones(xz, surface.x);
     let slope = length(surface.yz);
-    let roughness = 0.022 + 0.085 * smoothstep(0.45, 1.0, slope);
+    let roughness = (0.022 + 0.085 * smoothstep(0.45, 1.0, slope)) * (1.0 - 0.97 * zones.x);
     var wavelength = 5.3;
     var q = xz;
+    var lump = 0.0;
     for (var octave = 0u; octave < 6u; octave++) {
         let fade = 1.0 - smoothstep(wavelength * 0.22, wavelength * 0.5, spacing);
-        if (fade <= 0.0) {
+        // Rock gets its finer detail from ledges and cracks instead.
+        let weight = fade * roughness * (1.0 - zones.z * select(0.5, 1.0, octave > 1u));
+        if (weight <= 0.0) {
             break;
         }
-        let n = noise2(q / wavelength, 40u + octave) * fade * roughness;
-        surface += vec3<f32>(n.x * wavelength, n.yz);
+        let n = noise2(q / wavelength, 40u + octave);
+        surface += vec3<f32>(n.x * wavelength, n.yz) * weight;
+        if (octave == 0u) {
+            lump = n.x * fade;
+        }
         wavelength *= 0.41;
         q += vec2<f32>(17.3, -9.1);
+    }
+    if (zones.z > 0.0) {
+        surface = mix(surface, crag_relief(xz, surface, lump, spacing), smoothstep(0.1, 0.5, zones.z));
+    }
+    if (zones.y > 0.0) {
+        surface += dune_relief(xz, spacing) * zones.y;
+    } else if (zones.x > 0.0) {
+        surface = mix(surface, beach_ripples(surface, spacing), zones.x);
     }
     return pooled_ground(globals.pools, xz, surface);
 }
 
+// The lower half of the texture holds what the land is like, the upper half
+// what the coast is made of.
 fn terrain_map(xz: vec2<f32>) -> vec4<f32> {
     let uv = xz / globals.terrain.x + 0.5 + 0.5 / globals.terrain.z;
-    return textureSampleLevel(terrain_maps, linear_clamp, uv, 0.0);
+    return textureSampleLevel(terrain_maps, linear_clamp, vec2<f32>(uv.x, min(uv.y, 1.0 - 0.5 / globals.terrain.z) * 0.5), 0.0);
+}
+
+// ---------------------------------------------------------------- the coast
+// shore.rs has the same functions; feet stand on those.
+
+const SHORE_WIND = vec2<f32>(0.764842, 0.644218);
+const SHORE_LOW = -6.0;
+const SHORE_HIGH = 14.0;
+
+// Sand, dunes, crags; all zero where `height` is not that of a coast.
+fn shore_zones(xz: vec2<f32>, height: f32) -> vec3<f32> {
+    if (height < SHORE_LOW || height >= SHORE_HIGH) {
+        return vec3<f32>(0.0);
+    }
+    return terrain_shore(xz);
+}
+
+fn terrain_shore(xz: vec2<f32>) -> vec3<f32> {
+    let uv = xz / globals.terrain.x + 0.5 + 0.5 / globals.terrain.z;
+    return textureSampleLevel(terrain_maps, linear_clamp, vec2<f32>(uv.x, max(uv.y, 0.5 / globals.terrain.z) * 0.5 + 0.5), 0.0).xyz;
+}
+
+// Mini-dunes: a gentle windward side, a sharp crest and a steep slip face.
+// Taller parts of a ridge lag behind, which bends it into crescents.
+fn dune_relief(xz: vec2<f32>, spacing: f32) -> vec3<f32> {
+    let fade = 1.0 - smoothstep(0.5, 1.7, spacing);
+    if (fade <= 0.0) {
+        return vec3<f32>(0.0);
+    }
+    let along = dot(xz, SHORE_WIND);
+    let across = xz.y * SHORE_WIND.x - xz.x * SHORE_WIND.y;
+    // Size and bend, and how they change along and across the wind.
+    let size = noise2(vec2<f32>(along / 15.0, across / 7.0), 80u) * vec3<f32>(1.0, 1.0 / 15.0, 1.0 / 7.0);
+    let bend = noise2(vec2<f32>(along / 29.0, across / 19.0), 81u) * vec3<f32>(1.0, 1.0 / 29.0, 1.0 / 19.0);
+    let phase = (vec3<f32>(along, 1.0, 0.0) + 2.6 * size + 5.0 * bend) / 7.6;
+    let u = fract(phase.x);
+    var v = u / 0.8;
+    var shape = v * (0.35 + 0.65 * v);
+    var rate = (0.35 + 1.3 * v) / 0.8;
+    if (u >= 0.8) {
+        v = (u - 0.8) / 0.2;
+        shape = (1.0 - v) * (1.0 - 0.25 * v);
+        rate = (0.5 * v - 1.25) / 0.2;
+    }
+    let tall = 0.76 + 0.42 * size.x;
+    var relief = vec3<f32>(tall * shape, tall * rate * phase.yz + 0.42 * shape * size.yz);
+    // Wind ripples, a hand's width apart, on everything but the slip face.
+    let fine = 0.004 * (1.0 - smoothstep(0.02, 0.05, spacing)) * smoothstep(1.0, 0.94, u / 0.8);
+    if (fine > 0.0) {
+        let angle = vec3<f32>(along, 1.0, 0.0) * 52.0 + 9.0 * size + 21.0 * bend;
+        relief += fine * vec3<f32>(sin(angle.x), cos(angle.x) * angle.yz);
+    }
+    return fade * vec3<f32>(relief.x, relief.y * SHORE_WIND - relief.z * vec2<f32>(SHORE_WIND.y, -SHORE_WIND.x));
+}
+
+// One flat, tilted block of rock, seen from a point `f` off its middle.
+fn block(cell: vec2<i32>, f: vec2<f32>, salt: u32) -> vec3<f32> {
+    let own = hash_cell(cell, salt);
+    let tilt = (unit2(hash_u32(own)) - 0.5) * 0.8;
+    return vec3<f32>(unit(own) * 1.6 - 0.8 + dot(tilt, f), tilt);
+}
+
+// Blocks `a` and `b` side by side, with a crack at the joint between them.
+fn joint(a: vec3<f32>, b: vec3<f32>, f: f32, width: f32, crack: f32, axis: vec2<f32>) -> vec3<f32> {
+    let u = clamp((f - 0.5) / (2.0 * width) + 0.5, 0.0, 1.0);
+    let du = select(0.0, 0.5 / width, u > 0.0 && u < 1.0);
+    var both = mix(a, b, u);
+    let drop = b.x - a.x - 4.0 * crack * (1.0 - 2.0 * u);
+    both.x -= 4.0 * crack * u * (1.0 - u);
+    return both + vec3<f32>(0.0, axis * (du * drop));
+}
+
+fn block_column(p: vec2<f32>, column: f32, fx: f32, width: f32, crack: f32, salt: u32) -> vec3<f32> {
+    let shifted = p.y - 0.5 + unit(hash_cell(vec2<i32>(i32(column), 9999), salt));
+    let row = floor(shifted);
+    let f = vec2<f32>(fx, shifted - row);
+    let cell = vec2<i32>(i32(column), i32(row));
+    return joint(
+        block(cell, f, salt), block(cell + vec2<i32>(0, 1), f - vec2<f32>(0.0, 1.0), salt),
+        f.y, width, crack, vec2<f32>(0.0, 1.0)
+    );
+}
+
+// Rock broken along joints: tilted flat blocks, staggered like bricks.
+fn blocks(p: vec2<f32>, width: f32, crack: f32, salt: u32) -> vec3<f32> {
+    let column = floor(p.x - 0.5);
+    let fx = p.x - 0.5 - column;
+    return joint(
+        block_column(p, column, fx, width, crack, salt), block_column(p, column + 1.0, fx - 1.0, width, crack, salt),
+        fx, width, crack, vec2<f32>(1.0, 0.0)
+    );
+}
+
+const BED_DIP = vec2<f32>(0.11, -0.17);
+const BED_PAIR = 1.4;
+const BED_THIN = 0.36;
+
+// Turns a slope into ledges: jointed blocks, stepped along tilted beds.
+// `lump` is any slow noise; it keeps the joints from running dead straight.
+fn crag_relief(xz: vec2<f32>, ground: vec3<f32>, lump: f32, spacing: f32) -> vec3<f32> {
+    var h = ground;
+    // Two sets of joints, neither parallel to the other.
+    let big = 1.0 - smoothstep(5.6 * 0.22, 5.6 * 0.5, spacing);
+    if (big > 0.0) {
+        let turn = vec2<f32>(0.921061, 0.389418);
+        let q = vec2<f32>(dot(xz, turn), xz.y * turn.x - xz.x * turn.y) / 5.6 + vec2<f32>(0.35, -0.25) * lump;
+        let b = blocks(q, max(0.04, spacing / 5.6), 0.12, 84u) * 1.5 * big;
+        h += vec3<f32>(b.x, (b.y * turn - b.z * vec2<f32>(turn.y, -turn.x)) / 5.6);
+    }
+    let small = 1.0 - smoothstep(1.9 * 0.22, 1.9 * 0.5, spacing);
+    if (small > 0.0) {
+        let turn = vec2<f32>(0.540302, 0.841471);
+        let q = vec2<f32>(dot(xz, turn), xz.y * turn.x - xz.x * turn.y) / 1.9 + vec2<f32>(0.35, -0.25) * lump;
+        let b = blocks(q, max(0.04, spacing / 1.9), 0.0, 85u) * 0.42 * small;
+        h += vec3<f32>(b.x, (b.y * turn - b.z * vec2<f32>(turn.y, -turn.x)) / 1.9);
+    }
+    let bed = vec3<f32>(h.x - dot(xz, BED_DIP), h.yz - BED_DIP) / BED_PAIR;
+    let pair = floor(bed.x);
+    // Thin and thick beds take turns.
+    let thin = bed.x - pair < BED_THIN;
+    let start = select(BED_THIN, 0.0, thin);
+    let thick = select(1.0 - BED_THIN, BED_THIN, thin);
+    let step = (bed.x - pair - start) / thick;
+    // Risers get wider where samples are too far apart to catch them.
+    let riser = clamp(2.2 * spacing * length(bed.yz) / thick, 0.15, 1.0);
+    let climb = max((step - 1.0 + riser) / riser, 0.0);
+    let rate = 0.14 + select(0.0, 0.86 / riser, climb > 0.0);
+    let level = pair + start + thick * (0.14 * step + 0.86 * climb);
+    return vec3<f32>(level * BED_PAIR + dot(xz, BED_DIP), rate * BED_PAIR * bed.yz + BED_DIP);
+}
+
+// Ripples that waves leave on wet sand. They follow the contours.
+fn beach_ripples(ground: vec3<f32>, spacing: f32) -> vec3<f32> {
+    let slope = length(ground.yz);
+    let amount = 0.003 * (1.0 - smoothstep(0.02, 0.05, spacing)) * smoothstep(-1.5, -0.2, ground.x) * smoothstep(0.75, 0.35, ground.x)
+        * smoothstep(0.035, 0.065, slope) * smoothstep(0.16, 0.1, slope);
+    let angle = ground.x * 620.0;
+    return vec3<f32>(ground.x + amount * sin(angle), ground.yz * (1.0 + amount * 620.0 * cos(angle)));
 }
 
 fn wind_gust(xz: vec2<f32>) -> f32 {
@@ -407,8 +564,20 @@ fn terrain_surfel(entry: vec2<u32>, index: u32) -> Surfel {
     let jitter = unit2(hash_cell(vec2<i32>(lattice), level)) * 0.6 - 0.3;
     let xz = cell_origin(level, entry.y) + (vec2<f32>(local) + 0.5 + jitter) * spacing;
     let surface = terrain_surface(xz, spacing);
-    let normal = normalize(vec3<f32>(-surface.y, 1.0, -surface.z));
     let radius = spacing * 1.05;
+    let steep = length(surface.yz);
+    if (steep > 1.2 && shore_zones(xz, surface.x).z > 0.2) {
+        // The face of a ledge is shorter than a stretched disc: lay this one
+        // between two points of the surface instead, so that nothing sticks out.
+        let uphill = surface.yz / steep;
+        let high = terrain_surface(xz + uphill * radius, spacing).x;
+        let low = terrain_surface(xz - uphill * radius, spacing).x;
+        let along = vec3<f32>(uphill.x * radius, (high - low) * 0.5, uphill.y * radius) * 1.2;
+        let across = vec3<f32>(uphill.y, 0.0, -uphill.x) * radius * 1.2;
+        let face = normalize(cross(along, across));
+        return Surfel(vec3<f32>(xz.x, (high + low) * 0.5, xz.y), face * sign(face.y + 1.0e-6), along, across, MAT_TERRAIN | 0x80u);
+    }
+    let normal = normalize(vec3<f32>(-surface.y, 1.0, -surface.z));
     let tangent = normalize(vec3<f32>(1.0, surface.y, 0.0));
     // Coarse discs stick out of the fine relief they stand for. As shadow
     // casters they are sunk, or the ground would freckle itself.
@@ -539,23 +708,37 @@ fn grass_blade(entry: vec2<u32>, blade: u32) -> Blade {
     let size = cell_size(level);
     let cell = vec2<i32>(i32(entry.y & 0xffffu), i32(entry.y >> 16u));
     let hash = hash_u32(hash_cell(cell, 200u + level) + blade);
-    let xz = cell_origin(level, entry.y) + unit2(hash) * size;
+    var xz = cell_origin(level, entry.y) + unit2(hash) * size;
     let more = unit4(hash_u32(hash));
     let density = terrain_map(xz).w * (1.0 - 0.35 * globals.ground.z);
     if (more.x > density) {
         return Blade(vec3<f32>(0.0), 0.0, vec2<f32>(0.0), 0.0, 0u);
     }
+    let dune = smoothstep(0.1, 0.3, terrain_shore(xz).y);
+    var spread = vec2<f32>(0.0);
+    if (dune > 0.0) {
+        // Dune grass grows in tussocks of every size, with gaps in between.
+        let tussock = floor(xz / 0.7);
+        let own = unit4(hash_cell(vec2<i32>(tussock), 92u));
+        if (own.z < 0.55 * dune - 0.3 * noise2(xz * 0.31, 93u).x) {
+            return Blade(vec3<f32>(0.0), 0.0, vec2<f32>(0.0), 0.0, 0u);
+        }
+        let middle = (tussock + own.xy) * 0.7;
+        spread = (xz - middle) * 1.5 * dune;
+        xz = mix(xz, middle + (xz - middle) * mix(0.12, 0.34, own.w), dune);
+    }
     let ground = terrain_surface(xz, 0.04);
     let distance = length(vec3<f32>(xz.x, ground.x, xz.y) - globals_eye());
     let fade = 1.0 - smoothstep(0.55, 1.0, distance / globals.ground.y);
     let tuft = 0.5 + 0.5 * noise2(xz * 0.55, 90u).x;
-    let height = (0.14 + 0.34 * tuft * tuft + 0.12 * more.y) * fade * (1.0 - 0.75 * globals.ground.z)
-        // Thin turf is short turf: a lawn is a meadow with less grass on it.
-        * (0.2 + 0.8 * smoothstep(0.3, 0.8, density));
+    // Thin turf is short turf: a lawn is a meadow with less grass on it. Dune
+    // grass is thin too, but stands tall.
+    let meadow = (0.14 + 0.34 * tuft * tuft + 0.12 * more.y) * (0.2 + 0.8 * smoothstep(0.3, 0.8, density));
+    let height = mix(meadow, 0.22 + 0.4 * more.y * (0.4 + tuft), dune) * fade * (1.0 - 0.75 * globals.ground.z);
     let angle = more.z * TAU;
     let gust = wind_gust(xz);
     let lean = vec2<f32>(cos(angle), sin(angle)) * (0.25 + 0.35 * more.w)
-        + globals.wind.xy * gust * (0.75 + 0.2 * sin(globals.wind.w * 3.1 + more.x * TAU))
+        + globals.wind.xy * gust * (0.75 + 0.2 * sin(globals.wind.w * 3.1 + more.x * TAU)) + spread
         + trample(xz, ground.x);
     // Coarser cells hold the same blade count, so each blade covers more.
     let width = 0.0042 * pow(size / 0.25, 1.15);
@@ -636,7 +819,8 @@ fn grass_look(entry: vec2<u32>, index: u32) -> SurfelLook {
         }
         return SurfelLook(petal, 1.0);
     }
-    var color = grass_color(xz) * mix(0.75, 1.3, tint.y) * mix(0.55, 1.45, t);
+    let dune = smoothstep(0.1, 0.3, terrain_shore(xz).y);
+    var color = mix(grass_color(xz), vec3<f32>(0.2, 0.2, 0.085), dune) * mix(0.75, 1.3, tint.y) * mix(0.55, 1.45, t);
     color = mix(color, vec3<f32>(0.3, 0.24, 0.1), step(0.9, tint.z) * 0.7);
     return SurfelLook(color, mix(0.3, 1.0, t));
 }

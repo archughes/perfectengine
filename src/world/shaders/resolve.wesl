@@ -8,7 +8,7 @@ import super::common::{
 };
 import super::scene::{
     globals, view, fetch_surfel, accept_spare_lanes, entry_footprint, asset_look, grass_look, grass_color,
-    terrain_surface, terrain_map, PROCEDURAL, KIND_TERRAIN, KIND_LEAVES, KIND_SNOW,
+    terrain_surface, terrain_surfel, terrain_map, shore_zones, BED_DIP, BED_PAIR, BED_THIN, PROCEDURAL, KIND_TERRAIN, KIND_LEAVES, KIND_SNOW,
     sea_rest, sea_point, leaf_look, SurfelLook, previous_position, instances,
 };
 
@@ -33,27 +33,37 @@ struct Ground {
 
 fn ground_material(p: vec3<f32>, normal: vec3<f32>, spacing: f32) -> Ground {
     let maps = terrain_map(p.xz);
+    let zones = shore_zones(p.xz, p.y);
     let broad = fbm2(p.xz * 0.11, 3, 50u);
-    let fine = fbm2(p.xz * 1.7, 3, 51u) * (1.0 - smoothstep(0.2, 0.8, spacing));
-    let grit = noise2(p.xz * 23.0, 52u).x * (1.0 - smoothstep(0.01, 0.05, spacing));
+    // Upright faces need noise that changes with height too.
+    let q = p.xz + select(vec2<f32>(0.0), vec2<f32>(0.83, -0.71) * p.y, zones.z > 0.3);
+    let fine = fbm2(q * 1.7, 3, 51u) * (1.0 - smoothstep(0.2, 0.8, spacing));
+    let grit = noise2(q * 23.0, 52u).x * (1.0 - smoothstep(0.01, 0.05, spacing));
     let soil = vec3<f32>(0.105, 0.068, 0.04);
     let litter = vec3<f32>(0.13, 0.082, 0.038);
     var color = mix(soil, litter, clamp(0.5 + broad + 0.6 * fine, 0.0, 1.0));
     let forest = maps.z;
-    let turf = smoothstep(0.12, 0.5, maps.w + 0.25 * fine - 0.35 * forest * smoothstep(-0.2, 0.3, broad));
+    let turf = smoothstep(0.12, 0.5, maps.w + 0.25 * fine - 0.35 * forest * smoothstep(-0.2, 0.3, broad)) * (1.0 - zones.x);
     color = mix(color, grass_color(p.xz) * 0.85, turf);
-    let sand = smoothstep(3.4, 1.3, p.y + broad * 1.6 + fine * 0.5);
-    let ripples = 0.5 + 0.5 * sin(p.x * 9.0 + p.z * 5.0 + broad * 14.0);
-    color = mix(color, vec3<f32>(0.42, 0.34, 0.22) * (0.88 + 0.12 * ripples), sand);
+    let sand = max(smoothstep(3.4, 1.3, p.y + broad * 1.6 + fine * 0.5), zones.x);
+    // Dry sand is paler; dark grains gather in long faint streaks.
+    let dry = smoothstep(0.9, 1.7, p.y + 0.3 * broad);
+    color = mix(color, mix(vec3<f32>(0.4, 0.325, 0.215), vec3<f32>(0.5, 0.42, 0.29), dry) * (0.95 + 0.09 * broad + 0.05 * fine), sand);
     // Bare rock wherever soil cannot rest, with horizontal strata.
     let steep = 1.0 - normal.y;
-    let cliff = smoothstep(0.2, 0.36, steep + 0.12 * broad + 0.07 * fine);
+    let cliff = smoothstep(0.2, 0.36, steep + 0.12 * broad + 0.07 * fine) * (1.0 - zones.x);
     let strata = 0.5 + 0.5 * noise2(vec2<f32>(p.y * 0.55 + broad * 3.0, p.y * 0.08), 53u).x;
     let stone = mix(vec3<f32>(0.13, 0.12, 0.11), vec3<f32>(0.27, 0.24, 0.205), strata) * (1.0 + 0.5 * fine);
     let alpine = smoothstep(95.0, 165.0, p.y + broad * 30.0);
     color = mix(color, stone, max(cliff, alpine * 0.9));
+    if (zones.z > 0.0) {
+        color = mix(color, bedded_stone(p, broad, fine), smoothstep(0.15, 0.6, zones.z + 0.2 * fine));
+    }
+    color *= 1.0 + 0.35 * grit * (1.0 - 0.6 * zones.x);
+    if (zones.x > 0.3) {
+        color = drift_line(p, color, zones.x * (1.0 - zones.y), broad, spacing);
+    }
     color = pooled_rock(globals.pools, p, color, spacing);
-    color *= 1.0 + 0.35 * grit;
     let fallen = globals.season.x * smoothstep(0.15, 0.6, forest + 0.35 * broad) * (1.0 - cliff) * (1.0 - sand);
     if (fallen > 0.01) {
         color = leaf_carpet(p.xz, color, fallen, spacing);
@@ -62,6 +72,68 @@ fn ground_material(p: vec3<f32>, normal: vec3<f32>, spacing: f32) -> Ground {
     let wetness = max(smoothstep(0.35, 0.8, maps.x) * 0.7, smoothstep(1.1, 0.25, p.y));
     color *= 1.0 - 0.5 * wetness;
     return Ground(color, wetness);
+}
+
+// Coastal rock: every bed has its own tone, and life sorts itself by height.
+fn bedded_stone(p: vec3<f32>, broad: f32, fine: f32) -> vec3<f32> {
+    let bed = (p.y - dot(p.xz, BED_DIP)) / BED_PAIR;
+    let own = unit4(hash_cell(vec2<i32>(i32(floor(bed)), i32(fract(bed) < BED_THIN)), 54u));
+    let grain = noise2(vec2<f32>(bed * 17.0, dot(p.xz, vec2<f32>(0.23, 0.31))), 55u).x;
+    var stone = mix(vec3<f32>(0.17, 0.155, 0.14), vec3<f32>(0.34, 0.3, 0.245), own.x) * (1.0 + 0.16 * grain + 0.45 * fine + 0.15 * broad);
+    stone *= mix(vec3<f32>(1.0), vec3<f32>(1.08, 0.96, 0.84), own.y);
+    // Yellow lichen above the spray, a dark band where only the highest waves
+    // reach, then barnacles, then weed.
+    stone = mix(stone, vec3<f32>(0.36, 0.24, 0.06), 0.55 * smoothstep(0.16, 0.42, fine + 0.3 * broad) * smoothstep(1.9, 3.0, p.y));
+    return tidal_stone(p, stone, broad, fine);
+}
+
+fn tidal_stone(p: vec3<f32>, stone: vec3<f32>, broad: f32, fine: f32) -> vec3<f32> {
+    let level = p.y + 0.35 * broad + 0.3 * fine;
+    var color = stone * (1.0 - 0.45 * smoothstep(2.0, 1.4, level));
+    let speckle = noise2(p.xz * 9.0 + p.y * vec2<f32>(7.0, -5.0), 56u).x;
+    color = mix(color, vec3<f32>(0.4, 0.385, 0.33), 0.6 * smoothstep(0.0, 0.6, speckle) * smoothstep(1.3, 0.95, level) * smoothstep(0.15, 0.5, level));
+    return mix(color, mix(vec3<f32>(0.05, 0.042, 0.014), vec3<f32>(0.055, 0.085, 0.02), 0.5 + 0.5 * speckle),
+        0.8 * smoothstep(0.5, 0.1, level) * smoothstep(-0.25, 0.15, fine + 0.3 * broad));
+}
+
+// What the last high tide left behind: weed, pebbles and bits of shell in a
+// wandering line, and a few strays elsewhere.
+fn drift_line(p: vec3<f32>, sand: vec3<f32>, amount: f32, broad: f32, spacing: f32) -> vec3<f32> {
+    let above = p.y - 0.85 - 0.12 * broad;
+    let line = amount * exp(-above * above * 260.0);
+    let share = line * 0.55 + 0.02 * amount * smoothstep(-0.7, 0.0, above) * smoothstep(1.2, 0.2, above);
+    let average = mix(sand, vec3<f32>(0.12, 0.1, 0.06), share * 0.55);
+    let sharp = 1.0 - smoothstep(0.012, 0.04, spacing);
+    if (sharp <= 0.0 || share < 0.004) {
+        return average;
+    }
+    var color = sand * (1.0 - 0.2 * line);
+    for (var layer = 0u; layer < 2u; layer++) {
+        let q = p.xz / 0.075 + vec2<f32>(0.37, 0.71) * f32(layer);
+        let cell = floor(q);
+        let vary = unit4(hash_cell(vec2<i32>(cell), 150u + layer));
+        if (vary.x > share) {
+            continue;
+        }
+        let angle = vary.y * TAU;
+        let kind = fract(vary.y * 7.0 + vary.z);
+        let d = q - cell - 0.5 - (vary.zw - 0.5) * 0.3;
+        let long = dot(d, vec2<f32>(cos(angle), sin(angle)));
+        let wide = dot(d, vec2<f32>(-sin(angle), cos(angle))) / select(0.8, 0.28, kind < 0.45);
+        let edge = 1.0 - length(vec2<f32>(long, wide)) / (0.2 + 0.24 * vary.w);
+        if (edge > 0.0) {
+            var piece = vec3<f32>(0.055, 0.04, 0.015);
+            if (kind > 0.8) {
+                piece = vec3<f32>(0.68, 0.6, 0.5);
+            } else if (kind > 0.45) {
+                piece = mix(vec3<f32>(0.12, 0.115, 0.11), vec3<f32>(0.33, 0.27, 0.22), vary.w);
+            }
+            color = piece * (0.7 + 0.5 * smoothstep(0.0, 0.6, edge));
+        } else if (edge > -0.3) {
+            color *= 0.8;
+        }
+    }
+    return mix(average, color, sharp);
 }
 
 // Autumn leaves lying about: two layers of little almond shapes, melting into
@@ -132,6 +204,11 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
         let spacing = distance / view.size.z;
         let surface = terrain_surface(position.xz, spacing);
         normal = normalize(vec3<f32>(-surface.y, 1.0, -surface.z));
+        if (shore_zones(position.xz, position.y).z > 0.3) {
+            // On a sheer face the height field cannot tell where the pixel is;
+            // the surfel that drew it can.
+            normal = normalize(terrain_surfel(entry, lane).normal + 0.25 * normal);
+        }
         let ground = ground_material(position, normal, spacing);
         color = ground.color;
         wetness = ground.wetness;
@@ -161,6 +238,12 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
             }
             color = look.color;
             ao = look.ao;
+            if (material == MAT_ROCK && !moving && position.y < 2.6) {
+                // Boulders and stacks wear the same bands as the ground.
+                color = tidal_stone(position, color, fbm2(position.xz * 0.11, 3, 50u), fbm2(position.xz * 1.7, 3, 51u));
+                wetness = smoothstep(1.1, 0.25, position.y);
+                color *= 1.0 - 0.5 * wetness;
+            }
             if (material == MAT_GLOW && (entry.x & PROCEDURAL) == 0u && (instances[entry.x].flags & INSTANCE_CUT) != 0u) {
                 // A lantern in two pieces has gone out.
                 material = MAT_SOLID;

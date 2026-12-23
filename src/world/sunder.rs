@@ -119,7 +119,7 @@ impl Piece {
 
     /// The strongest contact of a support sphere: (depth, normal).
     fn contact(&self, p: Vec3, radius: f32, key: usize, terrain: &Terrain, colliders: &Colliders) -> (f32, Vec3) {
-        let (height, gx, gz) = terrain.sample(p.x, p.z);
+        let (height, gx, gz) = terrain.surface(p.x, p.z);
         let up = Vec3::new(-gx, 1.0, -gz).normalized_or(UP);
         let ground = ((height - p.y) * up.y + radius, up);
         if self.chip {
@@ -395,7 +395,7 @@ impl Sunder {
                 kind = Substance::Wood;
                 normal = lift(normal);
             }
-            (Shape::Field(_), _) => normal = lift(normal),
+            (Shape::Field(_) | Shape::Crag(_), _) => normal = lift(normal),
             (Shape::Star { .. }, _) if normal.y < 0.0 => normal = -normal,
             _ => {}
         }

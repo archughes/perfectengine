@@ -10,7 +10,7 @@ use super::clouds;
 use super::collide::{Colliders, Limb, Shape};
 use super::hero::{self, Hero, Tea};
 use super::noise::Rng;
-use super::scatter::{plant, Instance, Palette};
+use super::scatter::{dress_shore, plant, Instance, Palette};
 use super::sunder::{Sunder, CAP_SURFELS, MAX_CAPS, MAX_CUTS};
 use super::terrain::Terrain;
 use super::tree::{Skeleton, Species};
@@ -285,6 +285,8 @@ impl World {
             Pavilion,
             Border(u64),
             Round,
+            Crag(f32, f32),
+            Wrack(u64),
         }
         enum Made {
             Terrain(Box<Terrain>),
@@ -300,6 +302,9 @@ impl World {
             jobs.extend((0..variants).map(|variant| Job::Tree(species, seed * 31 + variant)));
         }
         jobs.extend((0..4).map(|variant| Job::Rock(seed * 17 + variant)));
+        // Half width and height, in the order `Palette::crag` names them.
+        jobs.extend([(1.5, 4.4), (1.9, 3.0), (2.3, 1.6), (0.85, 0.8), (0.7, 1.1)].map(|(reach, height)| Job::Crag(reach, height)));
+        jobs.extend((0..3).map(Job::Wrack));
         let pot = std::sync::OnceLock::new();
         let made = parallel_map(&jobs, |job| -> Result<Made, String> {
             Ok(match job {
@@ -322,6 +327,12 @@ impl World {
                     Made::Asset(SurfelAsset::build("lantern", props::lantern()), Some(Shape::Limbs(vec![post])))
                 }
                 Job::Border(seed) => Made::Asset(SurfelAsset::build("border", props::flower_border(*seed)), None),
+                Job::Crag(reach, height) => {
+                    let own = seed * 13 + (reach * 100.0) as u64;
+                    let crag = props::Crag::new(own, *reach, *height);
+                    Made::Asset(SurfelAsset::build("crag", crag.skin(own, 0.018 + 0.012 * reach)), Some(Shape::Crag(crag)))
+                }
+                Job::Wrack(seed) => Made::Asset(SurfelAsset::build("wrack", props::wrack(*seed)), None),
                 Job::Round => Made::Asset(SurfelAsset::build("round bed", props::flower_round(5)), None),
                 Job::Pavilion => Made::Asset(
                     SurfelAsset::build("pavilion", props::pavilion()),
@@ -372,6 +383,8 @@ impl World {
                 "cypress" => palette.cypress.push(root),
                 "beech" => palette.beech.push(root),
                 "ancient" => palette.ancient.push(root),
+                "crag" => palette.crag.push(root),
+                "wrack" => palette.wrack.push(root),
                 "border" => borders.push(root),
                 name => {
                     landmark.insert(name.to_owned(), root);
@@ -379,6 +392,7 @@ impl World {
             }
         }
         world.instances = plant(&world.terrain, &palette, seed, 4.4, (glade, 24.0));
+        world.instances.extend(dress_shore(&world.terrain, &palette, seed));
         tidepool::dress(&mut world, seed);
 
         // Downhill from the glade is the view worth framing.

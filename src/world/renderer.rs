@@ -1307,8 +1307,8 @@ fn upload_scene(
         wgpu::TextureUsages::TEXTURE_BINDING, Some(bytemuck::cast_slice(&terrain.hermite)),
     );
     let maps = gpu.texture(
-        "Terrain Maps", [resolution, resolution, 1], wgpu::TextureFormat::Rgba8Unorm,
-        wgpu::TextureUsages::TEXTURE_BINDING, Some(bytemuck::cast_slice(&terrain.maps)),
+        "Terrain Maps", [resolution, resolution * 2, 1], wgpu::TextureFormat::Rgba8Unorm,
+        wgpu::TextureUsages::TEXTURE_BINDING, Some(bytemuck::cast_slice(&[&terrain.maps[..], &terrain.shore[..]].concat())),
     );
     let view_slot = wgpu::BindingResource::Buffer(wgpu::BufferBinding {
         buffer: views,
@@ -1591,6 +1591,65 @@ mod tests {
                 .validate(&module)
                 .unwrap_or_else(|error| panic!("{name}: {}", error.emit_to_string(source)));
         }
+    }
+
+    /// Feet stand on `Terrain::surface`; the shaders draw `terrain_surface`.
+    #[test]
+    fn collision_ground_is_the_ground_that_is_drawn() {
+        use crate::world::{noise::Rng, scenes::Scene, terrain::Terrain};
+        let Ok(gpu) = async_std::task::block_on(Gpu::new(&Gpu::instance(), None, false)) else {
+            println!("SKIPPED: no Vulkan device");
+            return;
+        };
+        let mut world = World::build(&Scene::Stress(1), 3).unwrap();
+        world.terrain = Terrain::generate(7, 512, 1024.0);
+        let source = include_wesl!("world_resolve");
+        let name = source
+            .split("fn ")
+            .find_map(|part| part.split('(').next().filter(|name| name.ends_with("terrain_surface")))
+            .unwrap();
+        let probe = format!(
+            "{source}\n@group(1) @binding(0) var<storage, read_write> probes: array<vec4<f32>>;
+            @compute @workgroup_size(64) fn probe(@builtin(global_invocation_id) id: vec3<u32>) {{
+                probes[id.x] = vec4<f32>({name}(probes[id.x].xy, 0.0), 0.0);
+            }}"
+        );
+        let mut renderer = WorldRenderer::new(gpu, &world, 64, 64, Quality::default()).unwrap();
+        let encoder = renderer.render(&world.camera, &Environment::default(), &Live::default(), false);
+        renderer.submit(encoder);
+
+        // Where the coast is; the noise inland is older than this test.
+        let mut rng = Rng::new(1);
+        let mut points: Vec<[f32; 4]> = Vec::new();
+        while points.len() < 64 * 200 {
+            let (x, z) = (rng.signed() * 500.0, rng.signed() * 500.0);
+            let height = world.terrain.height(x, z);
+            if world.terrain.zones(x, z, height)[..3].iter().any(|zone| *zone > 0.0) {
+                points.push([x, z, 0.0, 0.0]);
+            }
+        }
+        let gpu = &renderer.gpu;
+        let size = size_of_val(&points[..]) as u64;
+        let buffer = gpu.buffer("Probes", size, wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::COPY_SRC);
+        gpu.queue.write_buffer(&buffer, 0, bytemuck::cast_slice(&points));
+        let layout = gpu.layout("Probes", &[Slot::ReadWrite]);
+        let kernel = gpu.kernel(&gpu.module("Probe", &probe), "probe", &[&create_layouts(gpu).scene, &layout]);
+        let group = gpu.bind("Probes", &layout, &[(0, buffer.as_entire_binding())]);
+        let staging = gpu.buffer("Probe Readback", size, wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST);
+        let mut encoder = gpu.device.create_command_encoder(&Default::default());
+        dispatch(&mut encoder, "Probe", &kernel, &[(&renderer.scene.bind_group, &[0]), (&group, &[])], [200, 1]);
+        encoder.copy_buffer_to_buffer(&buffer, 0, &staging, 0, size);
+        gpu.queue.submit(Some(encoder.finish()));
+        staging.slice(..).map_async(wgpu::MapMode::Read, |result| result.unwrap());
+        renderer.wait();
+        let mapped = staging.slice(..).get_mapped_range();
+        let drawn: &[[f32; 4]] = bytemuck::cast_slice(&mapped);
+        let mut errors: Vec<f32> = points.iter().zip(drawn).map(|(p, q)| (world.terrain.surface(p[0], p[1]).0 - q[0]).abs()).collect();
+        errors.sort_by(f32::total_cmp);
+        let part = |share: f32| errors[(errors.len() as f32 * share) as usize];
+        println!("half within {}, 99% within {}, worst {}", part(0.5), part(0.99), part(0.9999));
+        // On the very edge of a ledge rounding decides which side a point is on.
+        assert!(part(0.99) < 0.02, "99% within {}", part(0.99));
     }
 
     #[test]
