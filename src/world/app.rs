@@ -36,7 +36,7 @@ Camera
   at=x,y,z  look=x,y,z  fov=62  orbit=a..b (degrees around the look point)
 Character
   hero=on|off       show the character in headless images (always there in the window)
-  study=walk|run|sprint|jump|slash|face|rest
+  study=walk|run|sprint|jump|slash|face|rest  (at= and look= say where)
                       film her moving, up close: with frames=N movie=DIR;
                     view it from orbit=degrees
   tour=a..b         film the scripted tour between two moments (seconds):
@@ -434,6 +434,12 @@ fn film_study(options: &Options, world: &World, renderer: &mut WorldRenderer, mo
     std::fs::create_dir_all(directory).map_err(|error| format!("{}: {error}", directory.display()))?;
     let mut play = Play::new(world);
     play.player.sea = options.environment(0.0, 0.0).sea_level();
+    if let Some(at) = options.position {
+        play.player.position = Vec3::new(at.x, world.terrain.height(at.x, at.z).max(play.player.sea - 1.2), at.z);
+        if let Some(look) = options.look {
+            play.face((look.x - at.x).atan2(at.z - look.z), world);
+        }
+    }
     let moving = |walk: bool, sprint: bool| Controls { forward: 1.0, stroll: walk, sprint, ..Controls::default() };
     const LEAD: u32 = 90;
     for step in 0..LEAD + options.frames * 2 {

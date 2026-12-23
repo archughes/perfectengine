@@ -141,6 +141,12 @@ impl Play {
     }
 
     /// Advances everything by one frame and returns the follow camera's view.
+    /// Turns the character, and the camera behind her, to a compass heading.
+    pub fn face(&mut self, heading: f32, world: &World) {
+        self.player.heading = heading;
+        self.follow = Follow::new(&self.player, heading, world.camera.fov);
+    }
+
     pub fn update(&mut self, dt: f32, controls: &Controls, world: &World) -> Camera {
         self.warmth = (self.warmth - dt).max(0.0);
         self.player.vigour = 1.0 + 0.25 * smoothstep(0.0, 4.0, self.warmth);
