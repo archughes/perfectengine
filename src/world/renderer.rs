@@ -21,6 +21,7 @@ use super::asset::SurfelAsset;
 use super::camera::Camera;
 use super::clouds;
 use super::gpu::{Gpu, Slot};
+use super::heavens;
 use super::holes::{self, Hole};
 use super::scatter::Instance;
 use super::scenes::{AssetSlot, World};
@@ -37,7 +38,7 @@ pub const MAX_LIGHTS: usize = 48;
 /// Moving instances per frame, not counting clouds.
 pub const MAX_PARTS: usize = 640;
 /// Moving instances per frame; matches LIVE_CAPACITY in common.wesl.
-pub const MAX_LIVE: usize = 1088;
+pub const MAX_LIVE: usize = 1280;
 const VIEW_ORTHO: u32 = 1;
 const VIEW_GRASS: u32 = 2;
 const VIEW_SWEEP: u32 = 4;
@@ -92,6 +93,8 @@ struct GlobalUniform {
     wake: [f32; 4],
     drift: [f32; 4],
     shock: [f32; 4],
+    moon: [f32; 4],
+    stars: [f32; 4],
     bound_levels: [[u32; 4]; 3],
     hzb_levels: [[u32; 4]; HZB_LEVELS],
     lights: [[f32; 4]; MAX_LIGHTS],
@@ -113,6 +116,8 @@ pub struct Environment {
     pub hour: f32,
     /// 0 midsummer, 1 autumn, 2 midwinter, 3 spring, wrapping at 4.
     pub season: f32,
+    /// Whole days gone by: they move the moon through its phases.
+    pub day: f32,
     pub wind: f32,
     pub wind_heading: f32,
     pub cloudiness: f32,
@@ -127,6 +132,7 @@ impl Default for Environment {
         Self {
             hour: 16.4,
             season: 0.0,
+            day: 0.0,
             wind: 0.45,
             wind_heading: 0.7,
             cloudiness: 0.55,
@@ -284,6 +290,7 @@ struct SceneBuffers {
     bind_group: wgpu::BindGroup,
     scenery: u32,
     clouds: clouds::Shapes,
+    heavens: heavens::Bodies,
     root_tiles: u32,
     terrain: [f32; 4],
     smallest_cell: f32,
@@ -645,8 +652,8 @@ impl WorldRenderer {
     }
 
     /// Uploads whatever moves, and last frame's copy of it for motion vectors.
-    fn write_parts(&mut self, parts: &[Instance], clouds: Vec<Instance>) {
-        let current = &parts[..parts.len().min(MAX_PARTS)];
+    fn write_parts(&mut self, parts: &[Instance], bodies: &[Instance], clouds: Vec<Instance>) {
+        let current = &[&parts[..parts.len().min(MAX_PARTS)], bodies].concat()[..];
         // Slots can change hands when pieces come and go.
         let mut before: Vec<Instance> = current
             .iter()
@@ -671,11 +678,12 @@ impl WorldRenderer {
     }
 
     fn write_uniforms(&mut self, camera: &Camera, environment: &Environment, live: &Live, bgra: bool) {
+        let bodies = heavens::bodies(&self.scene.heavens, environment, camera.position);
         let mut sky = clouds::drifting(&self.scene.clouds, environment, camera.position);
         let vapour = holes::vapour(&self.scene.clouds, &sky, camera.position);
         let trail = &live.holes[..live.holes.len().min(holes::MAX_POINTS)];
         holes::fill(&self.scene.clouds, &mut sky, camera.position, trail);
-        self.write_parts(&live.parts, sky);
+        self.write_parts(&live.parts, &bodies, sky);
         let (width, height) = (self.targets.width as f32, self.targets.height as f32);
         let (right, up, forward) = camera.basis();
         let focal = height * 0.5 / (camera.fov * 0.5).tan();
@@ -708,17 +716,9 @@ impl WorldRenderer {
         view.jitter[3] = previous.jitter[1];
 
         let sun = environment.sun_direction();
-        let night = super::noise::smoothstep(0.02, -0.13, sun.y);
-        // One directional light: the sun, handing over to the moon after dusk.
-        let (light, color) = if sun.y > -0.06 {
-            let air = 1.0 / (sun.y.max(0.0) + 0.045);
-            let fade = super::noise::smoothstep(-0.05, 0.035, sun.y);
-            let channel = |k: f32| 21.0 * (-k * air).exp() * fade;
-            (sun, [channel(0.055), channel(0.105), channel(0.215)])
-        } else {
-            let moon = Vec3::new(-sun.x * 0.55 + 0.25, (-sun.y).max(0.0) + 0.42, -sun.z * 0.7).normalized_or(sun);
-            (moon, [0.075 * night, 0.1 * night, 0.15 * night])
-        };
+        let night = heavens::night(environment);
+        let (light, color) = heavens::key_light(environment);
+        let moon = heavens::moon_direction(environment);
         let look = environment.season_look();
         // The disturbed air trails behind the character and calms down.
         let elapsed = (environment.time - self.time).clamp(0.0, 0.1);
@@ -739,12 +739,7 @@ impl WorldRenderer {
         let drift = clouds::drift(0, environment) * elapsed;
         let global = GlobalUniform {
             light_direction: xyzw(light, 0.0),
-            light_color: {
-                // The same reddening the sky shader applies to a low sun.
-                let high = if sun.y > 0.0 { super::noise::smoothstep(-0.02, 0.36, sun.y) } else { 1.0 };
-                let warm = [1.0, 0.62 + 0.38 * high, 0.3 + 0.7 * high];
-                [color[0] * warm[0], color[1] * warm[1], color[2] * warm[2], 0.0]
-            },
+            light_color: [color[0], color[1], color[2], 0.0],
             sun_direction: xyzw(sun, night),
             wind: [cos, sin, environment.wind, environment.time],
             terrain: self.scene.terrain,
@@ -755,6 +750,8 @@ impl WorldRenderer {
             wake: self.wake,
             drift: [elapsed, self.snow_cells as f32, 0.0, 0.0],
             shock: live.shock.unwrap_or([0.0, 1.0e6, 0.0, 0.0]),
+            moon: xyzw(moon, heavens::moonlight(environment)),
+            stars: heavens::turn(environment),
             bound_levels: self.scene.bound_levels,
             hzb_levels: self.targets.hzb_levels,
             lights: std::array::from_fn(|index| live.lights.get(index).copied().unwrap_or([0.0; 4])),
@@ -1400,6 +1397,7 @@ fn upload_scene(
         bind_group,
         scenery: world.instances.len() as u32,
         clouds: world.clouds.clone(),
+        heavens: world.heavens.clone(),
         root_tiles: tiles * tiles,
         terrain: [terrain.size, terrain.texel(), resolution as f32, terrain.root_tile()],
         smallest_cell: terrain.smallest_cell(),
@@ -1613,7 +1611,7 @@ mod tests {
         assert_eq!(size_of::<ViewUniform>(), 13 * 16);
         assert_eq!(offset_of!(ViewUniform, size), 8 * 16);
         assert_eq!(offset_of!(ViewUniform, flags), 12 * 16);
-        assert_eq!(size_of::<GlobalUniform>(), (12 + 3 + HZB_LEVELS + MAX_LIGHTS + tidepool::MAX_POOLS + 4 + 2 + 3 * holes::MAX_POINTS) * 16);
+        assert_eq!(size_of::<GlobalUniform>(), (14 + 3 + HZB_LEVELS + MAX_LIGHTS + tidepool::MAX_POOLS + 4 + 2 + 3 * holes::MAX_POINTS) * 16);
         assert!(size_of::<ViewUniform>() as u64 <= UNIFORM_STRIDE);
     }
 

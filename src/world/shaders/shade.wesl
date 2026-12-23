@@ -4,11 +4,12 @@
 
 import super::common::{
     in_hull,
-    MATERIAL_MOVING, MAT_METAL, MAT_SILK, MAT_PLASMA, MAT_CLOUD,
+    MATERIAL_MOVING, MAT_METAL, MAT_SILK, MAT_PLASMA, MAT_CLOUD, MAT_MOON, MAT_STAR,
     View, Globals, NEAR, PI, TAU, MAT_LEAF, MAT_NEEDLE, MAT_PETAL, MAT_GRASS, MAT_GLOW, MAT_TERRAIN, MAT_ROCK,
-    pixel_ray, oct_decode, screen_noise, luminance, hash_u32, unit, unit2, noise2, fbm2, to_view, to_previous_view, swell,
+    pixel_ray, oct_decode, screen_noise, luminance, hash_u32, unit, unit2, noise2, fbm2, to_view, to_previous_view, swell, rotate,
 };
 import super::sky::lut_uv;
+import super::heavens::{light_point, galaxy, SKY_METEOR};
 import super::tidepool::{pool_calm, pool_level};
 
 @group(0) @binding(0) var<uniform> globals: Globals;
@@ -115,11 +116,8 @@ fn cloud_shadow(p: vec3<f32>) -> f32 {
     return mix(1.0, 0.1 + 0.9 * lit, smoothstep(0.03, 0.2, l.y) * smoothstep(5.0, 40.0, inside));
 }
 
-// Vapour: light wanders about inside it, so shading is soft and the edges
-// facing the sun glow.
-fn light_cloud(s: Surface) -> vec3<f32> {
-    let l = globals.light_direction.xyz;
-    let direction = normalize(s.position - view.position.xyz);
+// Light of the sun or the moon, `power` strong and towards `l`, on a puff.
+fn cloud_light(s: Surface, l: vec3<f32>, power: vec3<f32>, direction: vec3<f32>) -> vec3<f32> {
     let thin = s.albedo.r;
     let ice = s.albedo.b;
     // Close by the puffs show some grain, which drifts along with them.
@@ -131,17 +129,49 @@ fn light_cloud(s: Surface) -> vec3<f32> {
     }
     // Starting a little way out, or every puff would shade itself.
     let open = mix(cloud_shadow(s.position + l * 110.0), 1.0, max(ice, 0.6 * thin));
-    let wrapped = mix(smoothstep(-0.7, 1.0, dot(s.normal, l)), 0.7, ice);
+    // A sun on the horizon shines in under the clouds and sets their undersides
+    // alight, which are the shady side at any other hour.
+    let low = smoothstep(0.24, 0.0, l.y);
+    let under = low * smoothstep(0.25, -0.6, s.normal.y);
+    let side = smoothstep(-0.7, 1.0, dot(s.normal, l));
+    let wrapped = mix(max(side, under * (0.35 + 0.5 * side)), 0.7, ice);
+    let ao = mix(s.ao, 1.0, 0.75 * under);
     let toward = dot(direction, l);
     let forward = 0.1 / pow(1.3 - 1.2 * toward, 1.5);
     let edge = pow(1.0 - abs(dot(s.normal, direction)), 3.0);
     // Next to nothing reaches the bottom of a hole.
-    let direct = 0.36 * wrapped * open * grain * mix(0.45, 1.0, s.ao) * smoothstep(-0.05, 0.09, s.ao) + 0.035 * s.ao
-        + forward * mix(0.025 + 0.6 * edge, 0.9, thin * thin) * mix(0.4, 1.0, open);
+    let direct = 0.36 * wrapped * open * grain * mix(0.45, 1.0, ao) * smoothstep(-0.05, 0.09, s.ao) + 0.035 * s.ao
+        + forward * mix(0.025 + 0.48 * edge, 0.9, thin * thin) * mix(0.4, 1.0, open);
+    // Thin cloud wears a corona close around the light, and ice a faint ring.
+    let ring = (toward - 0.924) / 0.007;
+    let halo = thin * (0.9 * exp((toward - 1.0) * 700.0) + 0.05 * ice * exp(-ring * ring));
+    return power * (direct + halo);
+}
+
+// Vapour: light wanders about inside it, so shading is soft and the edges
+// facing the sun glow.
+fn light_cloud(s: Surface) -> vec3<f32> {
+    let direction = normalize(s.position - view.position.xyz);
     // From up there the ground is as blue as the distance.
     let below = ambient[2].rgb * 0.5 + ambient[3].rgb * 0.3;
-    let around = mix(ambient_light(s.normal) / PI, below, smoothstep(0.3, -0.7, s.normal.y)) * mix(0.45, 1.05, s.ao) * mix(0.45, 1.0, smoothstep(0.0, 0.09, s.ao));
-    return globals.light_color.rgb * direct + around;
+    var light = mix(ambient_light(s.normal) / PI, below, smoothstep(0.3, -0.7, s.normal.y)) * mix(0.45, 1.05, s.ao)
+        * mix(0.45, 1.0, smoothstep(0.0, 0.09, s.ao));
+    let sun = globals.sun_direction.xyz;
+    if (sun.y > 0.2) {
+        return light + cloud_light(s, sun, globals.light_color.rgb, direction);
+    }
+    if (sun.y > -0.1) {
+        // The higher they are, the longer they still see the sun: it leaves the
+        // heaps first and the streaks of ice last.
+        let height = sun.y + sqrt(max(s.position.y, 0.0) * 3.1e-7);
+        let rose = vec3<f32>(0.0, 0.02, 0.1) * smoothstep(0.08, -0.02, height);
+        let power = sunlight(height) * (1.0 - 0.72 * dullness());
+        light += cloud_light(s, sun, (power + rose * power.r) * mix(0.22, 0.95, smoothstep(-0.03, 0.2, height)), direction);
+    }
+    if (sun.y <= -0.06) {
+        light += cloud_light(s, globals.light_direction.xyz, globals.light_color.rgb * 1.3, direction);
+    }
+    return light;
 }
 
 // How far a point is from the nearest hole in the clouds, in radii.
@@ -182,44 +212,79 @@ fn sky_radiance(direction: vec3<f32>) -> vec3<f32> {
     return textureSampleLevel(sky_lut, linear_clamp, lut_uv(d, globals.sun_direction.xyz), 0.0).rgb;
 }
 
+// What shines through from beyond the air: the sun's disc and the glare around
+// it, the moon's halo, and the band of the galaxy.
 fn celestial(direction: vec3<f32>) -> vec3<f32> {
     var color = vec3<f32>(0.0);
-    let l = globals.light_direction.xyz;
-    let cosine = dot(direction, l);
+    let sun = globals.sun_direction.xyz;
     let night = globals.sun_direction.w;
-    // The sun is drawn twice its true size, with a darkened limb, inside an
-    // aureole that swells and reddens as it sinks into thicker air.
-    let low = 1.0 - smoothstep(0.02, 0.35, l.y);
-    let separation = sqrt(max(2.0 - 2.0 * cosine, 0.0));
-    if (cosine > 0.0) {
-        let size = mix(0.0105, 0.019, night);
-        let rim = clamp(separation / size, 0.0, 1.0);
-        var disc = smoothstep(1.0, 0.94, separation / size) * mix(1.0, 0.45, 1.0 - sqrt(1.0 - rim * rim * 0.98)) * mix(60.0, 26.0, night);
-        if (night > 0.5 && separation < size) {
-            // Seas on the moon.
-            let side = normalize(cross(l, vec3<f32>(0.0, 1.0, 0.0)));
-            let face = vec2<f32>(dot(direction, side), dot(direction, cross(side, l))) / size;
-            disc *= 0.62 + 0.38 * smoothstep(-0.25, 0.2, fbm2(face * 1.7 + 3.0, 4, 91u));
-        }
+    let separation = sqrt(max(2.0 - 2.0 * dot(direction, sun), 0.0));
+    if (night < 1.0 && separation < 1.4) {
+        // The sun is drawn twice its true size, with a darkened limb, inside an
+        // aureole that swells and reddens as it sinks into thicker air.
+        let low = 1.0 - smoothstep(0.02, 0.35, sun.y);
+        let rim = clamp(separation / 0.0105, 0.0, 1.0);
+        let disc = smoothstep(1.0, 0.94, separation / 0.0105) * mix(1.0, 0.45, 1.0 - sqrt(1.0 - rim * rim * 0.98)) * 60.0;
         let wide = exp(-separation * mix(11.0, 6.0, low)) * mix(0.012, 0.03, low);
         let tight = exp(-separation * separation * 1400.0) * 0.5 + exp(-separation * 46.0) * 0.12;
-        color += globals.light_color.rgb * (disc + tight * mix(1.0, 0.35, night) + wide * mix(1.0, 0.6, night));
+        color += sunlight(sun.y) * (disc + tight + wide) * (1.0 - 0.85 * dullness());
     }
-    if (night > 0.0 && direction.y > 0.0) {
-        let q = direction / (abs(direction.x) + abs(direction.y) + abs(direction.z));
-        let grid = q.xz * 210.0 + select(0.0, 500.0, q.y < 0.0);
-        let cell = floor(grid);
-        let h = hash_u32((bitcast<u32>(i32(cell.x)) * 7919u) ^ hash_u32(bitcast<u32>(i32(cell.y))));
-        let where_star = unit2(hash_u32(h)) * 0.7 + 0.15;
-        let magnitude = pow(unit(h), 22.0);
-        let d = length(fract(grid) - where_star);
-        color += night * magnitude * smoothstep(0.16, 0.02, d)
-            * mix(vec3<f32>(1.0, 0.75, 0.55), vec3<f32>(0.6, 0.75, 1.0), unit(hash_u32(h + 9u))) * 0.5;
-        // Milky way.
-        let band = exp(-pow(dot(direction, normalize(vec3<f32>(0.5, 0.45, -0.7))) * 4.0, 2.0));
-        color += night * band * (0.4 + 0.6 * fbm2(q.xz * 9.0, 4, 77u)) * vec3<f32>(0.006, 0.0065, 0.009);
+    if (night > 0.0 && direction.y > -0.02) {
+        let away = sqrt(max(2.0 - 2.0 * dot(direction, globals.moon.xyz), 0.0));
+        color += night * globals.moon.w * vec3<f32>(0.09, 0.1, 0.12) * (exp(-away * 40.0) * 0.12 + exp(-away * 7.0) * 0.018);
+        // Bright moonlight drowns the galaxy; so does the thick air down low.
+        let inverse = vec4<f32>(-globals.stars.xyz, globals.stars.w);
+        color += galaxy(rotate(inverse, direction)) * vec3<f32>(0.0062, 0.0066, 0.0078)
+            * night * night * smoothstep(-0.02, 0.35, direction.y) * (1.0 - 0.55 * globals.moon.w);
     }
     return color;
+}
+
+// How nearly closed the sky is: 1 lets no beam through.
+fn dullness() -> f32 {
+    return smoothstep(0.6, 1.0, globals.season.z);
+}
+
+// Matches `sunlight` in heavens.rs.
+fn sunlight(height: f32) -> vec3<f32> {
+    let air = 1.0 / (max(height, 0.0) + 0.045);
+    let high = smoothstep(-0.02, 0.36, height);
+    return 21.0 * exp(-vec3<f32>(0.055, 0.09, 0.175) * air) * smoothstep(-0.05, 0.035, height)
+        * mix(vec3<f32>(1.0, 0.62, 0.3), vec3<f32>(1.0), high);
+}
+
+// Light of a surfel out there: a star, a planet, a meteor, or a piece of the moon.
+fn heavenly_body(s: Surface, id: vec2<u32>, direction: vec3<f32>) -> vec3<f32> {
+    if (s.material == MAT_MOON) {
+        // Lit by the sun like anything else, which is all there is to its
+        // phases. Its dust scatters light so that a full moon has no shading.
+        let facing = max(-dot(s.normal, direction), 0.0);
+        let lit = max(dot(s.normal, globals.sun_direction.xyz), 0.0);
+        let bright = 2.0 * lit / (lit + facing + 0.02) * smoothstep(0.0, 0.12, lit);
+        // The dark part sees a nearly full earth.
+        let earth = vec3<f32>(0.018, 0.022, 0.028) * facing;
+        let air = 1.0 / (max(direction.y, 0.0) + 0.05);
+        let tint = exp(-air * vec3<f32>(0.035, 0.065, 0.12)) * smoothstep(-0.01, 0.02, direction.y);
+        // Judged by eye it looks alike in any light, only paler by day.
+        return s.albedo * (bright + earth) * tint * mix(0.75, 2.5, globals.sun_direction.w) / ambient[6].x;
+    }
+    // Where the pixel would be without this frame's jitter: a light that is
+    // always sampled at the same point can't flicker.
+    let g = gbuffer[id.y * u32(view.size.x) + id.x];
+    let kind = g.z >> 24u;
+    let extra = unpack4x8unorm(g.z);
+    let still = vec2<f32>(id) + 0.5 + view.jitter.xy;
+    var offset = 0.0;
+    let n = s.normal;
+    let across = vec2<f32>(dot(n, view.right.xyz), -dot(n, view.up.xyz));
+    if (kind == SKY_METEOR) {
+        // The normal is that of the plane it flies in, seen from here as a line.
+        offset = abs(dot(pixel_ray(view, still), n)) / max(length(across), 1.0e-4) * view.size.z;
+    } else {
+        offset = length(vec2<f32>(id) + 0.5 - view.size.xy * 0.5 - across / dot(n, view.forward.xyz) * view.size.z);
+    }
+    let light = light_point(offset, view.size.y, s.ao, s.albedo, kind, extra.z, direction.y, globals.wind.w);
+    return light * extra.y * globals.sun_direction.w;
 }
 
 struct Surface {
@@ -626,7 +691,10 @@ fn haze(origin: vec3<f32>, direction: vec3<f32>, distance: f32, noise: f32) -> H
     let falloff = 0.022;
     let reach = min(distance, 6000.0);
     let cosine = dot(direction, globals.light_direction.xyz);
-    let phase = mix(0.07, 0.055 / pow(1.5625 - 1.5 * cosine, 1.5), 0.75);
+    // Less of it when the light comes in low, or gold would bleach to white. At
+    // night the air is clear: moonlight in it would drown the stars.
+    let clear = mix(0.36, 0.8, smoothstep(0.0, 0.6, globals.sun_direction.y)) * (1.0 - 0.2 * globals.sun_direction.w) * (1.0 - 0.7 * dullness());
+    let phase = mix(0.07, 0.055 / pow(1.5625 - 1.5 * cosine, 1.5), 0.75) * clear;
     let skylight = (sky_radiance(vec3<f32>(direction.x, max(direction.y, 0.04), direction.z)) * 0.6 + ambient[2].rgb * 0.4);
     var through = 1.0;
     var light = vec3<f32>(0.0);
@@ -752,7 +820,7 @@ fn reflected_sky(origin: vec3<f32>, direction: vec3<f32>) -> vec3<f32> {
     }
     let pixel = vec2<u32>(at);
     let g = gbuffer[pixel.y * u32(view.size.x) + pixel.x];
-    if (g.w != 0u && ((g.x >> 24u) & 15u) != MAT_CLOUD) {
+    if (g.w != 0u && ((g.x >> 24u) & 15u) < MAT_CLOUD) {
         return plain;
     }
     let old = to_previous_view(view, p);
@@ -903,9 +971,13 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
         distance = length(s.position - origin);
         // Nothing comes back from more than a few dozen metres of water.
         let drowned = origin.y > globals.ground.x && s.position.y < globals.ground.x - 25.0;
-        if (!drowned) {
+        if (!drowned && s.material < MAT_MOON) {
             color = light_surface(s, pixel, noise);
         }
+    }
+    let starry = covered && s.material >= MAT_MOON;
+    if (starry) {
+        distance = 1.0e6;
     }
     let reached = distance;
     if (water > 0.0) {
@@ -921,6 +993,9 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
             color = mix(sky, color, exp(-distance * 0.00011));
         } else {
             color = sky + celestial(direction);
+            if (starry && distance == reached) {
+                color += heavenly_body(s, id.xy, direction);
+            }
         }
         // Haze thickens towards the horizon and hides the end of the world.
         let veil = haze(origin, direction, min(distance, 6000.0), noise);

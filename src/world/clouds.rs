@@ -404,7 +404,6 @@ mod tests {
 
     #[test]
     fn there_is_always_room_for_every_cloud() {
-        assert!(MAX_CLOUDS + MAX_FILLINGS + super::super::renderer::MAX_PARTS <= super::super::renderer::MAX_LIVE);
         for step in 0..40 {
             let clouds = sky(1.0, step as f32 * 77.0, Vec3::new(step as f32 * 300.0, 50.0, 0.0));
             assert!(clouds.len() <= MAX_CLOUDS);

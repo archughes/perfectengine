@@ -32,6 +32,7 @@ Scene
 Environment (each accepts a..b, animated across frames=N)
   time=10 (seconds the wind and waves have been running, for shot and movie)
   hour=16.4  season=0..4 (0 summer, 1 autumn, 2 winter, 3 spring)
+  day=0..12 (phase of the moon: 0 full, 3 half, 7 new, 10 half)
   wind=0.45  clouds=0.55  fog=0.0022  tide=0.3 (metres; follows the hour)  age=1 (scene=grow)
 Camera
   at=x,y,z  look=x,y,z  fov=62  orbit=a..b (degrees around the look point)
@@ -94,6 +95,7 @@ pub struct Options {
     size: (u32, u32),
     hour: Sweep,
     season: Sweep,
+    day: Sweep,
     wind: Sweep,
     clouds: Sweep,
     fog: Sweep,
@@ -132,6 +134,7 @@ impl Default for Options {
             size: (1280, 720),
             hour: fixed(environment.hour),
             season: fixed(environment.season),
+            day: fixed(environment.day),
             wind: fixed(environment.wind),
             clouds: fixed(environment.cloudiness),
             fog: fixed(environment.fog),
@@ -224,6 +227,7 @@ impl Options {
             }
             "hour" => self.hour = Sweep::parse(value)?,
             "season" => self.season = Sweep::parse(value)?,
+            "day" => self.day = Sweep::parse(value)?,
             "wind" => self.wind = Sweep::parse(value)?,
             "clouds" => self.clouds = Sweep::parse(value)?,
             "fog" => self.fog = Sweep::parse(value)?,
@@ -308,6 +312,7 @@ impl Options {
         Environment {
             hour: self.hour.at(t),
             season: self.season.at(t),
+            day: self.day.at(t),
             wind: self.wind.at(t),
             cloudiness: self.clouds.at(t),
             fog: self.fog.at(t),
@@ -1010,9 +1015,11 @@ async fn interactive(options: &Options, world: &World) -> Result<(), Stop> {
         camera = if following { view } else { free };
         renderer.apply(&play.edits());
 
-        environment.hour = (environment.hour
+        let hour = environment.hour
             + axis(Scancode::RightBracket, Scancode::LeftBracket) * step * 1.5
-            + if lapse { step * 0.6 } else { 0.0 }).rem_euclid(24.0);
+            + if lapse { step * 0.6 } else { 0.0 };
+        environment.day += hour.div_euclid(24.0);
+        environment.hour = hour.rem_euclid(24.0);
         environment.season = (environment.season
             + axis(Scancode::Period, Scancode::Comma) * step * 0.35
             + if lapse { step * 0.05 } else { 0.0 }).rem_euclid(4.0);

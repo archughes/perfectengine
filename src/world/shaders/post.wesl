@@ -238,8 +238,10 @@ fn sun_shafts(uv: vec2<f32>, noise: f32) -> vec3<f32> {
         weight *= 0.955;
     }
     let bright = sum / 20.0;
-    // Gentle on its own, never blinding.
-    return bright / (1.0 + luminance(bright) * ambient[6].x * 0.5) * presence * 0.3;
+    // Gentle on its own, never blinding, and fainter still when the sun is low
+    // and red.
+    let strength = mix(0.1, 0.3, smoothstep(0.0, 0.4, l.y));
+    return bright / (1.0 + luminance(bright) * ambient[6].x * 0.5) * presence * strength;
 }
 
 @compute @workgroup_size(8, 8)
@@ -269,6 +271,8 @@ fn present(@builtin(global_invocation_id) id: vec3<u32>) {
         color += sun_shafts(uv, screen_noise(id.xy, globals.counts.z));
         let edge = (uv - 0.5) * vec2<f32>(1.0, 0.8);
         color *= 1.0 - 0.55 * dot(edge, edge);
+        // Night drains colour and leaves a trace of blue.
+        color = mix(vec3<f32>(luminance(color)), color, ambient[7].w) * ambient[7].rgb;
         color = agx(color * ambient[6].x);
     } else {
         color = pow(clamp(color, vec3<f32>(0.0), vec3<f32>(1.0)), vec3<f32>(1.0 / 2.2));
