@@ -13,7 +13,7 @@ import super::scene::{
     root_need, entry_footprint, ROOT_MINIMUM, cut_away, cloth_bend, target_pixels,
 };
 
-import super::tidepool::pooled_cell;
+import super::tidepool::{touches, POOLS};
 
 struct ReadQueue {
     dispatch: vec3<u32>,
@@ -271,6 +271,16 @@ fn process_terrain(entry: vec2<u32>) {
     }
 }
 
+// Does a square of sea touch a pool? Those need fine surfels at any distance.
+fn holds_pool(origin: vec2<f32>, size: f32) -> bool {
+    for (var i = 0u; i < POOLS && globals.pools[i].z > 0.0; i++) {
+        if (touches(globals.pools[i], origin, size)) {
+            return true;
+        }
+    }
+    return false;
+}
+
 fn process_sea(entry: vec2<u32>) {
     let level = entry.x & 0xffu;
     let size = sea_cell_size(level);
@@ -286,7 +296,7 @@ fn process_sea(entry: vec2<u32>) {
     // ripples are shaded per pixel, so the surfels only carry the swell.
     let pixels = projected_radius(center, bound, size * (0.62 / 8.0)) * sqrt(clamp(abs(to.y) / length(to) + 0.06, 0.1, 1.0));
     // Pools are a few metres across: coarse samples would miss them.
-    let pool = size > 1.0 && pooled_cell(globals.pools, origin, size);
+    let pool = size > 1.0 && holds_pool(origin, size);
     if (level >= SEA_LEVELS || (pixels <= view.lod.x * 1.8 && !pool)) {
         push_visible(entry);
         return;

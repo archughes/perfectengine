@@ -9,7 +9,7 @@ import super::common::{ NEAR,
     INSTANCE_LEAFY, INSTANCE_BLOSSOM, INSTANCE_KEEPS_LEAVES, INSTANCE_MOVING, INSTANCE_CLOTH, INSTANCE_CUT, INSTANCE_GHOST,
     INSTANCE_CLOUD, LIVE_CAPACITY, MAT_PLASMA, MAT_CLOUD, swell,
 };
-import super::tidepool::{pooled_ground, pooled_water, near_pool, ROCK};
+import super::tidepool::{pooled_ground, pooled_water, POOLS, REACH, ROCK};
 
 @group(0) @binding(0) var<uniform> globals: Globals;
 @group(0) @binding(1) var<uniform> view: View;
@@ -114,6 +114,20 @@ fn terrain_base(xz: vec2<f32>) -> vec3<f32> {
     );
 }
 
+// The first tide pool that comes within `reach` metres of a point, or none.
+fn pool_near(xz: vec2<f32>, reach: f32) -> vec4<f32> {
+    for (var i = 0u; i < POOLS; i++) {
+        let pool = globals.pools[i];
+        if (pool.z <= 0.0) {
+            break;
+        }
+        if (length(xz - pool.xy) < pool.z + reach) {
+            return pool;
+        }
+    }
+    return vec4<f32>(0.0);
+}
+
 // Base surface plus every noise octave the given sample spacing can resolve.
 // On the coast the noise gives way to what belongs there; `surface` in
 // terrain.rs is the same function.
@@ -148,12 +162,12 @@ fn terrain_surface(xz: vec2<f32>, spacing: f32) -> vec3<f32> {
     } else if (zones.x > 0.0) {
         surface = mix(surface, beach_ripples(surface, spacing), zones.x);
     }
-    var shelf = vec3<f32>(0.0);
-    if (near_pool(globals.pools, xz)) {
-        let broken = crag_relief(xz * ROCK, vec3<f32>(0.0), 0.0, 0.0);
-        shelf = vec3<f32>(broken.x / ROCK, broken.yz);
+    let pool = pool_near(xz, REACH);
+    if (pool.z <= 0.0) {
+        return surface;
     }
-    return pooled_ground(globals.pools, xz, surface, shelf);
+    let broken = crag_relief(xz * ROCK, vec3<f32>(0.0), 0.0, 0.0);
+    return pooled_ground(pool, xz, surface, vec3<f32>(broken.x / ROCK, broken.yz));
 }
 
 // The lower half of the texture holds what the land is like, the upper half
@@ -612,7 +626,7 @@ struct Sheet {
 fn sea_sheet(xz: vec2<f32>, spacing: f32, time: f32) -> Sheet {
     let open = open_sheet(xz, spacing, time);
     // Tide pools hold their own level and lie still.
-    let water = pooled_water(globals.pools, xz, open.offset, open.foam, globals.ground.x, time);
+    let water = pooled_water(pool_near(xz, 1.6), xz, open.offset, open.foam, globals.ground.x, time);
     return Sheet(water.xyz, water.w);
 }
 

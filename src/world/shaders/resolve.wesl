@@ -8,11 +8,11 @@ import super::common::{
 };
 import super::scene::{
     globals, view, fetch_surfel, accept_spare_lanes, entry_footprint, asset_look, grass_look, grass_color,
-    terrain_surface, terrain_surfel, terrain_map, shore_zones, BED_DIP, BED_PAIR, BED_THIN, PROCEDURAL, KIND_TERRAIN, KIND_LEAVES, KIND_SNOW,
+    terrain_surface, terrain_surfel, terrain_map, shore_zones, pool_near, BED_DIP, BED_PAIR, BED_THIN, PROCEDURAL, KIND_TERRAIN, KIND_LEAVES, KIND_SNOW,
     sea_rest, sea_point, leaf_look, SurfelLook, previous_position, instances,
 };
 
-import super::tidepool::{pooled_rock, pooled_wet};
+import super::tidepool::{pooled_rock, pooled_wet, REACH};
 
 struct ReadQueue {
     dispatch: vec3<u32>,
@@ -58,14 +58,21 @@ fn ground_material(p: vec3<f32>, normal: vec3<f32>, spacing: f32) -> Ground {
     let stone = mix(vec3<f32>(0.13, 0.12, 0.11), vec3<f32>(0.27, 0.24, 0.205), strata) * (1.0 + 0.5 * fine);
     let alpine = smoothstep(95.0, 165.0, p.y + broad * 30.0);
     color = mix(color, stone, max(cliff, alpine * 0.9));
+    let pool = pool_near(p.xz, REACH);
+    var bedded = vec3<f32>(0.0);
+    if (zones.z > 0.0 || pool.z > 0.0) {
+        bedded = bedded_stone(p, broad, fine);
+    }
     if (zones.z > 0.0) {
-        color = mix(color, bedded_stone(p, broad, fine), smoothstep(0.15, 0.6, zones.z + 0.2 * fine));
+        color = mix(color, bedded, smoothstep(0.15, 0.6, zones.z + 0.2 * fine));
     }
     color *= 1.0 + 0.35 * grit * (1.0 - 0.6 * zones.x);
     if (zones.x > 0.3) {
         color = drift_line(p, color, zones.x * (1.0 - zones.y), broad, spacing);
     }
-    color = pooled_rock(globals.pools, p, color, bedded_stone(p, broad, fine), spacing);
+    if (pool.z > 0.0) {
+        color = pooled_rock(pool, p, color, bedded, spacing);
+    }
     let fallen = globals.season.x * smoothstep(0.15, 0.6, forest + 0.35 * broad) * (1.0 - cliff) * (1.0 - sand);
     if (fallen > 0.01) {
         color = leaf_carpet(p.xz, color, fallen, spacing);
@@ -222,7 +229,7 @@ fn finish(seen: Seen, look: SurfelLook, facing: vec3<f32>, damp: f32, kind: u32,
     var wetness = damp;
     var material = kind;
     if (material == MAT_ROCK || material == MAT_TERRAIN) {
-        wetness = max(wetness, pooled_wet(globals.pools, position));
+        wetness = max(wetness, pooled_wet(pool_near(position.xz, 2.0), position));
     }
 
     // Snow settles on whatever faces the sky, thinning on noise and steepness.

@@ -9,7 +9,7 @@ import super::common::{
     pixel_ray, oct_decode, screen_noise, luminance, hash_u32, unit, unit2, noise2, fbm2, to_view, to_previous_view, swell,
 };
 import super::sky::lut_uv;
-import super::tidepool::{pool_calm, pool_level};
+import super::tidepool::{pool_calm, pool_level, POOLS};
 
 @group(0) @binding(0) var<uniform> globals: Globals;
 @group(0) @binding(1) var<uniform> view: View;
@@ -300,14 +300,32 @@ fn contact_shadow(s: Surface, noise: f32) -> f32 {
     return 1.0;
 }
 
+// The tide pool a point lies in, or none.
+fn pool_at(xz: vec2<f32>) -> vec4<f32> {
+    for (var i = 0u; i < POOLS; i++) {
+        let pool = globals.pools[i];
+        if (pool.z <= 0.0) {
+            break;
+        }
+        if (length(xz - pool.xy) < pool.z) {
+            return pool;
+        }
+    }
+    return vec4<f32>(0.0);
+}
+
 // Sunlight gathered into a net of bright lines by the waves above.
 fn caustics(p: vec3<f32>) -> f32 {
-    let depth = pool_level(globals.pools, p.xz, globals.ground.x) - p.y;
-    // In a pool the net is faint: the water hardly moves.
-    let strength = 1.0 - 0.65 * pool_calm(globals.pools, p.xz, globals.ground.x);
-    if (depth <= 0.0 || in_hull(globals.boat, globals.boat_turn, p)) {
+    let pool = pool_at(p.xz);
+    let depth = pool_level(pool, globals.ground.x) - p.y;
+    if (depth <= 0.0) {
         return 1.0;
     }
+    if (in_hull(globals.boat, globals.boat_turn, p)) {
+        return 1.0;
+    }
+    // In a pool the net is faint: the water hardly moves.
+    let strength = 1.0 - 0.65 * pool_calm(pool, globals.ground.x);
     let time = globals.wind.w;
     let l = globals.light_direction.xyz;
     let xz = p.xz + l.xz / max(l.y, 0.25) * depth;
@@ -741,7 +759,7 @@ fn sea(origin: vec3<f32>, direction: vec3<f32>, distance: f32, beneath: vec3<f32
     let surface = oct_decode((vec2<f32>(f32(water & 0xfffu), f32((water >> 12u) & 0xfffu)) - 2048.0) / 2047.0);
     let surf = f32(water >> 24u) / 255.0;
     // A pool left behind by the tide has no waves, so no surf or foam.
-    let calm = pool_calm(globals.pools, p.xz, globals.ground.x);
+    let calm = pool_calm(pool_at(p.xz), globals.ground.x);
     let normal = normalize(mix(wave_normal(surface, p.xz, distance), vec3<f32>(0.0, 1.0, 0.0), 0.7 * calm));
     let v = -direction;
     let cosine = max(dot(normal, v), 0.02);
