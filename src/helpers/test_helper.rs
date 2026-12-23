@@ -20,7 +20,8 @@ pub fn generate_cube_pixels(id: u32, iters: usize, size: f32) -> (Vec<Pixel>, us
     for i in 0..step {
         for j in 0..step {
             for k in 0..step {
-                let is_face = i == 0 || i == step - 1 || j == 0 || j == step - 1 || k == 0 || k == step - 1;
+                let is_face =
+                    i == 0 || i == step - 1 || j == 0 || j == step - 1 || k == 0 || k == step - 1;
 
                 if !is_face {
                     continue;

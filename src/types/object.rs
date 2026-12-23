@@ -10,5 +10,5 @@ pub struct Object {
     pub angle_x: f32,
     pub angle_y: f32,
     pub angle_z: f32,
-    pub pixels: Vec<Pixel>
+    pub pixels: Vec<Pixel>,
 }

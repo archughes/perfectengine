@@ -1,23 +1,27 @@
 #![allow(dead_code)]
-use std::collections::HashMap;
-use std::env;
-use async_std::fs;
-use crate::types::{pixel::Pixel, view_state::ViewState};
 use crate::graphics::operations::Operations;
 use crate::graphics::surfel_renderer::{RenderSurfel, SurfelVec3};
+use crate::types::{pixel::Pixel, view_state::ViewState};
+use async_std::fs;
 use mshio::mshfile::ElementType;
+use std::collections::HashMap;
+use std::env;
 
 pub async fn load_msh_file_with_texture(id: u32) -> (Vec<Pixel>, usize) {
     let mut pixels: Vec<Pixel> = vec![];
     let current_dir = env::current_dir().expect("Failed to get current directory");
-    
+
     let mesh_file_path = current_dir.join("mesh_output.msh");
     let msh_bytes = fs::read(mesh_file_path).await.unwrap();
     let parser_result = mshio::parse_msh_bytes(msh_bytes.as_slice());
 
     let texture_file_path = current_dir.join("texture.png");
-    let img = fs::read(texture_file_path).await.expect("Failed to read image");
-    let img = image::load_from_memory(&img).expect("Failed to decode image").to_rgba8();
+    let img = fs::read(texture_file_path)
+        .await
+        .expect("Failed to read image");
+    let img = image::load_from_memory(&img)
+        .expect("Failed to decode image")
+        .to_rgba8();
 
     let width = 800.0;
     let height = 800.0;
@@ -33,17 +37,10 @@ pub async fn load_msh_file_with_texture(id: u32) -> (Vec<Pixel>, usize) {
 
                 let angle_x: f32 = 4.5;
                 let angle_y: f32 = 0.0;
-                let (rx, ry, rz) = Operations::rotate(
-                    (x, y, z), 
-                    (angle_x, angle_y, 0.0)
-                );
+                let (rx, ry, rz) = Operations::rotate((x, y, z), (angle_x, angle_y, 0.0));
                 let scale_factor = 280.0 / (220.0 + rz * 0.0);
-                let (tx, ty) = Operations::project(
-                    (rx, ry, rz), 
-                    scale_factor,
-                    width as f32, 
-                    height as f32
-                );
+                let (tx, ty) =
+                    Operations::project((rx, ry, rz), scale_factor, width as f32, height as f32);
                 let rgba = img.get_pixel(tx as u32, ty as u32);
 
                 pixels.push(Pixel {
@@ -64,7 +61,7 @@ pub async fn load_msh_file_with_texture(id: u32) -> (Vec<Pixel>, usize) {
     }
 
     // nature PNG Designed By maafin from https://pngtree.com/freepng/red-flowers-3d_4825408.html?sol=downref&id=bef
-    let view_state = ViewState { 
+    let view_state = ViewState {
         angle_x: 0.0,
         angle_y: 0.0,
         angle_z: 0.0,
@@ -83,9 +80,19 @@ pub async fn load_msh_file_with_texture(id: u32) -> (Vec<Pixel>, usize) {
         ref_z: 0.0,
         z_offset: 30.0,
     };
-    load_texture(&mut pixels, count, view_state, width, height, "flower.png", 0, 40).await;
+    load_texture(
+        &mut pixels,
+        count,
+        view_state,
+        width,
+        height,
+        "flower.png",
+        0,
+        40,
+    )
+    .await;
 
-    let view_state = ViewState { 
+    let view_state = ViewState {
         angle_x: 0.45,
         angle_y: 3.32,
         angle_z: 0.0,
@@ -104,12 +111,20 @@ pub async fn load_msh_file_with_texture(id: u32) -> (Vec<Pixel>, usize) {
         ref_z: 0.0,
         z_offset: 30.0,
     };
-    load_texture(&mut pixels, count, view_state, width, height, "flower.png",0, 40).await;
+    load_texture(
+        &mut pixels,
+        count,
+        view_state,
+        width,
+        height,
+        "flower.png",
+        0,
+        40,
+    )
+    .await;
 
     (pixels, count)
 }
-
-
 
 /// Reuses the original teapot MSH node cloud, point colors, and ordering, adding
 /// per-node normals from the actual MSH surface elements for oriented rendering.
@@ -146,10 +161,15 @@ async fn load_msh_vertex_normals() -> Vec<SurfelVec3> {
     let msh_bytes = fs::read(mesh_file_path)
         .await
         .expect("Failed to read mesh_output.msh while building teapot surfels");
-    let mesh = mshio::parse_msh_bytes(msh_bytes.as_slice())
-        .unwrap_or_else(|error| panic!("Failed to parse mesh_output.msh for surfel normals: {error}"));
+    let mesh = mshio::parse_msh_bytes(msh_bytes.as_slice()).unwrap_or_else(|error| {
+        panic!("Failed to parse mesh_output.msh for surfel normals: {error}")
+    });
 
-    let node_data = mesh.data.nodes.as_ref().expect("mesh_output.msh has no $Nodes section");
+    let node_data = mesh
+        .data
+        .nodes
+        .as_ref()
+        .expect("mesh_output.msh has no $Nodes section");
     let mut positions = Vec::<[f32; 3]>::with_capacity(node_data.num_nodes as usize);
     let mut node_indices = HashMap::<u64, usize>::with_capacity(node_data.num_nodes as usize);
     let mut global_offset = 0usize;
@@ -183,10 +203,17 @@ async fn load_msh_vertex_normals() -> Vec<SurfelVec3> {
         global_offset += block.nodes.len();
     }
 
-    assert!(!positions.is_empty(), "mesh_output.msh contains no teapot nodes");
+    assert!(
+        !positions.is_empty(),
+        "mesh_output.msh contains no teapot nodes"
+    );
 
     let mut normal_sums = vec![[0.0_f32; 3]; positions.len()];
-    let element_data = mesh.data.elements.as_ref().expect("mesh_output.msh has no $Elements section");
+    let element_data = mesh
+        .data
+        .elements
+        .as_ref()
+        .expect("mesh_output.msh has no $Elements section");
     let mut face_count = 0usize;
 
     for block in &element_data.element_blocks {
@@ -194,7 +221,8 @@ async fn load_msh_vertex_normals() -> Vec<SurfelVec3> {
             continue;
         }
         for element in &block.elements {
-            let Some(corner_count) = surface_corner_count(block.element_type, element.nodes.len()) else {
+            let Some(corner_count) = surface_corner_count(block.element_type, element.nodes.len())
+            else {
                 continue;
             };
             if element.nodes.len() < corner_count {
@@ -243,20 +271,26 @@ async fn load_msh_vertex_normals() -> Vec<SurfelVec3> {
         }
     }
 
-    assert!(face_count > 0, "mesh_output.msh has no supported 2D surface elements");
+    assert!(
+        face_count > 0,
+        "mesh_output.msh has no supported 2D surface elements"
+    );
 
     let mut normals = Vec::with_capacity(positions.len());
     for (position, sum) in positions.iter().zip(normal_sums.iter()) {
         let length_sq = sum[0] * sum[0] + sum[1] * sum[1] + sum[2] * sum[2];
         let normal = if length_sq.is_finite() && length_sq > 1.0e-16 {
             let inverse_length = length_sq.sqrt().recip();
-            [sum[0] * inverse_length, sum[1] * inverse_length, sum[2] * inverse_length]
+            [
+                sum[0] * inverse_length,
+                sum[1] * inverse_length,
+                sum[2] * inverse_length,
+            ]
         } else {
             // Retain unreferenced/degenerate CAD nodes in the one-to-one point
             // cloud with a stable radial fallback rather than dropping samples.
-            let radial_length_sq = position[0] * position[0]
-                + position[1] * position[1]
-                + position[2] * position[2];
+            let radial_length_sq =
+                position[0] * position[0] + position[1] * position[1] + position[2] * position[2];
             if radial_length_sq.is_finite() && radial_length_sq > 1.0e-16 {
                 let inverse_length = radial_length_sq.sqrt().recip();
                 [
@@ -271,11 +305,10 @@ async fn load_msh_vertex_normals() -> Vec<SurfelVec3> {
 
         // Match model_helper's initial 4.5-radian X rotation used for positions.
         let rotated = Operations::rotate((normal[0], normal[1], normal[2]), (4.5, 0.0, 0.0));
-        let rotated_length = (rotated.0 * rotated.0
-            + rotated.1 * rotated.1
-            + rotated.2 * rotated.2)
-            .sqrt()
-            .max(1.0e-8);
+        let rotated_length =
+            (rotated.0 * rotated.0 + rotated.1 * rotated.1 + rotated.2 * rotated.2)
+                .sqrt()
+                .max(1.0e-8);
         normals.push(SurfelVec3::new(
             rotated.0 / rotated_length,
             rotated.1 / rotated_length,
@@ -290,12 +323,12 @@ fn surface_corner_count(element_type: ElementType, node_count: usize) -> Option<
     use ElementType::*;
 
     match element_type {
-        Tri3 | Tri6 | Tri9 | Tri10 | Tri12 | Tri15 | Tri15i | Tri21 | Tri28 | Tri36
-        | Tri45 | Tri55 | Tri66 | Tri18 | Tri21i | Tri24 | Tri27 | Tri30 | TriB
-        | TriSub | TriMini | Trih4 => Some(3),
+        Tri3 | Tri6 | Tri9 | Tri10 | Tri12 | Tri15 | Tri15i | Tri21 | Tri28 | Tri36 | Tri45
+        | Tri55 | Tri66 | Tri18 | Tri21i | Tri24 | Tri27 | Tri30 | TriB | TriSub | TriMini
+        | Trih4 => Some(3),
 
-        Qua4 | Qua8 | Qua9 | Qua12 | Qua16 | Qua16i | Qua20 | Qua24 | Qua25 | Qua28
-        | Qua32 | Qua36 | Qua36i | Qua40 | Qua49 | Qua64 | Qua81 | Qua100 | Qua121 => Some(4),
+        Qua4 | Qua8 | Qua9 | Qua12 | Qua16 | Qua16i | Qua20 | Qua24 | Qua25 | Qua28 | Qua32
+        | Qua36 | Qua36i | Qua40 | Qua49 | Qua64 | Qua81 | Qua100 | Qua121 => Some(4),
 
         Polyg | PolygB if node_count >= 3 => Some(node_count),
         _ => None,
@@ -325,34 +358,40 @@ fn texture_pixel_coordinates(
     Some((image_x as u32, image_y as u32))
 }
 
-async fn load_texture(pixels: &mut Vec<Pixel>, count: usize, view_state: ViewState, width: f32, height: f32, path: &str, wd: u32, hd: u32) {
+async fn load_texture(
+    pixels: &mut Vec<Pixel>,
+    count: usize,
+    view_state: ViewState,
+    width: f32,
+    height: f32,
+    path: &str,
+    wd: u32,
+    hd: u32,
+) {
     let current_dir = env::current_dir().expect("Failed to get current directory");
     let texture_file_path = current_dir.join(path);
-    let img = fs::read(texture_file_path).await.expect("Failed to read image");
-    let img = image::load_from_memory(&img).expect("Failed to decode image").to_rgba8();
-    
+    let img = fs::read(texture_file_path)
+        .await
+        .expect("Failed to read image");
+    let img = image::load_from_memory(&img)
+        .expect("Failed to decode image")
+        .to_rgba8();
+
     let (f_width, f_height) = img.dimensions();
     // Keep the texture's screen-space origin signed: source images can be larger
     // than the viewport or have negative placement offsets.
-    let texture_origin_x =
-        i64::from(width as u32 / 2) - i64::from(f_width / 2) + i64::from(wd);
-    let texture_origin_y =
-        i64::from(height as u32 / 2) - i64::from(f_height / 2) + i64::from(hd);
+    let texture_origin_x = i64::from(width as u32 / 2) - i64::from(f_width / 2) + i64::from(wd);
+    let texture_origin_y = i64::from(height as u32 / 2) - i64::from(f_height / 2) + i64::from(hd);
 
     for i in 0..count {
         let pixel = &mut pixels[i];
 
         let (rx, ry, rz) = Operations::rotate(
-            (pixel.x, pixel.y, pixel.z), 
-            (view_state.angle_x, view_state.angle_y, 0.0) 
+            (pixel.x, pixel.y, pixel.z),
+            (view_state.angle_x, view_state.angle_y, 0.0),
         );
         let scale_factor = view_state.scale / (view_state.camera_z - rz);
-        let (tx, ty) = Operations::project(
-            (rx, ry, rz), 
-            scale_factor,
-            width as f32, 
-            height as f32
-        );
+        let (tx, ty) = Operations::project((rx, ry, rz), scale_factor, width as f32, height as f32);
 
         if rz < 0.0 {
             if let Some((image_x, image_y)) = texture_pixel_coordinates(
@@ -375,29 +414,19 @@ async fn load_texture(pixels: &mut Vec<Pixel>, count: usize, view_state: ViewSta
     }
 }
 
-
 #[cfg(test)]
 mod texture_coordinate_tests {
     use super::texture_pixel_coordinates;
 
     #[test]
     fn rejects_coordinates_left_or_above_texture_origin() {
-        assert_eq!(
-            texture_pixel_coordinates(9, 20, 10, 10, 32, 32),
-            None
-        );
-        assert_eq!(
-            texture_pixel_coordinates(20, 9, 10, 10, 32, 32),
-            None
-        );
+        assert_eq!(texture_pixel_coordinates(9, 20, 10, 10, 32, 32), None);
+        assert_eq!(texture_pixel_coordinates(20, 9, 10, 10, 32, 32), None);
     }
 
     #[test]
     fn rejects_negative_projected_screen_coordinates() {
-        assert_eq!(
-            texture_pixel_coordinates(-1, 20, 0, 0, 32, 32),
-            None
-        );
+        assert_eq!(texture_pixel_coordinates(-1, 20, 0, 0, 32, 32), None);
     }
 
     #[test]

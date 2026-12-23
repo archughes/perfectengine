@@ -40,8 +40,8 @@ impl SampledSdf {
         bounds: Aabb,
         resolution: [usize; 3],
     ) -> Result<Self, SampledSdfError> {
-        let bounds = Aabb::new(bounds.min, bounds.max)
-            .map_err(|_| SampledSdfError::InvalidBounds)?;
+        let bounds =
+            Aabb::new(bounds.min, bounds.max).map_err(|_| SampledSdfError::InvalidBounds)?;
 
         if resolution.iter().any(|value| *value < 2) {
             return Err(SampledSdfError::InvalidResolution);
@@ -59,14 +59,11 @@ impl SampledSdf {
 
         let extent = bounds.max - bounds.min;
         for z in 0..resolution[2] {
-            let pz = bounds.min.z
-                + extent.z * (z as f32 / (resolution[2] - 1) as f32);
+            let pz = bounds.min.z + extent.z * (z as f32 / (resolution[2] - 1) as f32);
             for y in 0..resolution[1] {
-                let py = bounds.min.y
-                    + extent.y * (y as f32 / (resolution[1] - 1) as f32);
+                let py = bounds.min.y + extent.y * (y as f32 / (resolution[1] - 1) as f32);
                 for x in 0..resolution[0] {
-                    let px = bounds.min.x
-                        + extent.x * (x as f32 / (resolution[0] - 1) as f32);
+                    let px = bounds.min.x + extent.x * (x as f32 / (resolution[0] - 1) as f32);
                     let sample = field.sample(Vec3::new(px, py, pz))?;
                     if !sample.value.is_finite() {
                         return Err(SampledSdfError::InvalidFieldValue);
@@ -123,12 +120,9 @@ impl SampledSdf {
 
         let extent = self.bounds.max - self.bounds.min;
         let coordinates = [
-            ((position.x - self.bounds.min.x) / extent.x)
-                * (self.resolution[0] - 1) as f32,
-            ((position.y - self.bounds.min.y) / extent.y)
-                * (self.resolution[1] - 1) as f32,
-            ((position.z - self.bounds.min.z) / extent.z)
-                * (self.resolution[2] - 1) as f32,
+            ((position.x - self.bounds.min.x) / extent.x) * (self.resolution[0] - 1) as f32,
+            ((position.y - self.bounds.min.y) / extent.y) * (self.resolution[1] - 1) as f32,
+            ((position.z - self.bounds.min.z) / extent.z) * (self.resolution[2] - 1) as f32,
         ];
 
         let mut lower = [0usize; 3];
@@ -240,7 +234,10 @@ mod tests {
     #[test]
     fn invalid_bounds_are_reported_separately_from_resolution_errors() {
         let field = FieldProgram::sphere(Vec3::ZERO, 0.5, 0).unwrap();
-        let invalid = Aabb { min: Vec3::ZERO, max: Vec3::ZERO };
+        let invalid = Aabb {
+            min: Vec3::ZERO,
+            max: Vec3::ZERO,
+        };
         assert!(matches!(
             SampledSdf::build(&field, invalid, [8, 8, 8]),
             Err(SampledSdfError::InvalidBounds)

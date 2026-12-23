@@ -360,8 +360,14 @@ impl FlatFieldProgram {
                     });
                 }
                 FieldOpcode::Union => {
-                    let b = workspace.values.pop().expect("compiled union has a right operand");
-                    let a = workspace.values.pop().expect("compiled union has a left operand");
+                    let b = workspace
+                        .values
+                        .pop()
+                        .expect("compiled union has a right operand");
+                    let a = workspace
+                        .values
+                        .pop()
+                        .expect("compiled union has a left operand");
                     let chosen = if a.value <= b.value { a } else { b };
                     workspace.values.push(FieldSample {
                         distance_quality: DistanceQuality::ApproximateSignedDistance,
@@ -370,8 +376,14 @@ impl FlatFieldProgram {
                     });
                 }
                 FieldOpcode::Intersection => {
-                    let b = workspace.values.pop().expect("compiled intersection has a right operand");
-                    let a = workspace.values.pop().expect("compiled intersection has a left operand");
+                    let b = workspace
+                        .values
+                        .pop()
+                        .expect("compiled intersection has a right operand");
+                    let a = workspace
+                        .values
+                        .pop()
+                        .expect("compiled intersection has a left operand");
                     let chosen = if a.value >= b.value { a } else { b };
                     workspace.values.push(FieldSample {
                         distance_quality: DistanceQuality::ApproximateSignedDistance,
@@ -380,8 +392,14 @@ impl FlatFieldProgram {
                     });
                 }
                 FieldOpcode::Difference => {
-                    let b = workspace.values.pop().expect("compiled difference has a right operand");
-                    let a = workspace.values.pop().expect("compiled difference has a left operand");
+                    let b = workspace
+                        .values
+                        .pop()
+                        .expect("compiled difference has a right operand");
+                    let a = workspace
+                        .values
+                        .pop()
+                        .expect("compiled difference has a left operand");
                     let cut_value = -b.value;
                     let (value, material_id) = if cut_value > a.value {
                         (cut_value, instruction.material_id)
@@ -404,9 +422,13 @@ impl FlatFieldProgram {
                         inverse_rotate_euler(local_position - translation, rotation) / scale;
                 }
                 FieldOpcode::TransformEnd => {
-                    let (previous_position, scale) = workspace.transforms.pop()
+                    let (previous_position, scale) = workspace
+                        .transforms
+                        .pop()
                         .expect("compiled transform has a matching begin");
-                    let sample = workspace.values.last_mut()
+                    let sample = workspace
+                        .values
+                        .last_mut()
                         .expect("transformed child produced a sample");
                     sample.value *= scale;
                     local_position = previous_position;
@@ -414,7 +436,10 @@ impl FlatFieldProgram {
             }
         }
 
-        Ok(workspace.values.pop().expect("compiled field program produces one result"))
+        Ok(workspace
+            .values
+            .pop()
+            .expect("compiled field program produces one result"))
     }
 
     /// Convenience query; repeated hot-path queries should reuse a workspace.
@@ -503,12 +528,7 @@ impl FieldProgram {
         })
     }
 
-    pub fn capsule(
-        a: Vec3,
-        b: Vec3,
-        radius: f32,
-        material_id: u32,
-    ) -> Result<Self, FieldError> {
+    pub fn capsule(a: Vec3, b: Vec3, radius: f32, material_id: u32) -> Result<Self, FieldError> {
         if !a.is_finite() || !b.is_finite() || !radius.is_finite() {
             return Err(FieldError::NonFiniteGeometry);
         }
@@ -597,12 +617,30 @@ impl FieldProgram {
             return Err(FieldError::NonFiniteQuery);
         }
 
-        let dx = self.root.sample(position + Vec3::new(epsilon, 0.0, 0.0)).value
-            - self.root.sample(position - Vec3::new(epsilon, 0.0, 0.0)).value;
-        let dy = self.root.sample(position + Vec3::new(0.0, epsilon, 0.0)).value
-            - self.root.sample(position - Vec3::new(0.0, epsilon, 0.0)).value;
-        let dz = self.root.sample(position + Vec3::new(0.0, 0.0, epsilon)).value
-            - self.root.sample(position - Vec3::new(0.0, 0.0, epsilon)).value;
+        let dx = self
+            .root
+            .sample(position + Vec3::new(epsilon, 0.0, 0.0))
+            .value
+            - self
+                .root
+                .sample(position - Vec3::new(epsilon, 0.0, 0.0))
+                .value;
+        let dy = self
+            .root
+            .sample(position + Vec3::new(0.0, epsilon, 0.0))
+            .value
+            - self
+                .root
+                .sample(position - Vec3::new(0.0, epsilon, 0.0))
+                .value;
+        let dz = self
+            .root
+            .sample(position + Vec3::new(0.0, 0.0, epsilon))
+            .value
+            - self
+                .root
+                .sample(position - Vec3::new(0.0, 0.0, epsilon))
+                .value;
 
         Ok(Vec3::new(dx, dy, dz).normalized())
     }
@@ -714,7 +752,6 @@ impl FieldNode {
     }
 }
 
-
 impl FieldNode {
     fn append_instructions(&self, instructions: &mut Vec<FieldInstruction>) {
         match self {
@@ -749,11 +786,7 @@ impl FieldNode {
             } => instructions.push(FieldInstruction::new(
                 FieldOpcode::Capsule,
                 *material_id,
-                [
-                    [a.x, a.y, a.z, b.x],
-                    [b.y, b.z, *radius, 0.0],
-                    [0.0; 4],
-                ],
+                [[a.x, a.y, a.z, b.x], [b.y, b.z, *radius, 0.0], [0.0; 4]],
             )),
             Self::Union(left, right) => {
                 left.append_instructions(instructions);
@@ -763,7 +796,11 @@ impl FieldNode {
             Self::Intersection(left, right) => {
                 left.append_instructions(instructions);
                 right.append_instructions(instructions);
-                instructions.push(FieldInstruction::new(FieldOpcode::Intersection, 0, [[0.0; 4]; 3]));
+                instructions.push(FieldInstruction::new(
+                    FieldOpcode::Intersection,
+                    0,
+                    [[0.0; 4]; 3],
+                ));
             }
             Self::Difference {
                 left,
@@ -846,7 +883,10 @@ mod tests {
         let sphere = FieldProgram::sphere(Vec3::ZERO, 2.0, 7).unwrap();
 
         let center = sphere.sample(Vec3::ZERO).unwrap();
-        assert_eq!(center.distance_quality, DistanceQuality::ExactSignedDistance);
+        assert_eq!(
+            center.distance_quality,
+            DistanceQuality::ExactSignedDistance
+        );
         assert_eq!(center.material_id, 7);
         close(center.value, -2.0, EPS);
 
@@ -857,13 +897,8 @@ mod tests {
 
     #[test]
     fn rounded_box_handles_face_and_corner_distance() {
-        let rounded = FieldProgram::rounded_box(
-            Vec3::ZERO,
-            Vec3::new(1.0, 1.0, 1.0),
-            0.25,
-            3,
-        )
-        .unwrap();
+        let rounded =
+            FieldProgram::rounded_box(Vec3::ZERO, Vec3::new(1.0, 1.0, 1.0), 0.25, 3).unwrap();
 
         close(rounded.sample(Vec3::ZERO).unwrap().value, -1.25, EPS);
         close(
@@ -880,15 +915,15 @@ mod tests {
 
     #[test]
     fn capsule_distance_handles_segment_and_degenerate_segment() {
-        let capsule = FieldProgram::capsule(
-            Vec3::new(0.0, -1.0, 0.0),
-            Vec3::new(0.0, 1.0, 0.0),
-            1.0,
-            4,
-        )
-        .unwrap();
+        let capsule =
+            FieldProgram::capsule(Vec3::new(0.0, -1.0, 0.0), Vec3::new(0.0, 1.0, 0.0), 1.0, 4)
+                .unwrap();
 
-        close(capsule.sample(Vec3::new(2.0, 0.0, 0.0)).unwrap().value, 1.0, EPS);
+        close(
+            capsule.sample(Vec3::new(2.0, 0.0, 0.0)).unwrap().value,
+            1.0,
+            EPS,
+        );
         close(capsule.sample(Vec3::ZERO).unwrap().value, -1.0, EPS);
 
         let degenerate = FieldProgram::capsule(Vec3::ZERO, Vec3::ZERO, 2.0, 5).unwrap();
@@ -908,7 +943,10 @@ mod tests {
         let difference = FieldProgram::difference(left, right, 99);
 
         let union_sample = union.sample(Vec3::ZERO).unwrap();
-        assert_eq!(union_sample.distance_quality, DistanceQuality::ApproximateSignedDistance);
+        assert_eq!(
+            union_sample.distance_quality,
+            DistanceQuality::ApproximateSignedDistance
+        );
         assert_eq!(union_sample.material_id, 10);
         close(union_sample.value, -0.5, EPS);
         close(intersection.sample(Vec3::ZERO).unwrap().value, -0.5, EPS);
@@ -916,24 +954,22 @@ mod tests {
         let cut = difference.sample(Vec3::ZERO).unwrap();
         close(cut.value, 0.5, EPS);
         assert_eq!(cut.material_id, 99);
-        assert_eq!(cut.distance_quality, DistanceQuality::ApproximateSignedDistance);
+        assert_eq!(
+            cut.distance_quality,
+            DistanceQuality::ApproximateSignedDistance
+        );
     }
 
     #[test]
     fn uniform_transform_applies_translation_rotation_and_scale() {
-        let rounded = FieldProgram::rounded_box(
-            Vec3::ZERO,
-            Vec3::new(2.0, 1.0, 1.0),
-            0.0,
-            11,
-        )
-        .unwrap()
-        .transformed(
-            Vec3::new(10.0, 0.0, 0.0),
-            Vec3::new(0.0, 0.0, std::f32::consts::FRAC_PI_2),
-            2.0,
-        )
-        .unwrap();
+        let rounded = FieldProgram::rounded_box(Vec3::ZERO, Vec3::new(2.0, 1.0, 1.0), 0.0, 11)
+            .unwrap()
+            .transformed(
+                Vec3::new(10.0, 0.0, 0.0),
+                Vec3::new(0.0, 0.0, std::f32::consts::FRAC_PI_2),
+                2.0,
+            )
+            .unwrap();
 
         close(
             rounded.sample(Vec3::new(10.0, 3.0, 0.0)).unwrap().value,
@@ -959,23 +995,11 @@ mod tests {
             30,
         )
         .unwrap();
-        let tree = FieldProgram::difference(
-            FieldProgram::union(sphere, rounded),
-            capsule,
-            99,
-        )
-        .transformed(
-            Vec3::new(0.1, -0.2, 0.15),
-            Vec3::new(0.2, -0.35, 0.4),
-            1.25,
-        )
-        .unwrap()
-        .transformed(
-            Vec3::new(-0.15, 0.05, 0.0),
-            Vec3::new(-0.1, 0.0, 0.2),
-            0.8,
-        )
-        .unwrap();
+        let tree = FieldProgram::difference(FieldProgram::union(sphere, rounded), capsule, 99)
+            .transformed(Vec3::new(0.1, -0.2, 0.15), Vec3::new(0.2, -0.35, 0.4), 1.25)
+            .unwrap()
+            .transformed(Vec3::new(-0.15, 0.05, 0.0), Vec3::new(-0.1, 0.0, 0.2), 0.8)
+            .unwrap();
 
         let flat = tree.compile();
         assert_eq!(flat.instruction_count(), 9);
@@ -989,11 +1013,7 @@ mod tests {
         for x in -4..=4 {
             for y in -3..=3 {
                 for z in -2..=2 {
-                    let point = Vec3::new(
-                        x as f32 * 0.25,
-                        y as f32 * 0.3,
-                        z as f32 * 0.35,
-                    );
+                    let point = Vec3::new(x as f32 * 0.25, y as f32 * 0.3, z as f32 * 0.35);
                     let expected = tree.sample(point).unwrap();
                     let actual = flat.sample(point).unwrap();
                     close(actual.value, expected.value, 2.0e-6);
@@ -1013,7 +1033,10 @@ mod tests {
     #[test]
     fn normals_point_outward_and_are_unit_length() {
         let sphere = FieldProgram::sphere(Vec3::ZERO, 2.0, 1).unwrap();
-        let normal = sphere.normal(Vec3::new(2.0, 0.0, 0.0), 1.0e-3).unwrap().unwrap();
+        let normal = sphere
+            .normal(Vec3::new(2.0, 0.0, 0.0), 1.0e-3)
+            .unwrap()
+            .unwrap();
         close(normal.x, 1.0, 1.0e-4);
         close(normal.y, 0.0, 1.0e-4);
         close(normal.z, 0.0, 1.0e-4);
