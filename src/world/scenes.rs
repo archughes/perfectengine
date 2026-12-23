@@ -219,7 +219,7 @@ impl World {
         let (cx, cz) = ((camera.position.x / CELL).floor() as i32, (camera.position.z / CELL).floor() as i32);
         for (dx, dz) in (-3..=3).flat_map(|dz| (-3..=3).map(move |dx| (dx, dz))) {
             let mut rng = Rng::new(super::noise::hash3(cx + dx, 0, cz + dz, 0xF1E5) as u64);
-            let mut wander = |rate: f32| (time * rate * rng.range(0.6, 1.4) + rng.unit() * 6.28).sin();
+            let mut wander = |rate: f32| (time * rate * rng.range(0.6, 1.4) + rng.unit() * std::f32::consts::TAU).sin();
             let x = (cx + dx) as f32 * CELL + CELL * (0.5 + 0.45 * wander(0.23));
             let z = (cz + dz) as f32 * CELL + CELL * (0.5 + 0.45 * wander(0.19));
             let hover = 0.75 + 0.45 * wander(0.5);

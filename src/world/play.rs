@@ -464,7 +464,7 @@ impl Tour {
             Cue::Leap(seconds) => {
                 controls.forward = 1.0;
                 controls.sprint = true;
-                controls.jump = t < 0.15 || t > 0.6;
+                controls.jump = !(0.15..=0.6).contains(&t);
                 t > seconds
             }
             Cue::Soar => {

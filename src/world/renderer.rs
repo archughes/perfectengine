@@ -708,7 +708,7 @@ impl WorldRenderer {
             // The nearest is always fresh; the others take turns.
             let due = match cascade {
                 0 => true,
-                1 => self.frame % 2 == 0,
+                1 => self.frame.is_multiple_of(2),
                 _ => self.frame % FAR_CASCADE_INTERVAL == 1,
             };
             self.cascade_dirty[cascade] = due || self.previous.is_none() || self.cascade_stale;

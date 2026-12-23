@@ -1312,7 +1312,7 @@ fn bake_canopy_occlusion(surfels: &mut [SourceSurfel], first_leaf: usize) {
     let locate = |p: Vec3| {
         let q = (p - low) / cell;
         (q.x >= 0.0 && q.y >= 0.0 && q.z >= 0.0)
-            .then(|| [q.x as usize, q.y as usize, q.z as usize])
+            .then_some([q.x as usize, q.y as usize, q.z as usize])
             .filter(|i| i[0] < dims[0] && i[1] < dims[1] && i[2] < dims[2])
             .map(|i| i[0] + dims[0] * (i[1] + dims[1] * i[2]))
     };

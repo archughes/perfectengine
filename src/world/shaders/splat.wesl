@@ -5,7 +5,7 @@
 // is followed by an identity pass that keeps the surfels matching that depth.
 
 import super::common::{View, NEAR, VIEW_ORTHO, MAT_TERRAIN, to_view, screen_noise};
-import super::scene::{globals, view, Surfel, fetch_surfel, accept_spare_lanes, entry_footprint};
+import super::scene::{globals, view, Surfel, fetch_surfel, entry_footprint};
 
 struct ReadQueue {
     dispatch: vec3<u32>,
@@ -201,8 +201,6 @@ fn splat_depth(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invocatio
 @if(!atomic64)
 @compute @workgroup_size(64)
 fn splat_identity(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invocation_index) lane: u32) {
-    // One too many does no harm: only surfels at the stored depth are kept.
-    accept_spare_lanes(1.0);
     run(group, lane, WRITE_IDENTITY);
 }
 

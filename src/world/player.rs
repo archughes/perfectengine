@@ -194,7 +194,7 @@ impl Player {
                     let speed = if controls.sprint { SPRINT_SPEED + (SURGE_SPEED - SPRINT_SPEED) * smoothstep(0.1, 1.0, self.surge) } else if controls.stroll { WALK_SPEED } else { RUN_SPEED } * self.vigour;
                     // Wading, and climbing steep ground, are slower.
                     let drag = 1.0 - 0.6 * smoothstep(0.2, DRAUGHT, depth);
-                    let uphill = 1.0 - 0.45 * (wish.dot(self.ground) * -1.0).clamp(0.0, 1.0);
+                    let uphill = 1.0 - 0.45 * (-wish.dot(self.ground)).clamp(0.0, 1.0);
                     let wish = wish * (speed * drag * uphill);
                     let k = approach(if wish == Vec3::ZERO { 12.0 } else { 8.0 });
                     self.velocity.x += (wish.x - self.velocity.x) * k;

@@ -402,7 +402,7 @@ fn torso() -> Vec<SourceSurfel> {
             collar
         } else if front && p.y > 0.2 {
             // Down the sternum, under the bust, and over each shoulder.
-            let under = ((x - 0.055).powi(2) / 1.2 + (p.y - 0.318).powi(2)).sqrt() - 0.059;
+            let under = ((x - 0.055).powi(2) / 1.2 + (p.y - 0.3175).powi(2)).sqrt() - 0.059;
             let under = under.abs().max(p.y - 0.322);
             let strap = (x - 0.052 - 0.42 * (p.y - 0.4)).abs().max(0.365 - p.y);
             under.min(strap).min(if p.y > CORE.y || p.y < 0.3 { x } else { 1.0 }).min((p.y - 0.4515 - 0.12 * x).abs() / steep)
@@ -1194,8 +1194,10 @@ fn skirt(index: usize) -> Vec<SourceSurfel> {
             let r = 0.012 + lift + fold + 0.07 * v + 0.014 * smoothstep(length - 0.05, length, v) + 0.012 * (index % 2) as f32;
             // Close at the waist, out over the hips, then straight down.
             let hip = smoothstep(-0.01, 0.12, v);
-            let behind = angle.sin().max(0.0) * smoothstep(0.0, 0.15, v);
-            Vec3::new(angle.cos() * (0.108 + 0.07 * hip + r), 0.07 - v, angle.sin() * (0.088 + 0.03 * hip + 0.05 * behind + r))
+            // It clings to the fullest part before it falls.
+            let full = (-((v - 0.13) / 0.085).powi(2)).exp();
+            let behind = angle.sin().max(0.0) * smoothstep(0.0, 0.12, v) * (0.034 + 0.034 * full);
+            Vec3::new(angle.cos() * (0.108 + 0.062 * hip + 0.016 * full + r), 0.07 - v, angle.sin() * (0.088 + 0.03 * hip + behind + r))
         }, |u, v| {
             let hem = length - v;
             // The front edges are lined, like the hem.
@@ -1485,6 +1487,9 @@ struct Pose {
 }
 
 impl Pose {
+    /// Channels from this one on follow their goals directly; earlier ones swing.
+    const FIRM: usize = 16;
+
     fn channels(&mut self) -> [&mut f32; 28] {
         let Self { body: [b0, b1, b2, b3], feet: [f0, f1], toes: [t0, t1], planted, arms: [[a0, a1, a2], [a3, a4, a5]], head: [h0, h1], wings: [w0, w1], sway: [s0, s1], turn: [r0, r1], tilt } = self;
         [
@@ -1512,7 +1517,7 @@ impl Pose {
         let steps = (dt * stiff * 4.0).ceil().clamp(1.0, 16.0);
         let step = dt / steps;
         for (index, ((value, speed), goal)) in self.channels().into_iter().zip(drift.channels()).zip(target.channels()).enumerate() {
-            if index >= 16 {
+            if index >= Self::FIRM {
                 *value += (*goal - *value) * direct;
                 continue;
             }
@@ -1679,7 +1684,7 @@ impl Hero {
         if let Act::Strike { t, .. } = act {
             self.drawn = 5.0;
             // The hips lead the shoulders into the cut.
-            target.body[3] += keyed(t, &[(0.0, 0.0), (0.09, -0.55), (0.22, 0.6), (0.36, 0.55), (0.55, 0.0)]) * -1.0;
+            target.body[3] -= keyed(t, &[(0.0, 0.0), (0.09, -0.55), (0.22, 0.6), (0.36, 0.55), (0.55, 0.0)]);
             target.body[1] += keyed(t, &[(0.05, 0.0), (0.2, 0.22), (0.35, 0.18), (0.55, 0.0)]);
             // A lunge carries the weight through; standing cuts step into it.
             let lunge = keyed(t, &[(0.0, 0.0), (0.16, 1.0), (0.36, 0.9), (STRIKE_LENGTH, 0.25)]);
@@ -2471,7 +2476,7 @@ mod tests {
                     for (index, (value, goal)) in pose.channels().into_iter().zip(goals).enumerate() {
                         // Progress towards the goal: 0 at the start, 1 on it.
                         let progress = *value / goal;
-                        let limit = if index >= 13 { 1.0 + 1.0e-5 } else { 1.2 };
+                        let limit = if index >= Pose::FIRM { 1.0 + 1.0e-5 } else { 1.2 };
                         assert!((0.0..=limit).contains(&progress), "rate {rate} dt {dt} channel {index}: {progress}");
                     }
                 }
@@ -2527,7 +2532,7 @@ mod tests {
     }
 
     #[test]
-    fn landing_cuts_a_somersault_short() {
+    fn landing_hurries_a_somersault_to_its_end() {
         let mut player = Player::new(Vec3::ZERO, 0.0);
         let mut hero = Hero::new([0; PARTS]);
         (player.gait, player.velocity.y) = (Gait::Air, 20.0);
@@ -2536,7 +2541,15 @@ mod tests {
         }
         assert!(hero.flip > 0.0 && hero.tumbling);
         player.gait = Gait::Ground;
-        hero.tumble(1.0 / 60.0, &player);
+        let mut frames = 0;
+        while hero.tumbling {
+            let before = hero.flip;
+            hero.tumble(1.0 / 60.0, &player);
+            frames += 1;
+            // No jump from upside down to upright in a single frame.
+            assert!((hero.flip - before).rem_euclid(TAU) < 1.2);
+        }
+        assert!((3..25).contains(&frames), "{frames}");
         assert_eq!(hero.flip, 0.0);
         assert!(!hero.tumbled && !hero.tumbling);
     }
