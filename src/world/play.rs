@@ -10,6 +10,7 @@ use super::hero::{Act, Hero, STRIKE_LENGTH, STRIKE_MOMENT, TEA_LENGTH};
 use super::noise::smoothstep;
 use super::player::{Controls, Follow, Player};
 use super::renderer::Live;
+use super::sandbox::{Tool, Tools};
 use super::scatter::{rotate, Instance};
 use super::scenes::World;
 use super::sunder::{Edit, Sunder};
@@ -45,6 +46,8 @@ pub struct Play {
     pub follow: Follow,
     pub sunder: Sunder,
     pub wildlife: Wildlife,
+    /// Spade, bucket and castles.
+    pub tools: Tools,
     act: Act,
     /// Which cut of the sequence comes next, and time since the last.
     combo: usize,
@@ -74,6 +77,7 @@ impl Play {
             hero: world.hero.clone(),
             sunder: Sunder::new(world),
             wildlife: world.wildlife.clone(),
+            tools: Tools::new(world),
             act: Act::None,
             combo: 0,
             rested: 0.0,
@@ -95,7 +99,8 @@ impl Play {
     pub fn restart(&mut self, world: &World) {
         self.sunder.restore(world);
         let sunder = std::mem::replace(&mut self.sunder, Sunder::new(world));
-        *self = Self { sunder, ..Self::new(world) };
+        let tools = self.tools.restored(world);
+        *self = Self { sunder, tools, ..Self::new(world) };
     }
 
     pub fn drinking(&self) -> bool {
@@ -108,6 +113,29 @@ impl Play {
         if !self.drinking() {
             self.queued = Some(far);
         }
+    }
+
+    /// Picks up the spade and bucket, changes between them, or puts them down.
+    pub fn take_tool(&mut self, tool: Tool, world: &World) {
+        if !self.drinking() {
+            self.tools.take(tool, &self.player, &world.terrain);
+        }
+    }
+
+    /// The tool in use, if she has them with her.
+    pub fn tool(&self) -> Option<Tool> {
+        self.tools.held()
+    }
+
+    /// Digs with the spade; fills, pours or turns out the bucket. Goes on for as
+    /// long as the button is `down`.
+    pub fn use_tool(&mut self, down: bool) {
+        self.tools.press(false, down);
+    }
+
+    /// Digs into the bucket; builds walls or decorates.
+    pub fn alt_tool(&mut self, down: bool) {
+        self.tools.press(true, down);
     }
 
     pub fn dash(&mut self, controls: &Controls) {
@@ -156,16 +184,22 @@ impl Play {
         if let Act::Tea { t } = self.act {
             self.sit(dt, t, world);
         } else {
+            // She stands still for the length of a stroke.
+            let still = Controls::default();
+            let controls = if self.tools.busy() { &still } else { controls };
             self.player.update(dt, controls, &self.view(), &world.terrain, &self.sunder.colliders);
             self.fight(dt, world);
         }
         self.travel(dt, world);
         self.sunder.update(dt, &world.terrain, self.player.sea);
         self.wildlife.update(dt, &world.terrain, &self.sunder.colliders, Some(&self.player));
+        self.tools.update(dt, &mut self.player, (self.follow.yaw, self.follow.pitch), world, &self.sunder.colliders);
+        self.hero.work = self.tools.work(&self.player);
         let tea = world.tea.as_ref().filter(|_| !world.pavilion.is_some_and(|id| self.sunder.is_cut(id)));
         self.hero.animate(dt, &self.player, (self.follow.yaw, self.follow.pitch), self.act, tea, &world.terrain);
+        self.tools.place(&self.player, self.hero.fists());
         self.shake(dt);
-        let stoop = if self.drinking() { 0.62 } else { 0.0 };
+        let stoop = if self.drinking() { 0.62 } else { self.player.stoop };
         self.follow.stoop += (stoop - self.follow.stoop) * (1.0 - (-2.5 * dt).exp());
         self.follow.update(dt, &self.player, &world.terrain, &self.sunder.colliders)
     }
@@ -289,6 +323,7 @@ impl Play {
             parts.extend(echo.iter().map(|part| Instance { flags, ..*part }));
         }
         parts.extend(self.wildlife.instances());
+        parts.extend(self.tools.instances());
         parts.extend(self.sunder.instances());
         Live {
             shock: self.shock.map(|(at, strength, age)| {
@@ -302,7 +337,9 @@ impl Play {
     }
 
     pub fn edits(&mut self) -> Vec<Edit> {
-        self.sunder.edits()
+        let mut edits = self.sunder.edits();
+        edits.append(&mut self.tools.edits());
+        edits
     }
 }
 

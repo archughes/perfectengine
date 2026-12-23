@@ -271,6 +271,8 @@ struct SceneBuffers {
     bank: usize,
     /// Scenery, then MAX_LIVE movers, clouds last, then the same movers one frame ago.
     instances: wgpu::Buffer,
+    /// What has been dug; see sand.rs.
+    sand: wgpu::Buffer,
     bind_group: wgpu::BindGroup,
     scenery: u32,
     clouds: clouds::Shapes,
@@ -617,6 +619,9 @@ impl WorldRenderer {
                 Edit::Asset(slot, asset) => {
                     let fits = self.update_asset(slot, asset);
                     debug_assert!(fits, "{} outgrew its slot", slot.name);
+                }
+                Edit::Sand(word, words) => {
+                    self.gpu.queue.write_buffer(&self.scene.sand, *word as u64 * 4, bytemuck::cast_slice(words));
                 }
             }
         }
@@ -1197,7 +1202,7 @@ fn hzb_layout(width: u32, height: u32) -> ([[u32; 4]; HZB_LEVELS], usize, u64) {
 fn create_layouts(gpu: &Gpu) -> Layouts {
     use Slot::*;
     Layouts {
-        scene: gpu.layout("World Scene", &[Uniform, DynamicUniform, Read, Read, Read, Read, RawTexture, Texture, Sampler, Read]),
+        scene: gpu.layout("World Scene", &[Uniform, DynamicUniform, Read, Read, Read, Read, RawTexture, Texture, Sampler, Read, Read]),
         traverse: gpu.layout("Traversal", &[DynamicUniform, Read, ReadWrite, ReadWrite, ReadWrite, Read]),
         splat: gpu.layout("Splat", &[DynamicUniform, Read, ReadWrite]),
         hzb: gpu.layout("Depth Pyramid", &[Uniform, DynamicUniform, Read, ReadWrite]),
@@ -1302,6 +1307,7 @@ fn upload_scene(
     ];
     let instances = gpu.storage("Instances", bytemuck::cast_slice(&records));
     let bounds = gpu.storage("Terrain Bounds", bytemuck::cast_slice(&terrain.bounds));
+    let sand = gpu.storage("Sand", bytemuck::cast_slice(&terrain.sand.image()));
     let hermite = gpu.texture(
         "Terrain Hermite Patches", [resolution, resolution, 1], wgpu::TextureFormat::Rgba32Float,
         wgpu::TextureUsages::TEXTURE_BINDING, Some(bytemuck::cast_slice(&terrain.hermite)),
@@ -1326,6 +1332,7 @@ fn upload_scene(
         (6, wgpu::BindingResource::TextureView(&hermite)),
         (7, wgpu::BindingResource::TextureView(&maps)),
         (8, wgpu::BindingResource::Sampler(sampler)),
+        (10, sand.as_entire_binding()),
     ]);
     let mut bound_levels = [[0u32; 4]; 3];
     for (index, &offset) in terrain.bound_levels.iter().enumerate() {
@@ -1339,6 +1346,7 @@ fn upload_scene(
         surfels,
         bank,
         instances,
+        sand,
         bind_group,
         scenery: world.instances.len() as u32,
         clouds: world.clouds.clone(),
@@ -1603,6 +1611,17 @@ mod tests {
         };
         let mut world = World::build(&Scene::Stress(1), 3).unwrap();
         world.terrain = Terrain::generate(7, 512, 1024.0);
+        // Holes and heaps in the sand have to agree as well.
+        let mut spade = Rng::new(2);
+        let mut dug: Vec<(f32, f32)> = Vec::new();
+        while dug.len() < 12 {
+            let (x, z) = (spade.signed() * 500.0, spade.signed() * 500.0);
+            let load = world.terrain.sand.dig(&world.terrain, x, z, 0.5, 0.3);
+            if load.grains > 0 {
+                world.terrain.sand.heap(x + 1.0, z, 0.3, load);
+                dug.push((x, z));
+            }
+        }
         let source = include_wesl!("world_resolve");
         let name = source
             .split("fn ")
@@ -1627,6 +1646,10 @@ mod tests {
             if world.terrain.zones(x, z, height)[..3].iter().any(|zone| *zone > 0.0) {
                 points.push([x, z, 0.0, 0.0]);
             }
+        }
+        for (index, point) in points.iter_mut().enumerate().filter(|(index, _)| index % 4 == 0) {
+            let (x, z) = dug[index / 4 % dug.len()];
+            *point = [x + 0.5 + rng.signed() * 1.2, z + rng.signed() * 0.7, 0.0, 0.0];
         }
         let gpu = &renderer.gpu;
         let size = size_of_val(&points[..]) as u64;

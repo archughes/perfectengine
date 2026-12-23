@@ -19,6 +19,8 @@ pub mod play;
 pub mod player;
 pub mod props;
 pub mod renderer;
+pub mod sand;
+pub mod sandbox;
 pub mod scatter;
 pub mod scenes;
 pub mod shore;
@@ -26,6 +28,7 @@ pub mod sunder;
 pub mod terrain;
 pub mod tidepool;
 pub mod tree;
+pub mod tunnel;
 pub mod wildlife;
 
 /// Runs `job` over `items` on all available cores, preserving input order.

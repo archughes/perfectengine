@@ -10,6 +10,7 @@ use super::clouds;
 use super::collide::{Colliders, Limb, Shape};
 use super::hero::{self, Hero, Tea};
 use super::noise::Rng;
+use super::sandbox::Kit;
 use super::scatter::{dress_shore, plant, Instance, Palette};
 use super::sunder::{Sunder, CAP_SURFELS, MAX_CAPS, MAX_CUTS};
 use super::terrain::Terrain;
@@ -44,6 +45,8 @@ pub struct World {
     pub clouds: clouds::Shapes,
     pub hero: Hero,
     pub wildlife: Wildlife,
+    /// The spade, the bucket and what castles are made of.
+    pub kit: Option<Kit>,
     /// Where tea is served.
     pub tea: Option<Tea>,
     /// Room for cut records among the nodes, and for cross-sections.
@@ -111,6 +114,7 @@ impl World {
             clouds: clouds::Shapes::default(),
             hero: Hero::new([0; hero::PARTS]),
             wildlife: Wildlife::default(),
+            kit: None,
             tea: None,
             cut_base: 0,
             cap_slots: Vec::new(),
@@ -148,6 +152,14 @@ impl World {
             },
         });
         root
+    }
+
+    /// Sets room aside for an asset that is filled in later.
+    pub fn reserve(&mut self, name: &str, node_capacity: usize, surfel_capacity: usize) -> AssetSlot {
+        let (root, surfel_offset) = (self.nodes.len() as u32, self.surfels.len() as u32);
+        self.nodes.resize(self.nodes.len() + node_capacity, ClusterNode::default());
+        self.surfels.resize(self.surfels.len() + surfel_capacity, PackedSurfel([0; 4]));
+        AssetSlot { name: name.to_owned(), root, node_capacity, surfel_offset, surfel_capacity, source_count: 0, depth: 6, flags: 0 }
     }
 
     /// Completes a scene once its scenery stands: sorts out colliders and adds
@@ -254,6 +266,7 @@ impl World {
         world.populate(seed);
         if *scene == Scene::Island {
             world.wildlife = Wildlife::settle(&mut world, seed);
+            world.kit = Some(Kit::unpack(&mut world));
         }
         println!(
             "WORLD '{}': {} assets, {} clusters, {} stored surfels ({:.1} MiB), {} instances, {:.3} billion virtual surfels, built in {:.2}s",
@@ -270,6 +283,10 @@ impl World {
         println!("  start at={:.2},{:.2},{:.2} facing {:.0} degrees", start.x, start.y, start.z, yaw.to_degrees());
         if let Some(tea) = world.tea {
             println!("  tea is served at={:.2},{:.2},{:.2}", tea.seat.x, tea.seat.y, tea.seat.z);
+        }
+        if let Some(kit) = &world.kit {
+            let (at, _) = kit.waiting;
+            println!("  spade and bucket at={:.2},{:.2},{:.2}", at.x, at.y, at.z);
         }
         for instance in world.instances.iter().filter(|instance| world.tea.is_some_and(|tea| tea.pot == instance.root)) {
             println!("  teapot at={:.2},{:.2},{:.2}", instance.position[0], instance.position[1], instance.position[2]);

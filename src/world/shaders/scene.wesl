@@ -10,6 +10,7 @@ import super::common::{ NEAR,
     INSTANCE_CLOUD, LIVE_CAPACITY, MAT_PLASMA, MAT_CLOUD, swell,
 };
 import super::tidepool::{pooled_ground, pooled_water};
+import super::sand::{moved_ground, sand_at};
 
 @group(0) @binding(0) var<uniform> globals: Globals;
 @group(0) @binding(1) var<uniform> view: View;
@@ -148,7 +149,7 @@ fn terrain_surface(xz: vec2<f32>, spacing: f32) -> vec3<f32> {
     } else if (zones.x > 0.0) {
         surface = mix(surface, beach_ripples(surface, spacing), zones.x);
     }
-    return pooled_ground(globals.pools, xz, surface);
+    return moved_ground(xz, pooled_ground(globals.pools, xz, surface));
 }
 
 // The lower half of the texture holds what the land is like, the upper half
@@ -567,7 +568,11 @@ fn terrain_surfel(entry: vec2<u32>, index: u32) -> Surfel {
     let surface = terrain_surface(xz, spacing);
     let radius = spacing * 1.05;
     let steep = length(surface.yz);
-    if (steep > 1.2 && shore_zones(xz, surface.x).z > 0.2) {
+    let moved = sand_at(xz);
+    if (moved.open > 0.5) {
+        return empty_surfel();
+    }
+    if (steep > 1.2 && (abs(moved.ground.x) > 0.01 || shore_zones(xz, surface.x).z > 0.2)) {
         // The face of a ledge is shorter than a stretched disc: lay this one
         // between two points of the surface instead, so that nothing sticks out.
         let uphill = surface.yz / steep;
