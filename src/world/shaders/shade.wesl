@@ -507,10 +507,12 @@ fn light_surface(s: Surface, pixel: vec2<f32>, noise: f32) -> vec3<f32> {
         let rim = 0.04 + 0.4 * pow(1.0 - max(dot(v, s.normal), 0.0), 5.0);
         let bounced = reflect(-v, s.normal);
         var seen = sky_radiance(bounced);
-        if (s.wetness > 0.35) {
+        // Seen from above, wet ground reflects too little to be worth a trace.
+        let shine = smoothstep(0.35, 0.5, s.wetness) * smoothstep(0.03, 0.06, gloss * rim * occlusion);
+        if (shine > 0.0) {
             // Wet sand and stone show what stands behind them.
             let traced = reflect_scene(s.position + s.normal * 0.05, bounced, noise);
-            seen = mix(seen, traced.rgb, traced.a);
+            seen = mix(seen, traced.rgb, traced.a * shine);
         }
         color += seen * gloss * rim * occlusion;
     }

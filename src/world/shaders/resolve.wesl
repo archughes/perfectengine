@@ -7,7 +7,7 @@ import super::common::{
     pixel_ray, oct_encode, hash_u32, unit4, fbm2, noise2, to_view, to_previous_view,
 };
 import super::scene::{
-    globals, view, fetch_surfel, entry_footprint, asset_look, grass_look, grass_color,
+    globals, view, fetch_surfel, accept_spare_lanes, entry_footprint, asset_look, grass_look, grass_color,
     terrain_surface, terrain_map, PROCEDURAL, KIND_TERRAIN, KIND_LEAVES, KIND_SNOW,
     leaf_look, SurfelLook, previous_position, instances,
 };
@@ -134,6 +134,8 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
         wetness = ground.wetness;
         ao = terrain_map(position.xz).y;
     } else {
+        // Whatever reached this pixel was drawn.
+        accept_spare_lanes(64.0);
         let surfel = fetch_surfel(entry, lane, entry_footprint(entry));
         normal = surfel.normal;
         material = surfel.kind_bits & 15u;

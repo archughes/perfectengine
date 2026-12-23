@@ -774,8 +774,9 @@ impl WorldRenderer {
             flags: [
                 VIEW_ORTHO
                     | if index == 0 && self.quality.grass { VIEW_GRASS } else { 0 }
-                    // A cascade kept for several frames must survive turning around.
-                    | if index < CASCADES - 1 { VIEW_SWEEP } else { 0 },
+                    // Only a cascade drawn afresh for every view may leave out
+                    // what this one can't see; the others outlive a turn.
+                    | if index == 0 { VIEW_SWEEP } else { 0 },
                 index as u32 * self.quality.shadow_resolution * self.quality.shadow_resolution,
                 0, 0,
             ],

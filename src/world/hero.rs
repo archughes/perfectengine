@@ -60,7 +60,7 @@ const LIDS: usize = 26;
 const MOUTH: usize = 27;
 const BROWS: usize = 31;
 /// Features are modelled this much larger, for the sake of the bend's range.
-const MAGNIFIED: f32 = 4.0;
+const MAGNIFIED: f32 = 5.0;
 const NAMES: [&str; PARTS] = [
     "torso", "head", "arm", "arm", "forearm", "forearm", "thigh", "thigh", "shin", "shin", "sleeve", "sleeve",
     "skirt front", "skirt front", "skirt back", "skirt back", "cape", "cape", "hair", "sash", "katana", "scabbard",
@@ -328,9 +328,9 @@ fn neck_gap(p: Vec3) -> f32 {
 
 fn body(p: Vec3) -> f32 {
     let side = Vec3::new(p.x.abs(), p.y, p.z);
-    let hips = ellipsoid(p, Vec3::new(0.0, -0.012, 0.006), Vec3::new(0.157, 0.112, 0.102));
-    let seat = ellipsoid(side, Vec3::new(0.066, -0.042, 0.047), Vec3::new(0.077, 0.079, 0.07));
-    let waist = capsule(p, Vec3::new(0.0, 0.0, 0.004), Vec3::new(0.0, 0.3, 0.0), 0.069, 0.072);
+    let hips = ellipsoid(p, Vec3::new(0.0, -0.022, 0.006), Vec3::new(0.176, 0.118, 0.106));
+    let seat = ellipsoid(side, Vec3::new(0.068, -0.05, 0.07), Vec3::new(0.086, 0.088, 0.086));
+    let waist = capsule(p, Vec3::new(0.0, 0.0, 0.004), Vec3::new(0.0, 0.3, 0.0), 0.064, 0.07);
     let chest = ellipsoid(p, Vec3::new(0.0, 0.315, 0.002), Vec3::new(0.122, 0.145, 0.088));
     // A moulded breastplate.
     let bust = ellipsoid(side, Vec3::new(0.055, 0.316, -0.074), Vec3::new(0.057, 0.057, 0.058));
@@ -338,7 +338,7 @@ fn body(p: Vec3) -> f32 {
     // Slopes from the neck to the shoulders, and the collar bones.
     let slope = capsule(side, Vec3::new(0.018, 0.507, 0.03), Vec3::new(0.128, 0.438, 0.012), 0.021, 0.029);
     let clavicle = capsule(side, Vec3::new(0.016, 0.447, -0.043), Vec3::new(0.125, 0.459, -0.006), 0.0075, 0.007);
-    let trunk = blend(blend(blend(hips, seat, 0.05), waist, 0.085), chest, 0.085);
+    let trunk = blend(blend(blend(hips, seat, 0.035), waist, 0.075), chest, 0.085);
     let trunk = blend(blend(trunk, bust, 0.026), yoke, 0.055);
     blend(blend(blend(trunk, slope, 0.05), neck(p - NECK), 0.035), clavicle, 0.012)
 }
@@ -354,7 +354,7 @@ fn torso_gap(p: Vec3) -> f32 {
     let cuirass = lower.max(p.y - 0.449 - 0.12 * x).max(p.z - 0.012).max(notched(side, p.y, 0.33, 0.014, 0.014))
         .max(0.029 - (p.x * p.x + (p.y - CORE.y) * (p.y - CORE.y)).sqrt());
     let blades = notched(0.262 - 0.25 * x - p.y, x, 0.06, 0.012, 0.014).max(p.y - 0.447).max(0.015 - x).max(0.02 - p.z).max(side);
-    let socket = 0.066 - ((x - 0.112) * (x - 0.112) + (p.y + 0.052) * (p.y + 0.052)).sqrt();
+    let socket = 0.068 - ((x - 0.122) * (x - 0.122) + (p.y + 0.052) * (p.y + 0.052)).sqrt();
     let pelvis = notched(p.y - 0.004 - 0.33 * x, x, 0.034, 0.009, 0.014).max(socket);
     // The skin of the neck closes the armour above.
     let gorget = (0.4535 + 0.12 * x - p.y).max(neck_gap(p - NECK));
@@ -422,7 +422,7 @@ fn torso() -> Vec<SourceSurfel> {
     let tuck = |y: f32| smoothstep(-0.034, -0.026, y) * smoothstep(0.045, 0.036, y);
     let dressed = |p: Vec3| p.y < 0.447 && !(p.z < 0.02 && p.x.abs() < collar(p.y)) && p.y < 0.487 - p.x.abs() * 0.3;
     // The sash is stiff: it bridges the hollows of the waist.
-    let core = |p: Vec3| blend(body(p), capsule(p, Vec3::new(0.0, 0.03, 0.0), Vec3::new(0.0, 0.18, 0.0), 0.079, 0.079), 0.03);
+    let core = |p: Vec3| blend(body(p), capsule(p, Vec3::new(0.0, 0.03, 0.0), Vec3::new(0.0, 0.18, 0.0), 0.075, 0.075), 0.03);
     let gauze = [0.12, 0.15, 0.3];
     let mut robe = sculpt(|p| {
         let band = obi(p.y);
@@ -839,7 +839,7 @@ fn half_lip(index: usize) -> Vec<SourceSurfel> {
 
 /// Inner end of an eyebrow.
 fn brow_root(side: f32) -> Vec3 {
-    on_face(side * (EYE.x - 0.017), 0.2076)
+    on_face(side * (EYE.x - 0.017), 0.2112)
 }
 
 fn eyebrow(side: f32) -> Vec<SourceSurfel> {
@@ -847,7 +847,7 @@ fn eyebrow(side: f32) -> Vec<SourceSurfel> {
     for column in 0..84 {
         for row in 0..7 {
             let x = -0.017 + 0.04 * (column as f32 + 0.5) / 84.0;
-            let arch = 0.2098 + 0.0022 * smoothstep(-0.016, 0.004, x) - 0.0058 * smoothstep(0.002, 0.023, x);
+            let arch = 0.2112 + 0.0016 * smoothstep(-0.016, 0.006, x) - 0.0066 * smoothstep(0.004, 0.024, x);
             let thick = 0.00135 * smoothstep(0.025, -0.004, x) * smoothstep(-0.0185, -0.012, x) + 0.0002;
             let v = (row as f32 + 0.5) / 7.0 * 2.0 - 1.0;
             let p = on_face(side * (EYE.x + x), arch + thick * v);
@@ -1118,7 +1118,7 @@ fn forearm() -> Vec<SourceSurfel> {
 
 fn leg(index: usize) -> Vec<SourceSurfel> {
     if index < SHINS {
-        let flesh = limb(THIGH, 0.08, 0.071, 0.042, |p| ellipsoid(p, Vec3::new(0.0, -0.1, -0.008), Vec3::new(0.071, 0.16, 0.076)));
+        let flesh = limb(THIGH, 0.09, 0.077, 0.042, |p| ellipsoid(p, Vec3::new(0.0, -0.09, 0.0), Vec3::new(0.08, 0.17, 0.086)));
         // One long plate, split down the outside and cut away behind the knee.
         let gap = |p: Vec3| {
             let split = 0.011 * smoothstep(-0.02, -0.12, p.y) - (p.z - 0.015).abs();
@@ -1194,7 +1194,8 @@ fn skirt(index: usize) -> Vec<SourceSurfel> {
             let r = 0.012 + lift + fold + 0.07 * v + 0.014 * smoothstep(length - 0.05, length, v) + 0.012 * (index % 2) as f32;
             // Close at the waist, out over the hips, then straight down.
             let hip = smoothstep(-0.01, 0.12, v);
-            Vec3::new(angle.cos() * (0.112 + 0.05 * hip + r), 0.07 - v, angle.sin() * (0.09 + 0.032 * hip + r))
+            let behind = angle.sin().max(0.0) * smoothstep(0.0, 0.15, v);
+            Vec3::new(angle.cos() * (0.108 + 0.07 * hip + r), 0.07 - v, angle.sin() * (0.088 + 0.03 * hip + 0.05 * behind + r))
         }, |u, v| {
             let hem = length - v;
             // The front edges are lined, like the hem.
@@ -1284,8 +1285,8 @@ fn long_hair() -> Vec<SourceSurfel> {
 fn sash_tails() -> Vec<SourceSurfel> {
     let mut surfels = Vec::new();
     for (side, length) in [(-1.0f32, 0.56), (1.0, 0.5)] {
-        surfels.extend(sheet(0.085, length, 0.006, |u, v| {
-            Vec3::new(side * (0.034 + 0.05 * v) + (u - 0.5) * 0.085, -v, 0.005 * side + 0.004 * (u * 9.0).sin())
+        surfels.extend(sheet(0.062, length, 0.006, |u, v| {
+            Vec3::new(side * (0.026 + 0.04 * v) + (u - 0.5) * 0.062, -v, 0.005 * side + 0.004 * (u * 9.0).sin())
         }, |u, v| {
             let edge = (length - v).min(u * 0.085).min((1.0 - u) * 0.085);
             Some((if edge < 0.005 { [0.8, 0.6, 0.24] } else { yuzen(u * 0.085 + side, v, 0.03 + 0.4 * (length - v), PINK, 9).0 }, 1.0))
@@ -1477,14 +1478,18 @@ struct Pose {
     wings: [f32; 2],
     /// Hips: sideways shift over the standing leg, and tilt towards the free one.
     sway: [f32; 2],
+    /// Arms turned about their own length; brings the forearms inwards.
+    turn: [f32; 2],
+    /// Head laid towards a shoulder.
+    tilt: f32,
 }
 
 impl Pose {
-    fn channels(&mut self) -> [&mut f32; 25] {
-        let Self { body: [b0, b1, b2, b3], feet: [f0, f1], toes: [t0, t1], planted, arms: [[a0, a1, a2], [a3, a4, a5]], head: [h0, h1], wings: [w0, w1], sway: [s0, s1] } = self;
+    fn channels(&mut self) -> [&mut f32; 28] {
+        let Self { body: [b0, b1, b2, b3], feet: [f0, f1], toes: [t0, t1], planted, arms: [[a0, a1, a2], [a3, a4, a5]], head: [h0, h1], wings: [w0, w1], sway: [s0, s1], turn: [r0, r1], tilt } = self;
         [
             // Loose ones first.
-            a0, a1, a2, a3, a4, a5, b3, h0, h1, w0, w1, s0, s1,
+            a0, a1, a2, a3, a4, a5, b3, h0, h1, w0, w1, s0, s1, r0, r1, tilt,
             b0, b1, b2, planted, t0, t1,
             &mut f0.x, &mut f0.y, &mut f0.z, &mut f1.x, &mut f1.y, &mut f1.z,
         ]
@@ -1507,7 +1512,7 @@ impl Pose {
         let steps = (dt * stiff * 4.0).ceil().clamp(1.0, 16.0);
         let step = dt / steps;
         for (index, ((value, speed), goal)) in self.channels().into_iter().zip(drift.channels()).zip(target.channels()).enumerate() {
-            if index >= 13 {
+            if index >= 16 {
                 *value += (*goal - *value) * direct;
                 continue;
             }
@@ -1697,6 +1702,8 @@ impl Hero {
             Act::Strike { .. } => 26.0,
             Act::Tea { .. } => 4.0,
             Act::None if player.gait == Gait::Ground && speed > 0.25 => 22.0,
+            // At rest nothing is hurried.
+            Act::None if self.idle > 0.9 => 3.4,
             Act::None => 9.0,
         };
         self.idle = if speed < 0.25 && player.gait == Gait::Ground && act == Act::None && player.charge <= 0.0 { self.idle + dt } else { 0.0 };
@@ -1739,7 +1746,7 @@ impl Hero {
                 Gait::Ground if fast > 0.05 => Mood { smile: 0.2, parted: 0.35 * fast, raise: -0.45 * fast, worry: -0.6 * fast, squint: 0.3 * fast, quirk: 0.0 },
                 _ => {
                     // At rest her thoughts wander: calm, amused, curious, wistful.
-                    let calm = Mood { smile: 0.18, ..Mood::default() };
+                    let calm = Mood { smile: 0.32, raise: 0.12, worry: 0.12, ..Mood::default() };
                     match (self.idle / 3.7) as u32 % 6 {
                         1 => Mood { smile: 0.85, raise: 0.25, squint: 0.12, ..calm },
                         3 => Mood { smile: 0.3, raise: 0.3, quirk: 0.9, ..calm },
@@ -1770,11 +1777,11 @@ impl Hero {
         };
         let mouth = self.mouth;
         for (half, side) in [(0, -1.0), (1, 1.0)] {
-            let lift = 0.0034 * mood.smile;
+            let lift = 0.0052 * mood.smile;
             place(MOUTH + half, mouth + UP * (0.0007 * mood.parted - 0.0006 * mood.smile), 0.0, side, lift, 0.0175);
             place(MOUTH + 2 + half, mouth - UP * (0.0026 * mood.parted + 0.0006 * mood.smile), 0.0, side, lift + 0.0019 * mood.parted, 0.0175);
-            let raise = 0.0032 * mood.raise + 0.0034 * mood.quirk * (0.35 + 0.65 * side);
-            place(BROWS + half, self.brows[half] + UP * (raise + 0.0022 * mood.worry), -0.11 * mood.worry, side, 0.0012 * mood.raise, 0.04);
+            let raise = 0.0042 * mood.raise + 0.0042 * mood.quirk * (0.35 + 0.65 * side);
+            place(BROWS + half, self.brows[half] + UP * (raise + 0.0022 * mood.worry), -0.16 * mood.worry, side, 0.0022 * mood.raise, 0.04);
         }
     }
 
@@ -1784,44 +1791,65 @@ impl Hero {
         if airborne && player.velocity.y > 15.0 && !self.tumbled {
             (self.tumbling, self.tumbled) = (true, true);
         }
-        self.tumbled &= airborne;
+        // Flying up fast is no leap, so only touching down makes her ready again.
+        self.tumbled &= !matches!(player.gait, Gait::Ground | Gait::Swim);
         if self.tumbling {
             // Slow at both ends, a blur in the middle.
             let t = self.flip / TAU;
-            self.flip += dt * (2.2 + 34.0 * t * (1.0 - t));
-            if self.flip >= TAU || !airborne {
+            // Interrupted, she finishes the turn in a hurry rather than snap upright.
+            let hurry = if airborne { 1.0 } else { 3.5 };
+            self.flip += dt * hurry * (2.2 + 34.0 * t * (1.0 - t));
+            if self.flip >= TAU {
                 (self.flip, self.tumbling) = (0.0, false);
             }
         }
     }
 
-    /// Weight on one leg, hip out, shoulders level against it. Left alone for a
-    /// while she changes legs, looks around, and rests a hand on the hilt.
+    /// Weight on one leg, hip out, shoulders level against it, the other knee
+    /// soft. Left alone she drifts from one quiet pose into the next.
     fn standing(&self) -> Pose {
         let breath = (self.clock * 1.5).sin();
         let slow = |rate: f32, sharp: f32| ((self.clock * rate).sin() * sharp).clamp(-1.0, 1.0);
-        let weight = slow(0.23, 4.0);
-        let glance = slow(0.37, 2.5) * smoothstep(1.0, 3.0, self.idle);
-        let rest = smoothstep(3.0, 4.2, self.idle) * (0.5 - 0.5 * slow(0.19, 6.0));
+        // Changes legs every so often, stepping rather than sliding.
+        let weight = slow(0.21, 5.0);
+        let step = 0.045 * (1.0 - weight * weight);
         let (left, right) = (0.5 - 0.5 * weight, 0.5 + 0.5 * weight);
-        let mut pose = Pose {
-            body: [-0.014 + 0.003 * breath, 0.012 - 0.008 * breath, 0.02 * weight, 0.05 * weight],
-            feet: [
-                Vec3::new(-0.07 - 0.035 * right, ANKLE, 0.02 - 0.075 * right),
-                Vec3::new(0.07 + 0.035 * left, ANKLE, 0.02 - 0.075 * left),
-            ],
-            toes: [0.0; 2],
-            planted: 1.0,
-            arms: [[0.04 + 0.02 * breath, 0.14 + 0.03 * right, 0.24], [0.03 + 0.02 * breath, 0.14 + 0.03 * left, 0.3]],
-            head: [0.02 * breath - 0.04 * glance.abs(), 0.42 * glance],
-            wings: [0.0, 0.0],
-            sway: [0.03 * weight, 0.085 * weight],
+        // Per pose: left arm, right arm, their turns, twist, nod, gaze, tilt.
+        type Stance = ([f32; 3], [f32; 3], [f32; 2], [f32; 4]);
+        const STANCES: [Stance; 6] = [
+            // One hand before the sash, the other loose at her side.
+            ([0.03, 0.51, 1.87], [0.02, 0.2, 0.34], [0.9, 0.45], [0.1, 0.03, 0.12, 0.09]),
+            // Both hands folded.
+            ([0.1, 0.43, 1.59], [0.04, 0.49, 1.72], [1.0, 0.95], [-0.05, 0.1, -0.08, -0.07]),
+            // Fingers on the hilt, the other arm behind her.
+            ([-0.54, 0.58, 1.89], [-0.49, 0.65, 1.59], [0.2, 1.6], [0.16, -0.03, 0.3, -0.1]),
+            // Deep in thought, a hand to her chin and the other under its elbow.
+            ([0.27, 0.26, 1.75], [1.06, 0.0, 2.36], [1.15, 0.75], [-0.1, -0.03, -0.15, 0.15]),
+            // Over the shoulder, fingertips to her hair.
+            ([-0.12, 0.26, 0.5], [2.2, 0.8, 2.21], [0.5, 0.82], [-0.2, 0.02, -0.6, 0.13]),
+            // An open palm, as if to catch a petal.
+            ([0.05, 0.2, 0.4], [0.35, 0.37, 1.69], [0.6, 0.14], [0.16, 0.16, 0.2, 0.06]),
+        ];
+        let (left_arm, right_arm, turn, [twist, nod, gaze, tilt]) = STANCES[(self.idle / 6.5) as usize % STANCES.len()];
+        let live = |arm: [f32; 3], phase: f32| {
+            let drift = (self.clock * 0.9 + phase).sin();
+            [arm[0] + 0.03 * breath, arm[1] + 0.02 * drift, arm[2] + 0.05 * drift]
         };
-        let hilt = [0.1, 0.3, 0.95];
-        for (value, to) in pose.arms[0].iter_mut().zip(hilt) {
-            *value += (to - *value) * rest;
+        Pose {
+            body: [-0.018 + 0.004 * breath, -0.035 - 0.01 * breath, 0.02 * weight, twist + 0.07 * weight],
+            feet: [
+                Vec3::new(-0.062 + 0.012 * right, ANKLE + step, 0.035 - 0.15 * right),
+                Vec3::new(0.062 - 0.012 * left, ANKLE + step, 0.035 - 0.15 * left),
+            ],
+            toes: [-0.25 * right, -0.25 * left],
+            planted: 1.0,
+            arms: [live(left_arm, 0.0), live(right_arm, 1.9)],
+            head: [nod + 0.02 * breath, gaze + 0.05 * (self.clock * 0.37).sin()],
+            wings: [0.0, 0.0],
+            sway: [0.047 * weight, 0.15 * weight],
+            turn,
+            tilt: tilt + 0.02 * (self.clock * 0.51).sin(),
         }
-        pose
     }
 
     fn kneeling(&self, act: Act) -> Pose {
@@ -1841,6 +1869,8 @@ impl Hero {
             head: [-0.3 * bow - 0.38 * watch + 0.24 * sip, -0.08 * watch],
             wings: [0.0; 2],
             sway: [0.0; 2],
+            turn: [0.25; 2],
+            tilt: 0.0,
         };
         let kneel = pose;
         pose = stand;
@@ -1891,6 +1921,7 @@ impl Hero {
             (player.turning * speed * -0.012).clamp(-0.35, 0.35),
             0.17 * (TAU * (self.stride - 0.02)).cos() * (1.0 + 0.7 * run - 0.6 * sprint),
         ];
+        pose.turn = [0.5 - 0.2 * run; 2];
         // Eyes stay on the horizon while everything else moves.
         pose.head[1] = -0.5 * pose.body[3];
         pose.head[0] = 0.1 * run + 0.12 * sprint + 0.26 * player.surge - 0.03 * bounce;
@@ -1923,6 +1954,8 @@ impl Hero {
             head: [0.12 * rising - 0.28 * falling + 0.3 * tuck, 0.0],
             wings: [0.45 * falling, 0.0],
             sway: [0.0; 2],
+            turn: [0.25; 2],
+            tilt: 0.0,
         }
     }
 
@@ -1947,6 +1980,8 @@ impl Hero {
             head: [0.85 * rush * (1.0 - 0.3 * climb), 0.0],
             wings: [0.75 - 0.35 * rush, 0.1 * drift],
             sway: [0.0; 2],
+            turn: [0.25; 2],
+            tilt: 0.0,
         }
     }
 
@@ -1966,6 +2001,8 @@ impl Hero {
             head: [0.55 * smoothstep(0.3, 2.8, speed), 0.0],
             wings: [0.2, 0.0],
             sway: [0.0; 2],
+            turn: [0.25; 2],
+            tilt: 0.0,
         }
     }
 
@@ -1992,7 +2029,7 @@ impl Hero {
         // Turning over in the air happens about the hips.
         let yaw = compose(yaw, quaternion(RIGHT, -self.flip));
         let lean = compose(yaw, compose(quaternion(BACK, pose.body[2]), quaternion(RIGHT, -pose.body[1])));
-        let spine = compose(lean, compose(quaternion(UP, pose.body[3]), quaternion(BACK, -0.35 * pose.sway[1])));
+        let spine = compose(lean, compose(quaternion(UP, pose.body[3]), quaternion(BACK, -0.62 * pose.sway[1])));
         let pelvis = compose(lean, compose(quaternion(UP, -pose.body[3] * 0.5), quaternion(BACK, pose.sway[1])));
         let part = |index: usize, position: Vec3, rotation: [f32; 4], scale: f32| Instance {
             position: [position.x, position.y, position.z],
@@ -2006,7 +2043,7 @@ impl Hero {
         let hidden = |index: usize| Instance { flags: Instance::MOVING | Instance::HIDDEN, ..part(index, hips, yaw, 1.0) };
         let mut parts = [Instance::default(); PARTS];
         parts[TORSO] = part(TORSO, hips, spine, 1.0);
-        let gaze = compose(quaternion(UP, -pose.head[1]), quaternion(RIGHT, pose.head[0]));
+        let gaze = compose(compose(quaternion(UP, -pose.head[1]), quaternion(RIGHT, pose.head[0])), quaternion(BACK, pose.tilt));
         // The head levels itself against part of the body's lean.
         let steady = quaternion(RIGHT, pose.body[1] * 0.35 * pose.planted);
         let neck = hips + rotate(spine, NECK);
@@ -2101,14 +2138,14 @@ impl Hero {
                 lower = hang(elbow, wrist, front);
             } else {
                 let [swing, out, bend] = pose.arms[side];
-                upper = compose(spine, compose(quaternion(RIGHT, swing), quaternion(BACK, out * mirror)));
+                upper = compose(spine, compose(compose(quaternion(RIGHT, swing), quaternion(BACK, out * mirror)), quaternion(UP, pose.turn[side] * mirror)));
                 elbow = shoulder + rotate(upper, Vec3::new(0.0, -UPPER_ARM, 0.0));
                 lower = compose(upper, quaternion(RIGHT, bend));
             }
             parts[ARMS + side] = part(ARMS + side, shoulder, upper, 1.0);
             parts[FOREARMS + side] = part(FOREARMS + side, elbow, lower, 1.0);
 
-            let hip = hips + rotate(pelvis, Vec3::new(0.078 * mirror, -0.03, 0.002));
+            let hip = hips + rotate(pelvis, Vec3::new(0.084 * mirror, -0.03, 0.006));
             let placed = player.position + rotate(yaw_only, ankles[side]);
             let hanging = hips + rotate(pelvis, pose.feet[side] - UP * HIP);
             let front = rotate(if pose.planted > 0.5 { yaw } else { pelvis }, -BACK);
@@ -2121,7 +2158,7 @@ impl Hero {
 
         // The scabbard rides on the left hip, hilt forward.
         let sheath = compose(pelvis, compose(quaternion(UP, PI - 0.22), quaternion(RIGHT, -0.42)));
-        let sheath_at = hips + rotate(pelvis, Vec3::new(-0.185, 0.11, -0.14));
+        let sheath_at = hips + rotate(pelvis, Vec3::new(-0.2, 0.11, -0.14));
         parts[SCABBARD] = part(SCABBARD, sheath_at, sheath, 1.0);
         let (sword_at, sword_turn) = sword.unwrap_or_else(|| {
             if self.drawn > 0.0 {
@@ -2198,7 +2235,7 @@ impl Hero {
                 }
                 _ => {
                     let back = rotate(pelvis, BACK);
-                    (hips + rotate(pelvis, Vec3::new(0.0, 0.062, 0.158)), 0.55, (back * 0.12 - UP).normalized_or(-UP), back, 60.0)
+                    (hips + rotate(pelvis, Vec3::new(0.0, 0.062, 0.168)), 0.55, (back * 0.12 - UP).normalized_or(-UP), back, 60.0)
                 }
             };
             let hem = &mut self.hems[panel];

@@ -177,6 +177,15 @@ fn drape(p: vec3<f32>, bend: vec2<f32>, time: f32) -> vec3<f32> {
     return vec3<f32>(p.x + bend.x * t * t + ripple.x, p.y * (1.0 - 0.6 * min(swing, 0.8)), p.z + bend.y * t * t + ripple.y);
 }
 
+// How many lanes past the last one drawn still count as present. Pipelines may
+// round `need` differently, and a later pass must never lose a surfel that an
+// earlier one drew.
+var<private> spare_lanes: f32 = 0.0;
+
+fn accept_spare_lanes(count: f32) {
+    spare_lanes = count;
+}
+
 // How many footprint-sized surfels it takes to cover a whole asset's area.
 fn root_need(entry: vec2<u32>, footprint: f32) -> f32 {
     let node = nodes[entry.y];
@@ -210,11 +219,13 @@ fn asset_surfel(entry: vec2<u32>, index: u32, footprint: f32) -> Surfel {
     }
     let instance = instances[entry.x];
     var grow = 1.0;
+    // Enlarged surfels stop here, so that broad ones don't smother fine detail.
+    var largest = 1.0e9;
     if (entry.y == instance.root) {
         // A whole asset smaller than its own root cluster: thin the (shuffled)
         // root surfels out and enlarge the survivors to keep the same area.
         let need = root_need(entry, footprint);
-        if (f32(index) >= max(need, ROOT_MINIMUM)) {
+        if (f32(index) >= max(need, ROOT_MINIMUM) + spare_lanes) {
             return empty_surfel();
         }
         // Below the minimum the traversal thins out whole instances, so the
@@ -224,12 +235,14 @@ fn asset_surfel(entry: vec2<u32>, index: u32, footprint: f32) -> Surfel {
         // Between two levels of the tree there is a factor of four. Surfels are
         // stored so that any prefix covers the cluster; draw as many as the
         // screen can show, each enlarged to make up for the rest.
-        let ratio = node.lod_radius * instance.scale / max(cluster_footprint(node, instance), 1.0e-6);
+        let target_radius = max(cluster_footprint(node, instance), 1.0e-6);
+        let ratio = node.lod_radius * instance.scale / target_radius;
         let need = max(ceil(f32(count) * min(ratio * ratio, 1.0)), min(f32(count), 16.0));
-        if (f32(index) >= need) {
+        if (f32(index) >= need + spare_lanes) {
             return empty_surfel();
         }
         grow = sqrt(f32(count) / need);
+        largest = 1.35 * target_radius;
     }
     let slot = node.surfel_offset + index;
     let word = stored_surfel(slot);
@@ -281,7 +294,8 @@ fn asset_surfel(entry: vec2<u32>, index: u32, footprint: f32) -> Surfel {
             normal = normalize(normal + cross(normal, tangent) * flutter);
         }
     }
-    let radius = decode_radius(word.z) * instance.scale * grow;
+    let stored = decode_radius(word.z) * instance.scale;
+    let radius = max(stored, min(stored * grow, largest));
     let aspect = f32(word.z >> 24u) / 255.0;
     if ((instance.flags & INSTANCE_GHOST) != 0u) {
         return Surfel(position, normal, tangent * radius, cross(normal, tangent) * (radius * aspect),

@@ -35,7 +35,8 @@ Camera
   at=x,y,z  look=x,y,z  fov=62  orbit=a..b (degrees around the look point)
 Character
   hero=on|off       show the character in headless images (always there in the window)
-  study=walk|run|sprint|jump|slash   film her moving, up close: with frames=N movie=DIR;
+  study=walk|run|sprint|jump|slash|face|rest
+                      film her moving, up close: with frames=N movie=DIR;
                     view it from orbit=degrees
   tour=a..b         film the scripted tour between two moments (seconds):
                     tea, sword practice, a giant leap, a surge
@@ -155,6 +156,14 @@ impl Options {
         if options.movie.is_some() && options.frames < 2 {
             return Err("movie=DIR also needs frames=N with N of at least 2.".to_owned());
         }
+        if options.study.is_some() {
+            if options.movie.is_none() {
+                return Err("study=MOVEMENT also needs movie=DIR and frames=N.".to_owned());
+            }
+            if options.shot.is_some() || options.bench.is_some() || options.tour.is_some() {
+                return Err("study can't be combined with shot, bench or tour.".to_owned());
+            }
+        }
         Ok(Some(options))
     }
 
@@ -208,7 +217,7 @@ impl Options {
             "bench" => self.bench = Some(integer(value, 1, 100_000)?),
             "hero" => self.hero = switch(value)?,
             "study" => match value {
-                "walk" | "run" | "sprint" | "jump" | "slash" => (self.study, self.hero) = (Some(value.to_owned()), true),
+                "walk" | "run" | "sprint" | "jump" | "slash" | "face" | "rest" => (self.study, self.hero) = (Some(value.to_owned()), true),
                 _ => return Err(format!("unknown movement '{value}'")),
             },
             "tour" => {
@@ -425,13 +434,26 @@ fn film_study(options: &Options, world: &World, renderer: &mut WorldRenderer, mo
             play.slash(false);
         }
         play.update(1.0 / 60.0, &controls, world);
+        // Moods and poses take their time, so these skip ahead between
+        // groups of pictures.
+        let (group, pause) = match motion {
+            "face" => (2, 28),
+            "rest" => (4, 192),
+            _ => (1, 0),
+        };
+        if shown.is_some_and(|step| step % group == 0) {
+            for _ in 0..pause {
+                play.update(1.0 / 60.0, &controls, world);
+            }
+        }
         if step + 16 < LEAD {
             continue;
         }
         let t = shown.unwrap_or(0) as f32 / (options.frames * 2) as f32;
         let angle = play.player.heading + options.orbit.at(t).to_radians();
-        let middle = play.player.position + Vec3::new(0.0, 0.95, 0.0);
-        let away = Vec3::new(angle.sin(), 0.12, -angle.cos()) * 3.4;
+        let (height, distance) = if motion == "face" { (1.5, 0.95) } else { (0.95, 3.4) };
+        let middle = play.player.position + Vec3::new(0.0, height, 0.0);
+        let away = Vec3::new(angle.sin(), 0.12 * height.recip(), -angle.cos()) * distance;
         let camera = Camera::looking_at(middle + away, middle, options.fov.unwrap_or(42.0));
         let time = 10.0 + step as f32 / 60.0;
         renderer.apply(&play.edits());
@@ -532,10 +554,6 @@ fn benchmark(options: &Options, world: &World, renderer: &mut WorldRenderer, fra
         }
     }
     samples.sort_by(f64::total_cmp);
-    let median = |values: &mut Vec<f32>| {
-        values.sort_by(f32::total_cmp);
-        values.get(values.len() / 2).copied().unwrap_or(0.0)
-    };
     println!(
         "BENCH {} {}x{}: median {:.2} ms, p95 {:.2} ms over {frames} frames",
         world.name, options.size.0, options.size.1,
@@ -549,8 +567,10 @@ fn benchmark(options: &Options, world: &World, renderer: &mut WorldRenderer, fra
         last.clusters[0], last.clusters[1], last.splats(), last.deferred, last.shadow_clusters,
         if last.overflowed() { "; QUEUE OVERFLOW" } else { "" },
     );
+    // Means, because some shadow cascades are only drawn every few frames.
     for (index, name) in STAGES.iter().enumerate().take_while(|_| !stages.is_empty()) {
-        println!("  {name:<14} {:>8.2} ms", median(&mut stages.iter().map(|stage| stage[index]).collect()));
+        let total: f32 = stages.iter().map(|stage| stage[index]).sum();
+        println!("  {name:<14} {:>8.2} ms", total / stages.len() as f32);
     }
     Ok(())
 }

@@ -492,6 +492,7 @@ mod tests {
     use super::*;
     use crate::world::scenes::Scene;
     use crate::world::tree::Species;
+    use crate::world::scatter::unrotate;
 
     fn stand_before(world: &World, distance: f32) -> Play {
         let mut play = Play::new(world);
@@ -549,10 +550,12 @@ mod tests {
         let before = play.sunder.instances().next().unwrap();
         run(&mut play, &world, 8.0);
         let after = play.sunder.instances().next().unwrap();
-        // Asset origins move with the piece, so this is how far it dropped.
-        let travelled = Vec3::new(after.position[0] - before.position[0], after.position[1] - before.position[1], after.position[2] - before.position[2]);
-        let turned: f32 = before.rotation.iter().zip(after.rotation).map(|(a, b)| a * b).sum::<f32>().abs();
-        assert!(travelled.length() > 1.0 || turned < 0.95, "the branch hung in the air: {travelled:?}");
+        // Follow the middle of the cut limb, wherever the piece's origin is.
+        let place = |piece: &Instance| Vec3::new(piece.position[0], piece.position[1], piece.position[2]);
+        let held = unrotate(before.rotation, middle - place(&before)) * before.scale.recip();
+        let landed = place(&after) + rotate(after.rotation, held) * after.scale;
+        let height = landed.y - world.terrain.height(landed.x, landed.z);
+        assert!(landed.y < middle.y - 1.0 && height < 1.5, "the branch hung in the air: {middle:?} to {landed:?}");
         // What is left is still rooted where it grew.
         assert!(play.sunder.is_cut(0));
         assert!(play.edits().iter().any(|edit| matches!(edit, Edit::Instance(0, rest) if rest.position == tree.position && rest.rotation == tree.rotation)));
