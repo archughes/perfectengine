@@ -12,6 +12,7 @@ use super::hero::{Act, Hero, STRIKE_LENGTH, STRIKE_MOMENT, TEA_LENGTH};
 use super::noise::smoothstep;
 use super::player::{Controls, Follow, Player};
 use super::renderer::{Environment, Live};
+use super::sandbox::{Tool, Tools};
 use super::scatter::{rotate, Instance};
 use super::scenes::World;
 use super::sunder::{Edit, Sunder};
@@ -50,6 +51,8 @@ pub struct Play {
     pub boat: Option<Boat>,
     /// What her flight tore into the clouds.
     pub holes: Holes,
+    /// Spade, bucket and castles.
+    pub tools: Tools,
     act: Act,
     /// Which cut of the sequence comes next, and time since the last.
     combo: usize,
@@ -81,6 +84,7 @@ impl Play {
             wildlife: world.wildlife.clone(),
             boat: world.boat,
             holes: Holes::default(),
+            tools: Tools::new(world),
             act: Act::None,
             combo: 0,
             rested: 0.0,
@@ -102,7 +106,8 @@ impl Play {
     pub fn restart(&mut self, world: &World) {
         self.sunder.restore(world);
         let sunder = std::mem::replace(&mut self.sunder, Sunder::new(world));
-        *self = Self { sunder, ..Self::new(world) };
+        let tools = self.tools.restored(world);
+        *self = Self { sunder, tools, ..Self::new(world) };
     }
 
     pub fn drinking(&self) -> bool {
@@ -115,6 +120,29 @@ impl Play {
         if !self.drinking() && !self.aboard() {
             self.queued = Some(far);
         }
+    }
+
+    /// Picks up the spade and bucket, changes between them, or puts them down.
+    pub fn take_tool(&mut self, tool: Tool, world: &World) {
+        if !self.drinking() && !self.aboard() {
+            self.tools.take(tool, &self.player, &world.terrain);
+        }
+    }
+
+    /// The tool in use, if she has them with her.
+    pub fn tool(&self) -> Option<Tool> {
+        self.tools.held()
+    }
+
+    /// Digs with the spade; fills, pours or turns out the bucket. Goes on for as
+    /// long as the button is `down`.
+    pub fn use_tool(&mut self, down: bool) {
+        self.tools.press(false, down);
+    }
+
+    /// Digs into the bucket; builds walls or decorates.
+    pub fn alt_tool(&mut self, down: bool) {
+        self.tools.press(true, down);
     }
 
     pub fn dash(&mut self, controls: &Controls) {
@@ -154,8 +182,13 @@ impl Play {
     /// Climbs into the boat, or out of it. False if it is not to hand, so the
     /// same key can do something else.
     pub fn use_boat(&mut self, world: &World) -> bool {
-        let free = self.act == Act::None;
-        self.boat.as_mut().is_some_and(|boat| free && boat.board(&self.player, &world.terrain, &self.sunder.colliders))
+        let free = self.act == Act::None && !self.tools.busy();
+        let boards = self.boat.as_mut().is_some_and(|boat| free && boat.board(&self.player, &world.terrain, &self.sunder.colliders));
+        // Rowing takes both hands: spade and bucket stay on the beach.
+        if let Some(tool) = self.tools.held().filter(|_| boards) {
+            self.tools.take(tool, &self.player, &world.terrain);
+        }
+        boards
     }
 
     /// The tide, and the wind the boat's waves run before.
@@ -190,6 +223,9 @@ impl Play {
         if let Act::Tea { t } = self.act {
             self.sit(dt, t, world);
         } else if !self.aboard() {
+            // She stands still for the length of a stroke.
+            let still = Controls::default();
+            let controls = if self.tools.busy() { &still } else { controls };
             self.player.update(dt, controls, &self.view(), &world.terrain, &self.sunder.colliders);
             self.fight(dt, world);
         }
@@ -198,10 +234,13 @@ impl Play {
         self.travel(dt, world);
         self.sunder.update(dt, &world.terrain, self.player.sea);
         self.wildlife.update(dt, &world.terrain, &self.sunder.colliders, Some(&self.player));
+        self.tools.update(dt, &mut self.player, (self.follow.yaw, self.follow.pitch), world, &self.sunder.colliders);
+        self.hero.work = self.tools.work(&self.player);
         let tea = world.tea.as_ref().filter(|_| !world.pavilion.is_some_and(|id| self.sunder.is_cut(id)));
         self.hero.animate(dt, &self.player, (self.follow.yaw, self.follow.pitch), boating.unwrap_or(self.act), tea, &world.terrain);
+        self.tools.place(&self.player, self.hero.fists());
         self.shake(dt);
-        let stoop = if self.drinking() { 0.62 } else if self.aboard() { 0.4 } else { 0.0 };
+        let stoop = if self.drinking() { 0.62 } else if self.aboard() { 0.4 } else { self.player.stoop };
         // Farther back at sea, to see the water round the boat.
         let haul = self.boat.filter(Boat::rowing).map_or(0.0, |boat| 2.0 * boat.afloat);
         self.follow.haul += (haul - self.follow.haul) * (1.0 - (-1.5 * dt).exp());
@@ -329,6 +368,7 @@ impl Play {
         }
         parts.extend(self.wildlife.instances());
         parts.extend(self.boat.iter().flat_map(|boat| boat.instances(self.player.sea)));
+        parts.extend(self.tools.instances());
         parts.extend(self.sunder.instances());
         Live {
             shock: self.shock.map(|(at, strength, age)| {
@@ -345,7 +385,9 @@ impl Play {
     }
 
     pub fn edits(&mut self) -> Vec<Edit> {
-        self.sunder.edits()
+        let mut edits = self.sunder.edits();
+        edits.append(&mut self.tools.edits());
+        edits
     }
 }
 

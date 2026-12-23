@@ -18,6 +18,8 @@ use super::gpu::Gpu;
 use super::play::{Play, Tour};
 use super::player::{Controls, Gait};
 use super::renderer::{DebugView, Environment, FrameStats, Live, Quality, WorldRenderer, OVERLAY_SIZE, STAGES};
+use super::sand::Surf;
+use super::sandbox::{Script, Tool};
 use super::scenes::{Scene, World};
 
 pub const USAGE: &str = "\
@@ -38,8 +40,9 @@ Camera
   at=x,y,z  look=x,y,z  fov=62  orbit=a..b (degrees around the look point)
 Character
   hero=on|off       show the character in headless images (always there in the window)
-  study=walk|run|sprint|jump|slash|face|rest|row  (at= and look= say where;
-                    row: push the boat out, climb in and row; wait= skips ahead)
+  study=walk|run|sprint|jump|slash|face|rest|row|dig|castle|tunnel  (at= and look=
+                    say where; row: push the boat out, climb in and row;
+                    wait= skips ahead)
                       film her moving, up close: with frames=N movie=DIR;
                     view it from orbit=degrees
   study=pierce      film her flying up through a cloud, and the hole she leaves
@@ -253,7 +256,7 @@ impl Options {
             "hero" => self.hero = switch(value)?,
             "wait" => self.wait = positive(value, 0.0, 600.0)?,
             "study" => match value {
-                "walk" | "run" | "sprint" | "jump" | "slash" | "face" | "rest" | "row" | "pierce" => (self.study, self.hero) = (Some(value.to_owned()), true),
+                "walk" | "run" | "sprint" | "jump" | "slash" | "face" | "rest" | "row" | "pierce" | "dig" | "castle" | "tunnel" => (self.study, self.hero) = (Some(value.to_owned()), true),
                 _ => return Err(format!("unknown movement '{value}'")),
             },
             "tour" => {
@@ -543,6 +546,12 @@ fn film_study(options: &Options, world: &World, renderer: &mut WorldRenderer, mo
             play.face((look.x - at.x).atan2(at.z - look.z), world);
         }
     }
+    play.tools.surf = Surf::of(&options.environment(0.0, 10.0));
+    let mut script = Script::of(motion, &mut play, world, options.position.is_some());
+    // Work in the sand is watched from one place, from over her shoulder.
+    let works = !script.is_over();
+    let site = (play.player.position, play.player.heading);
+    let mut trail: Vec<Vec3> = Vec::new();
     let moving = |walk: bool, sprint: bool| Controls { forward: 1.0, stroll: walk, sprint, ..Controls::default() };
     const LEAD: u32 = 90;
     let mut rehearsal = Rehearsal::default();
@@ -569,9 +578,12 @@ fn film_study(options: &Options, world: &World, renderer: &mut WorldRenderer, mo
         if motion == "slash" && shown.is_some_and(|step| step % 36 == 0) {
             play.slash(false);
         }
+        play.tools.surf = Surf::of(&options.environment(0.0, 10.0 + step as f32 / 60.0));
         if row {
             play.sea_state(&options.environment(0.0, 10.0 + options.wait + step as f32 / 60.0));
             controls = rehearse(&mut rehearsal, &mut play, world);
+        } else if shown.is_some() && !script.is_over() {
+            controls = script.advance(1.0 / 60.0, &mut play, world);
         }
         play.update(1.0 / 60.0, &controls, world);
         // Moods and poses take their time, so these skip ahead between
@@ -579,10 +591,16 @@ fn film_study(options: &Options, world: &World, renderer: &mut WorldRenderer, mo
         let (group, pause) = match motion {
             "face" => (2, 28),
             "rest" => (4, 192),
+            "dig" => (2, 70),
+            "castle" => (2, 130),
+            "tunnel" => (2, 120),
             _ => (1, 0),
         };
         if shown.is_some_and(|step| step % group == 0) {
             for _ in 0..pause {
+                if !script.is_over() {
+                    controls = script.advance(1.0 / 60.0, &mut play, world);
+                }
                 play.update(1.0 / 60.0, &controls, world);
             }
         }
@@ -602,7 +620,29 @@ fn film_study(options: &Options, world: &World, renderer: &mut WorldRenderer, mo
             away = Vec3::new(angle.sin(), 0.42, -angle.cos()) * 5.0;
             clock += options.wait;
         }
-        let camera = Camera::looking_at(middle + away, middle, options.fov.unwrap_or(42.0));
+        let mut camera = Camera::looking_at(middle + away, middle, options.fov.unwrap_or(42.0));
+        if works {
+            let angle = site.1 + options.orbit.at(t).to_radians();
+            let middle = site.0 + Vec3::new(site.1.sin() * 0.8, 0.35, -site.1.cos() * 0.8);
+            camera = Camera::looking_at(middle + Vec3::new(angle.sin(), 0.6, -angle.cos()) * 2.7, middle, options.fov.unwrap_or(42.0));
+            if motion == "tunnel" {
+                // Behind her on the way in; from the far end once she leaves.
+                let forward = Vec3::new(site.1.sin(), 0.0, -site.1.cos());
+                let along = |at: &Vec3| (*at - site.0).dot(forward);
+                let gone = along(&play.player.position);
+                if trail.last().is_none_or(|last| gone > along(last)) {
+                    trail.push(play.player.position);
+                }
+                let last = trail.last().copied().unwrap_or(site.0);
+                let head = Vec3::new(0.0, 0.85, 0.0);
+                camera = if gone > along(&last) - 0.3 {
+                    let behind = trail.iter().rev().find(|at| along(at) < gone - 1.9).copied().unwrap_or(site.0 + forward * (gone - 1.9));
+                    Camera::looking_at(behind + head, play.player.position + head + forward, options.fov.unwrap_or(70.0))
+                } else {
+                    Camera::looking_at(last + head + forward * 0.25, site.0 + head * 1.4, options.fov.unwrap_or(75.0))
+                };
+            }
+        }
         let time = clock;
         play.wildlife.sense(&options.environment(t, time), &camera);
         play.part_clouds(&options.environment(t, time), world);
@@ -822,6 +862,7 @@ const HELP: [&str; 16] = [
     "STAND, HOLD CTRL, THEN SPACE: GIANT LEAP",
     "LEFT CLICK: CUT ANYTHING   RIGHT CLICK: THROW THE CUT",
     "Q: DASH   E: TAKE TEA (AT THE RED UMBRELLA)   WHEEL: ZOOM",
+    "8: SPADE   9: BUCKET (BY THE BOAT); THEN LEFT AND RIGHT CLICK",
     "B: FREE CAMERA   R: START OVER, EVERYTHING MENDED",
     "[ ]: TIME OF DAY   , .: SEASON   - =: WIND",
     "; ': CLOUDS   T: TIME-LAPSE   P: PAUSE",
@@ -830,7 +871,6 @@ const HELP: [&str; 16] = [
     "N: REPLAY GROWTH (SCENE=GROW)",
     "F2: SCREENSHOT",
     "TAB: THIS PANEL",
-    "",
 ];
 
 async fn interactive(options: &Options, world: &World) -> Result<(), Stop> {
@@ -923,6 +963,10 @@ async fn interactive(options: &Options, world: &World) -> Result<(), Stop> {
                     captured = true;
                     mouse.set_relative_mouse_mode(true);
                 }
+                Event::MouseButtonDown { mouse_btn: MouseButton::Left, .. } if following && play.tool().is_some() => play.use_tool(true),
+                Event::MouseButtonDown { mouse_btn: MouseButton::Right, .. } if following && play.tool().is_some() => play.alt_tool(true),
+                Event::MouseButtonUp { mouse_btn: MouseButton::Left, .. } => play.use_tool(false),
+                Event::MouseButtonUp { mouse_btn: MouseButton::Right, .. } => play.alt_tool(false),
                 Event::MouseButtonDown { mouse_btn: MouseButton::Left, .. } if following => play.slash(false),
                 Event::MouseButtonDown { mouse_btn: MouseButton::Right, .. } if following => play.slash(true),
                 Event::MouseMotion { xrel, yrel, .. } if captured => {
@@ -953,6 +997,8 @@ async fn interactive(options: &Options, world: &World) -> Result<(), Stop> {
                             }
                         }
                         Keycode::Q if following => dash = true,
+                        Keycode::NUM_8 if following => play.take_tool(Tool::Spade, world),
+                        Keycode::NUM_9 if following => play.take_tool(Tool::Bucket, world),
                         Keycode::B => {
                             following = !following;
                             free = Camera { fov: free.fov, ..camera };
@@ -1009,6 +1055,7 @@ async fn interactive(options: &Options, world: &World) -> Result<(), Stop> {
             play.dash(&controls);
         }
         play.sea_state(&environment);
+        play.tools.surf = Surf::of(&environment);
         play.wildlife.sense(&environment, &camera);
         play.part_clouds(&environment, world);
         let view = play.update(step, &controls, world);
@@ -1147,6 +1194,8 @@ fn status(renderer: &WorldRenderer, world: &World, environment: &Environment, se
         }
         if play.near_tea(world) && !play.drinking() {
             lines.push("PRESS E FOR TEA".to_owned());
+        } else if let Some(hint) = play.tools.hint(&play.player) {
+            lines.push(hint);
         } else if play.warmth > 0.0 {
             lines.push(format!("WARMED BY TEA: {:.0} S", play.warmth));
         }

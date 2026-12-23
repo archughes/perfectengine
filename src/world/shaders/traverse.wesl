@@ -15,6 +15,7 @@ import super::scene::{
 
 import super::tidepool::pooled_cell;
 import super::holes::{stir, wisp_bound, WISP_BATCHES};
+import super::sand::moved_range;
 
 struct ReadQueue {
     dispatch: vec3<u32>,
@@ -219,7 +220,7 @@ fn cell_bound(level: u32, cell: u32) -> Bound {
     let at = vec2<u32>(clamp((origin + size * 0.5) / (texel * f32(1u << mip)) + f32(width) * 0.5,
         vec2<f32>(0.0), vec2<f32>(f32(width) - 1.0)));
     let offset = globals.bound_levels[mip / 4u][mip % 4u];
-    let range = terrain_bounds[offset + at.y * width + at.x];
+    let range = moved_range(origin, size, terrain_bounds[offset + at.y * width + at.x]);
     // Margin for the detail octaves and Hermite overshoot, plus room for grass.
     let half_height = (range.y - range.x) * 0.55 + 0.9;
     let center = vec3<f32>(origin.x + size * 0.5, (range.x + range.y) * 0.5, origin.y + size * 0.5);

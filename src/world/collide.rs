@@ -490,6 +490,7 @@ impl Colliders {
     pub fn clearance(&self, terrain: &Terrain, p: Vec3, limit: f32) -> f32 {
         let (height, gx, gz) = terrain.surface(p.x, p.z);
         let ground = (p.y - height.max(0.0)) / (1.0 + gx * gx + gz * gz).sqrt();
+        let ground = ground.max(terrain.sand.cave.room(p));
         self.near(p, limit)
             .filter(|thing| thing.piece.is_none_or(|loose| loose.solid))
             .map(|thing| thing.distance(thing.local(p)) * thing.scale)
