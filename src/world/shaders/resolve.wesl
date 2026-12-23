@@ -308,7 +308,8 @@ fn resolve_sea(@builtin(global_invocation_id) id: vec3<u32>) {
     }
     let slot = id.y * size.x + id.x;
     let pixel = waters[slot];
-    if (pixel.y == 0u) {
+    // Most of the sea lies under the land in front of it.
+    if (pixel.y == 0u || bitcast<f32>(pixels[slot].y) > bitcast<f32>(pixel.y) * 1.001) {
         return;
     }
     let entry = first.entries[(pixel.x >> 6u) & 0x1ffffffu];

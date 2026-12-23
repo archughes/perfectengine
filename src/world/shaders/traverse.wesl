@@ -119,18 +119,22 @@ fn occluded(center: vec3<f32>, radius: f32, previous: bool) -> bool {
         return false;
     }
     let extent = max(high.x - low.x, high.y - low.y);
-    let level = u32(clamp(ceil(log2(max(extent, 1.0))) - 1.0, 0.0, 11.0));
+    // Up to 5 by 5 texels: every cluster rejected here saves setting up 64 surfels.
+    let level = u32(clamp(ceil(log2(max(extent, 1.0))) - 3.0, 0.0, 11.0));
     let info = globals.hzb_levels[level];
     if (info.y == 0u) {
         return false;
     }
     let a = min(vec2<u32>(low) >> vec2<u32>(level + 1u), info.yz - 1u);
     let b = min(vec2<u32>(high) >> vec2<u32>(level + 1u), info.yz - 1u);
-    let farthest = min(
-        min(hzb[info.x + a.y * info.y + a.x], hzb[info.x + a.y * info.y + b.x]),
-        min(hzb[info.x + b.y * info.y + a.x], hzb[info.x + b.y * info.y + b.x])
-    );
-    return NEAR / nearest < farthest;
+    for (var y = a.y; y <= b.y; y++) {
+        for (var x = a.x; x <= b.x; x++) {
+            if (NEAR / nearest >= hzb[info.x + y * info.y + x]) {
+                return false;
+            }
+        }
+    }
+    return true;
 }
 
 // Returns true when the entry must not be processed further in this pass.

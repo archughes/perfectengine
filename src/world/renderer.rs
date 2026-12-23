@@ -469,8 +469,8 @@ pub struct WorldRenderer {
 /// Slots inside the `stages` uniform buffer. They never change after creation
 /// except for the last two, which depend on the output size and history.
 const STAGE_OCCLUSION: u64 = 0; // 0, 1, 2
-const STAGE_SPLAT: u64 = 3; // 0..3, then one per cascade
-const STAGE_CASCADE: u64 = STAGE_SPLAT + 3;
+const STAGE_SPLAT: u64 = 3; // 0..4, then one per cascade
+const STAGE_CASCADE: u64 = STAGE_SPLAT + 4;
 const STAGE_HZB: u64 = STAGE_CASCADE + CASCADES as u64; // 0..HZB_LEVELS
 const STAGE_TILES: u64 = STAGE_HZB + HZB_LEVELS as u64; // two per cascade
 const STAGE_TEMPORAL: u64 = STAGE_TILES + 2 * CASCADES as u64;
@@ -511,7 +511,7 @@ impl WorldRenderer {
             gpu.queue.write_buffer(&stages, (STAGE_OCCLUSION + value as u64) * UNIFORM_STRIDE, bytemuck::bytes_of(&[value, 0, 0, 0]));
         }
         // Phase, and what is known of the depth: nothing, last frame's, this one's.
-        for (index, pass) in [[0u32, 0], [0, 2], [1, 1]].iter().enumerate() {
+        for (index, pass) in [[0u32, 0], [0, 2], [1, 1], [0, 1]].iter().enumerate() {
             let pass = [pass[0], pass[1], 0, 0, 0, 0, 0, 0];
             gpu.queue.write_buffer(&stages, (STAGE_SPLAT + index as u64) * UNIFORM_STRIDE, bytemuck::bytes_of(&pass));
         }
@@ -1018,7 +1018,9 @@ impl WorldRenderer {
             let test = if self.quality.occlusion_culling { 2 } else { 0 };
             self.traverse(&mut encoder, SEA_VIEW, test, &self.targets.traverse_groups.shadow, None);
             encoder = self.sorted(encoder, &self.queues.visible_shadow);
-            encoder = self.splat(encoder, SEA_VIEW, 0, &self.targets.splat_sea, &mut timings);
+            // What the finished picture hides of the sea need not be drawn.
+            let known = if self.quality.occlusion_culling { 3 } else { 0 };
+            encoder = self.splat(encoder, SEA_VIEW, known, &self.targets.splat_sea, &mut timings);
             encoder = self.hand_over(encoder, "draw sea", &mut timings);
         }
 
@@ -1451,7 +1453,7 @@ fn create_layouts(gpu: &Gpu) -> Layouts {
         surfels: gpu.layout("Surfels", &[DynamicUniform, Read, ReadWrite, ReadWrite, Read, ReadWrite, ReadWrite, ReadWrite]),
         hzb: gpu.layout("Depth Pyramid", &[Uniform, DynamicUniform, Read, ReadWrite, Read]),
         resolve: gpu.layout("Resolve", &[Read, Read, Read, ReadWrite, Unused, DepthTarget]),
-        resolve_sea: gpu.layout("Resolve Sea", &[Unused, Read, Unused, Unused, ReadWrite]),
+        resolve_sea: gpu.layout("Resolve Sea", &[Read, Read, Unused, Unused, ReadWrite]),
         sky_lut: gpu.layout("Sky LUT", &[Uniform, Unused, HdrTarget]),
         sky_ambient: gpu.layout("Sky Ambient", &[Uniform, ReadWrite, Unused, Texture, Sampler]),
         shade: gpu.layout("Lighting", &[
@@ -1824,6 +1826,7 @@ fn create_targets(
             (5, TextureView(&depths)),
         ]),
         resolve_sea_group: gpu.bind("Resolve Sea", &layouts.resolve_sea, &[
+            (0, pixels.as_entire_binding()),
             (1, queues.visible_shadow.as_entire_binding()),
             (4, water.as_entire_binding()),
         ]),
