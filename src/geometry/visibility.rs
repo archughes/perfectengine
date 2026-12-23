@@ -302,6 +302,9 @@ pub struct DepthRejectionStats {
     pub proxy_coverage_error: usize,
     pub silhouette: usize,
     pub invalid_representative_normal: usize,
+    /// Clusters straddling the viewport or near plane, which must descend so
+    /// their hidden sources are culled instead of being emitted as proxies.
+    pub partially_offscreen: usize,
     /// Maximum measured view-space AABB depth span among visible nodes at this depth.
     pub maximum_depth_span_world_units: f32,
     /// Maximum proxy coverage error among nodes passing the material/normal/depth gates.
@@ -322,6 +325,7 @@ enum RejectionReason {
     ProxyCoverageError,
     Silhouette,
     InvalidRepresentativeNormal,
+    PartiallyOffscreen,
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -642,6 +646,17 @@ impl SurfelClusterTree {
         }
     }
 
+    /// True when at least one source in the cluster cannot reach the screen.
+    /// Collapsing such a cluster would emit proxies for invisible surfels.
+    fn has_hidden_source(&self, node: ClusterNode, view: VisibilityView) -> bool {
+        self.ordered_source_indices[node.source_start..node.source_start + node.source_count]
+            .iter()
+            .any(|&index| {
+                let source = self.source_surfels[index];
+                !view.sphere_is_visible(source.position, source.radius)
+            })
+    }
+
     fn select_node(
         &self,
         node_index: usize,
@@ -666,6 +681,9 @@ impl SurfelClusterTree {
         let mut representatives = None;
         let mut proxy_coverage_error_pixels = None;
         let mut rejection = view.cluster_rejection_reason(&node, config);
+        if rejection.is_none() && self.has_hidden_source(node, view) {
+            rejection = Some(RejectionReason::PartiallyOffscreen);
+        }
         if rejection.is_none() {
             let (candidate_representatives, coverage_error) =
                 self.cluster_representatives_and_error(
@@ -757,6 +775,7 @@ fn record_rejection(stats: &mut DepthRejectionStats, reason: RejectionReason) {
         RejectionReason::InvalidRepresentativeNormal => {
             stats.invalid_representative_normal += 1;
         }
+        RejectionReason::PartiallyOffscreen => stats.partially_offscreen += 1,
     }
 }
 
