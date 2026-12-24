@@ -8,7 +8,7 @@ A procedural island drawn entirely with oriented surfels. There is no triangle, 
 cargo run --release --bin world
 cargo run --release --bin world -- scene=grow
 cargo run --release --bin world -- scene=stress:1000000
-cargo run --release --bin world -- preset=low size=960x540     # older GPUs
+cargo run --release --bin world -- preset=minimum target=60 size=960x540     # older GPUs; what they start with
 cargo run --release --bin world -- shot=winter.png season=2.1 hour=10
 cargo run --release --bin world -- help
 ```
@@ -40,6 +40,8 @@ You are Argent, a silver android swordswoman. You start in a glade beside a form
 | `;` `'` | clouds | `N` | regrow the tree (`scene=grow`) |
 | `T` | time-lapse: days and seasons fly by | `F2` | screenshot |
 | `P` | pause animation | `Tab` | hide the panel |
+| Up, Down | pick a setting in the panel | Left, Right | change it: faster or finer |
+| | | `F3` | keep the settings in `.env` |
 
 To film the scripted tour (tea, sword practice, leap, surge, flight):
 
@@ -91,10 +93,16 @@ They think in fixed steps, so the same seed and time give the same animals at an
 3. **GPU traversal** (`traverse.wesl`). Each frame walks the trees breadth-first with indirect dispatches and stops where surfels reach the target size in pixels.
 4. **Two-phase occlusion culling**. Clusters are tested against last frame's depth pyramid. Rejected ones are retested against this frame's, so nothing goes missing when the camera moves.
 5. **Stochastic simplification**. When a whole tree needs fewer than 16 surfels, a stable random subset of trees is drawn, enlarged to cover for the rest. Cost then grows with the logarithm of the view distance.
-6. **Visibility buffer** (`splat.wesl`). Depth and identity go into one 64-bit atomic. On that path a surfel first reads the pixel and writes only if it would win, so most surfels never take exclusive access. GPUs without those atomics get a two-pass 32-bit path. Shading happens once per pixel.
+6. **Visibility buffer** (`splat.wesl`). Depth and identity go into one 64-bit atomic. On that path a surfel first reads the pixel and writes only if it would win, so most surfels never take exclusive access. GPUs without those atomics get a two-pass 32-bit path, which sets every surfel up once, stores it, and leaves out what last frame's depth hides until this frame's has confirmed it. Shading happens once per pixel, in separate kernels for the ground, for everything else, for water and for air: one for all runs out of registers on older GPUs.
 7. **Shadow cascades** (`renderer.rs`). The nearest cascade is redrawn every frame and skips casters whose shadow cannot reach the view. The others are kept for a while and must survive a turn, so they draw everything in range, the middle one every second frame and the widest every eighth. A fourth cascade, 8 km wide, holds only the clouds and is also redrawn every eighth frame.
 
 A stored surfel takes 16 bytes.
+
+## Quality and speed
+
+`preset=minimum|low|medium|high|ultra` is the one plain knob. After it come `lod` (surfel size), `scale` (share of the window really drawn), `shadow`, `shadow_every`, `shadows`, `grass`, `grass_distance`, `lamps`, `shafts`, `reflections` and `flakes`; `help` explains them. All can be changed in the panel and kept in `.env`. `KNOBS` in `settings.rs` lists them for any other menu.
+
+`target=60` keeps a frame rate. While frames come late it draws a smaller picture with larger surfels, up to twelve steps, and takes the steps back when there is time. The panel and the console say how far it has gone. Older GPUs start with `preset=minimum target=60 size=960x540` unless told otherwise. In a bigger window they draw the same number of pixels, enlarged.
 
 ## Lighting
 
@@ -104,7 +112,44 @@ Clouds come in three layers: cumulus, a sheet of small ripples halfway up the sk
 
 ## Measurements
 
-**These come from a software GPU**: llvmpipe, which runs Vulkan on the CPU, with four 2.3 GHz Xeon cores. They show how the work scales. They do not predict frame rates on a real GPU, where this has not been measured yet. The tables are older than the continuous detail, shadow schedule, cloud, sea and character changes above, so their numbers may not match the current build. Median frame times at 1280x720:
+### On a GTX 650
+
+A card from 2012 with 384 cores and 1 GB, driver 475.14, Vulkan, 32-bit path. Median times in the garden at 960x540, with `vsync=off bench=60` run three times. The repeats were within 0.3 ms of each other. "Before" is this branch once it stayed up, before any optimization.
+
+| 960x540 | Before | After | Pixels |
+|---|---:|---:|---|
+| `preset=low` | 312 ms | **114 ms** | the same |
+| `preset=low`, at the coast | not measured | 73.5 ms | the same |
+| `preset=low scale=0.5` | not measured | 64 ms | a quarter as many |
+| `preset=minimum` | not comparable | **12.5 ms**, slow frames (p95) 16.7 | drawn at 346x194, enlarged |
+| `preset=minimum`, at the coast | not comparable | 14.5 ms, slow frames 16.9 | drawn at 346x194, enlarged |
+
+Stages of `preset=low`, timed with `careful=on`, which waits after each one and adds about 7 ms in all:
+
+| Stage | Before | After |
+|---|---:|---:|
+| Near shadows, every frame | 72 ms | 26 ms |
+| Middle shadows, every 2nd frame | 45 ms | 18 ms |
+| Camera | 88 ms | 39 ms |
+| Sea | 25 ms | 1.6 ms |
+| Resolve | 24 ms | 9 ms |
+| Lighting | 53.5 ms | 21 ms |
+| Finishing | 3.5 ms | 3 ms |
+
+"The same" means bit-equal in 32 images of three films (`scripts/world_check.py`), for every step but the first. That one, the new splatter, changed 36 pixels in one image: the driver rounds depths differently when the loop around them changes. The merge of the boat and the tide pools in between changed the picture on purpose, and was compared with itself.
+
+What is missing:
+
+- **60 fps at `preset=low`.** It would take seven times less than now. Exact work is close to its end on this card: the last six ideas gained 3% together. 60 fps needs `preset=minimum`, so a smaller picture.
+- **60 fps in full screen without a loss.** Playing in the 960x540 window, with animals and character, the panel showed 66 to 83 fps. Going to full screen and back, the detail went three or four steps lower, to about 250x139 pixels, to keep 60.
+- **120 fps.** Not worth it here: even a picture of 192x108 takes 7.6 ms a frame, and 11.9 when shadows are due, of the 8.3 there would be.
+- Animals and bloom have no setting of their own. Finishing, bloom included, takes 1.5 ms at `preset=minimum`; the animals were not measured.
+
+To compare pixels, `stable=on` puts the queues in order on the CPU, so that a film comes out the same every time, and `settle=N` sets how many frames are drawn before each saved image. Finished pieces of the world are kept in `target`, which cuts the start from over a minute to a few seconds; `SURFEL_CACHE=off` builds everything anew.
+
+### On a software GPU
+
+**These come from a software GPU**: llvmpipe, which runs Vulkan on the CPU, with four 2.3 GHz Xeon cores. They show how the work scales. They do not predict frame rates on a real GPU. The tables are older than the continuous detail, shadow schedule, cloud, sea and character changes above, so their numbers may not match the current build. Median frame times at 1280x720:
 
 | Forest (`scene=stress:N`) | Virtual surfels | Clusters drawn | Frame |
 |---:|---:|---:|---:|
