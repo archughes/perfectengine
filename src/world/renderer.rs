@@ -52,7 +52,7 @@ const QUEUE_CAPACITY: u64 = 1 << 20;
 const QUEUE_BYTES: u64 = 16 + QUEUE_CAPACITY * 8;
 /// Uniform slots are spaced by the largest alignment Vulkan may demand.
 const UNIFORM_STRIDE: u64 = 256;
-pub const OVERLAY_SIZE: [u32; 2] = [560, 300];
+pub const OVERLAY_SIZE: [u32; 2] = [560, 392];
 const BLOOM_LEVELS: usize = 5;
 
 #[repr(C)]
@@ -216,7 +216,7 @@ impl Quality {
         Self { shadow_resolution: self.shadow_resolution.next_multiple_of(64), ..self }
     }
 
-    /// For older GPUs.
+    /// For older GPUs that may take their time.
     pub fn low() -> Self {
         Self { lod_pixels: 1.7, shadow_resolution: 1024, shadow_lod_pixels: 5.0, ..Self::default() }
     }
@@ -225,9 +225,12 @@ impl Quality {
         Self { lod_pixels: 1.3, shadow_resolution: 1280, shadow_lod_pixels: 4.5, ..Self::default() }
     }
 
-    /// For those that can't keep up with that either.
+    /// For older GPUs in motion: 60 frames per second on a GTX 650 at 960x540.
     pub fn minimum() -> Self {
-        Self { lod_pixels: 3.2, shadow_resolution: 512, shadow_lod_pixels: 8.0, shadows: false, ..Self::default() }
+        Self {
+            scale: 0.36, lod_pixels: 2.0, shadow_resolution: 384, shadow_lod_pixels: 8.0, shadow_every: 4,
+            grass_distance: 0.6, lamps: 8, shafts: false, flakes: 0.5, ..Self::default()
+        }
     }
 }
 

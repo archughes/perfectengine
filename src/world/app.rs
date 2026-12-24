@@ -19,6 +19,7 @@ use super::play::{Play, Tour};
 use super::player::{Controls, Gait};
 use super::renderer::{DebugView, Environment, FrameStats, Live, Quality, WorldRenderer, MAX_LIGHTS, OVERLAY_SIZE, STAGES};
 use super::scenes::{Scene, World};
+use super::settings::{self, Choice, Pace, KNOBS};
 
 pub const USAGE: &str = "\
 Surfel world: a GPU-driven, triangle-free landscape.
@@ -53,10 +54,19 @@ Output
 Quality and debugging
   preset=minimum|low|medium|high|ultra
                     the lower, the faster; put it before other quality options
+  target=60         frames per second to keep: draws a smaller picture with
+                    larger surfels while there is no time for more, and says
+                    so in the panel. 0 never does
   scale=1.0         share of the window's width and height really drawn; the
                     rest is enlarged. Older GPUs lower it in full screen
   lod=1.0           target surfel radius in pixels
   shadow=1536       shadow cascade resolution
+  shadow_every=1    frames from one drawing of the near shadows to the next
+  grass_distance=1  share of the distance grass is drawn to
+  lamps=48          lanterns and fireflies that give light
+  flakes=1          share of the snowflakes and the spray
+  shafts=off reflections=off
+                    no shadows in the haze; only the sky in water and mirrors
   debug=clusters|surfels|normals|albedo|occlusion
   occlusion=off shadows=off grass=off temporal=off atomic64=off vsync=off
   split=off         hand the GPU whole frames instead of one stage at a time
@@ -128,8 +138,10 @@ pub struct Options {
     settle: u32,
     /// Size or quality were asked for, so they are not ours to choose.
     tuned: bool,
-    /// So was the scale.
-    scaled: bool,
+    /// The preset that `quality` started from.
+    preset: &'static str,
+    /// Frames per second to keep by lowering the quality, 0 for never.
+    target: u32,
 }
 
 impl Default for Options {
@@ -169,7 +181,8 @@ impl Default for Options {
             careful: false,
             settle: 24,
             tuned: false,
-            scaled: false,
+            preset: "high",
+            target: 0,
         }
     }
 }
@@ -228,7 +241,7 @@ impl Options {
                 .filter(|number| (low..=high).contains(number))
                 .ok_or_else(|| format!("expected a number from {low} to {high}, got '{text}'"))
         };
-        self.tuned |= ["size", "preset", "lod", "shadow", "shadows"].contains(&key);
+        self.tuned |= ["size", "preset", "lod", "scale", "shadow", "shadows"].contains(&key);
         match key {
             "scene" => self.scene = Scene::parse(value)?,
             "seed" => self.seed = integer(value, 0, u32::MAX as u64)?,
@@ -274,20 +287,10 @@ impl Options {
                 self.tour = Some(sweep);
             }
             "preset" => {
-                self.quality = match value {
-                    "minimum" => Quality::minimum(),
-                    "low" => Quality::low(),
-                    "medium" => Quality::medium(),
-                    "high" => Quality::default(),
-                    "ultra" => Quality {
-                        lod_pixels: 0.75,
-                        shadow_resolution: 3072,
-                        ..Quality::default()
-                    },
-                    _ => return Err(format!("expected minimum, low, medium, high or ultra, got '{value}'")),
-                }
+                let known = settings::PRESETS.into_iter().find_map(|name| Some((name, settings::preset(name).filter(|_| name == value)?)));
+                (self.preset, self.quality) = known.ok_or_else(|| format!("expected minimum, low, medium, high or ultra, got '{value}'"))?;
             }
-            "scale" => (self.quality.scale, self.scaled) = (positive(value, 0.2, 1.0)?, true),
+            "scale" => self.quality.scale = positive(value, 0.2, 1.0)?,
             "lod" => self.quality.lod_pixels = positive(value, 0.1, 64.0)?,
             "shadow" => self.quality.shadow_resolution = integer(value, 64, 8192)?,
             "occlusion" => self.quality.occlusion_culling = switch(value)?,
@@ -301,6 +304,7 @@ impl Options {
             "flakes" => self.quality.flakes = positive(value, 0.0, 1.0)?,
             "temporal" => self.quality.temporal = switch(value)?,
             "atomic64" => self.atomic64 = switch(value)?,
+            "target" => self.target = integer(value, 0, 1000)?,
             "vsync" => self.vsync = switch(value)?,
             "split" => self.split = switch(value)?,
             "stable" => self.stable = switch(value)?,
@@ -319,6 +323,10 @@ impl Options {
             _ => return Err("unknown option; run with 'help' for the list".to_owned()),
         }
         Ok(())
+    }
+
+    fn choice(&self) -> Choice {
+        Choice { preset: self.preset, quality: self.quality, target: self.target }
     }
 
     fn headless(&self) -> bool {
@@ -839,7 +847,7 @@ impl Overlay {
     }
 }
 
-const HELP: [&str; 16] = [
+const HELP: [&str; 17] = [
     "",
     "CLICK: MOUSE LOOK   ESC: RELEASE, THEN QUIT",
     "WASD: RUN   SHIFT: SPRINT, KEEP GOING TO SURGE",
@@ -853,6 +861,7 @@ const HELP: [&str; 16] = [
     "V: DEBUG VIEW   1 2: DETAIL",
     "O: OCCLUSION   L: SHADOWS   G: GRASS",
     "N: REPLAY GROWTH (SCENE=GROW)",
+    "ARROWS: PICK A SETTING AND CHANGE IT   F3: KEEP THEM IN .ENV",
     "F2: SCREENSHOT",
     "TAB: THIS PANEL",
     "",
@@ -890,9 +899,10 @@ async fn interactive(options: &mut Options, world: &World) -> Result<(), Stop> {
     let bgra = matches!(format, Bgra8Unorm | Bgra8UnormSrgb);
     let older = !gpu.atomic64;
     if older && !options.tuned {
-        (options.size, options.quality) = ((960, 540), Quality::low());
+        (options.size, options.preset, options.quality) = ((960, 540), "minimum", Quality::minimum());
+        options.target = 60;
         window.set_size(options.size.0, options.size.1).map_err(|error| error.to_string())?;
-        println!("An older GPU: starting with preset=low size=960x540. Set preset= or size= to choose for yourself.");
+        println!("An older GPU: starting with preset=minimum target=60 size=960x540. Set preset= or size= to choose for yourself.");
     }
     let size = options.size;
     let mut configuration = wgpu::SurfaceConfiguration {
@@ -908,6 +918,14 @@ async fn interactive(options: &mut Options, world: &World) -> Result<(), Stop> {
     let mut renderer = WorldRenderer::new(gpu, world, size.0, size.1, options.quality)?;
     renderer.debug = options.debug;
     renderer.split = options.split;
+    // A screen that is waited for can't show more than it does.
+    let shown = sdl.video()?.current_display_mode(window.display_index()?).map_or(60, |mode| mode.refresh_rate.max(24) as u32);
+    let most = if options.vsync { shown } else { u32::MAX };
+    let reachable = |target: u32| target.min(most);
+    let mut pace = Pace::new(reachable(options.target));
+    // How much smaller older GPUs draw because the window has grown.
+    let mut fit = 1.0;
+    let mut knob = 0;
     // The first frames, and those after a new size, draw everything at once,
     // so they are watched.
     let mut watched = 3;
@@ -945,6 +963,7 @@ async fn interactive(options: &mut Options, world: &World) -> Result<(), Stop> {
         let mut resized = false;
         let mut capture = false;
         let mut dash = false;
+        let mut retuned = false;
         for event in events.poll_iter() {
             match event {
                 Event::Quit { .. } => break 'running,
@@ -968,7 +987,8 @@ async fn interactive(options: &mut Options, world: &World) -> Result<(), Stop> {
                     play.follow.zoom = (play.follow.zoom * 0.86f32.powi(y)).clamp(0.7, 14.0);
                 }
                 Event::KeyDown { keycode: Some(key), repeat: false, .. } => {
-                    let mut quality = renderer.quality;
+                    let mut quality = options.quality;
+                    let mut turn = None;
                     match key {
                         Keycode::Escape if captured => {
                             captured = false;
@@ -1002,13 +1022,40 @@ async fn interactive(options: &mut Options, world: &World) -> Result<(), Stop> {
                         Keycode::NUM_1 => quality.lod_pixels = (quality.lod_pixels * 1.25).min(16.0),
                         Keycode::NUM_2 => quality.lod_pixels = (quality.lod_pixels / 1.25).max(0.4),
                         Keycode::N => (age, full_grown) = (0.02, false),
+                        Keycode::Up => knob = (knob + KNOBS.len() - 1) % KNOBS.len(),
+                        Keycode::Down => knob = (knob + 1) % KNOBS.len(),
+                        Keycode::Left => turn = Some(false),
+                        Keycode::Right => turn = Some(true),
                         Keycode::F2 => capture = true,
+                        Keycode::F3 => match options.choice().save() {
+                            Ok(()) => println!("Kept these settings in .env."),
+                            Err(error) => eprintln!("Can't keep the settings: {error}"),
+                        },
                         _ => {}
                     }
-                    renderer.set_quality(quality)?;
+                    if quality != options.quality {
+                        (options.quality, retuned) = (quality, true);
+                    }
+                    if let Some(value) = turn.and_then(|up| options.choice().next(&KNOBS[knob], up)) {
+                        options.set(KNOBS[knob].name, value)?;
+                        retuned = true;
+                    }
                 }
                 _ => {}
             }
+        }
+        if retuned {
+            // What was found for other settings does not hold for these.
+            options.tuned = true;
+            pace = Pace::new(reachable(options.target));
+        }
+        if retuned || pace.note(elapsed.as_secs_f32()) {
+            renderer.set_quality(fitted(&pace, options.quality, fit))?;
+            let ((width, height), lod) = (renderer.drawn_size(), renderer.quality.lod_pixels);
+            println!("{}, drawing {width}x{height} with surfels of {lod:.1} pixels.", match (options.target, pace.steps()) {
+                (0, _) | (_, 0) => "Detail as chosen".to_owned(),
+                (target, steps) => format!("For {target} frames per second, detail is {steps} of {} steps lower", Pace::STEPS),
+            });
         }
 
         let keys = events.keyboard_state();
@@ -1072,11 +1119,11 @@ async fn interactive(options: &mut Options, world: &World) -> Result<(), Stop> {
         if resized {
             let (width, height) = window.vulkan_drawable_size();
             if width >= 16 && height >= 16 {
-                if older && !options.scaled {
+                if older {
                     // A bigger window shows the same number of pixels, larger.
                     let (from, to) = (options.size.0 * options.size.1, width * height);
-                    let scale = (from as f32 / to as f32).sqrt().min(1.0);
-                    renderer.set_quality(Quality { scale, ..renderer.quality })?;
+                    fit = (from as f32 / to as f32).sqrt().min(1.0);
+                    renderer.set_quality(fitted(&pace, options.quality, fit))?;
                 }
                 renderer.resize(width, height)?;
                 (configuration.width, configuration.height) = (width, height);
@@ -1088,7 +1135,9 @@ async fn interactive(options: &mut Options, world: &World) -> Result<(), Stop> {
         if overlay_due.is_zero() {
             overlay_due = Duration::from_millis(250);
             let lines = if help {
-                status(&renderer, world, &environment, smoothed, following.then_some(&play))
+                let mut lines = status(&renderer, world, &environment, smoothed, following.then_some(&play));
+                lines.splice(1..1, tuning(options, &pace, knob));
+                lines
             } else {
                 Vec::new()
             };
@@ -1129,8 +1178,8 @@ async fn interactive(options: &mut Options, world: &World) -> Result<(), Stop> {
                 watched -= 1;
                 if watched == 0 && slow && !options.tuned {
                     options.tuned = true;
-                    (options.size, options.quality) = ((640, 360), Quality::minimum());
-                    renderer.set_quality(options.quality)?;
+                    (options.size, options.preset, options.quality) = ((640, 360), "minimum", Quality::minimum());
+                    renderer.set_quality(fitted(&pace, options.quality, fit))?;
                     window.set_size(options.size.0, options.size.1).map_err(|error| error.to_string())?;
                     println!("Too slow to play: going down to preset=minimum size=640x360.");
                 }
@@ -1154,6 +1203,30 @@ async fn interactive(options: &mut Options, world: &World) -> Result<(), Stop> {
     drop(surface);
     drop(window);
     Ok(())
+}
+
+fn fitted(pace: &Pace, quality: Quality, fit: f32) -> Quality {
+    let quality = pace.apply(quality);
+    Quality { scale: (quality.scale * fit).max(0.1), ..quality }
+}
+
+/// What the target frame rate has cost, and the setting the arrow keys turn.
+fn tuning(options: &Options, pace: &Pace, knob: usize) -> Vec<String> {
+    let mut lines = Vec::new();
+    if options.target > 0 {
+        lines.push(match (pace.steps(), pace.struggling) {
+            (_, true) => format!("TARGET {} FPS IS OUT OF REACH: LOWER THE DETAIL", options.target),
+            (0, _) => format!("TARGET {} FPS: DETAIL AS CHOSEN", options.target),
+            (steps, _) => format!("TARGET {} FPS: DETAIL LOWERED BY {steps} OF {} STEPS", options.target, Pace::STEPS),
+        });
+    }
+    let knob = &KNOBS[knob];
+    let value = match (knob.name, options.choice().value(knob.name)) {
+        ("target", value) if value == "0" => "NONE".to_owned(),
+        (_, value) => value.to_uppercase(),
+    };
+    lines.push(format!("< {}: {value} >", knob.label));
+    lines
 }
 
 fn status(renderer: &WorldRenderer, world: &World, environment: &Environment, seconds: f32, play: Option<&Play>) -> Vec<String> {
