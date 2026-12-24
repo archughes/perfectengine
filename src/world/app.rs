@@ -42,7 +42,9 @@ Character
   hero=on|off       show the character in headless images (always there in the window)
   study=walk|run|sprint|jump|slash|face|rest|row|dig|castle|tunnel  (at= and look=
                     say where; row: push the boat out, climb in and row;
-                    wait= skips ahead)
+                    wait= skips ahead;
+                    capsize: four stills of a beam sea rolling her over;
+                    sink: six stills of her cutting it in two, and after)
                       film her moving, up close: with frames=N movie=DIR;
                     view it from orbit=degrees
   study=pierce      film her flying up through a cloud, and the hole she leaves
@@ -256,7 +258,7 @@ impl Options {
             "hero" => self.hero = switch(value)?,
             "wait" => self.wait = positive(value, 0.0, 600.0)?,
             "study" => match value {
-                "walk" | "run" | "sprint" | "jump" | "slash" | "face" | "rest" | "row" | "pierce" | "dig" | "castle" | "tunnel" => (self.study, self.hero) = (Some(value.to_owned()), true),
+                "walk" | "run" | "sprint" | "jump" | "slash" | "face" | "rest" | "row" | "capsize" | "sink" | "pierce" | "dig" | "castle" | "tunnel" => (self.study, self.hero) = (Some(value.to_owned()), true),
                 _ => return Err(format!("unknown movement '{value}'")),
             },
             "tour" => {
@@ -546,6 +548,12 @@ fn film_study(options: &Options, world: &World, renderer: &mut WorldRenderer, mo
             play.face((look.x - at.x).atan2(at.z - look.z), world);
         }
     }
+    if motion == "capsize" {
+        return film_capsize(options, world, renderer, &mut play, directory);
+    }
+    if motion == "sink" {
+        return film_sink(options, world, renderer, &mut play, directory);
+    }
     play.tools.surf = Surf::of(&options.environment(0.0, 10.0));
     let mut script = Script::of(motion, &mut play, world, options.position.is_some());
     // Work in the sand is watched from one place, from over her shoulder.
@@ -655,6 +663,131 @@ fn film_study(options: &Options, world: &World, renderer: &mut WorldRenderer, mo
         }
     }
     println!("SAVED {} frames to {}", options.frames, directory.display());
+    Ok(())
+}
+
+/// Draws the boat from just above the water, `orbit` degrees round from her
+/// bow, after letting the picture settle, and saves it as `name`.
+fn shoot(
+    options: &Options, world: &World, renderer: &mut WorldRenderer, play: &mut Play,
+    (middle, distance, height, orbit): (Vec3, f32, f32, f32), path: &std::path::Path,
+) -> Result<(), String> {
+    let Some(boat) = play.boat else { return Err("no boat".into()) };
+    let angle = boat.heading + orbit.to_radians();
+    let eye = middle + Vec3::new(angle.sin() * distance, height, -angle.cos() * distance);
+    let camera = Camera::looking_at(eye, middle, options.fov.unwrap_or(42.0));
+    let time = boat.weather[3];
+    let wind_heading = boat.weather[1].atan2(boat.weather[0]);
+    let environment = Environment { wind_heading, ..options.environment(0.0, time) };
+    play.wildlife.sense(&environment, &camera);
+    renderer.apply(&play.edits());
+    let live = play.live(world, &camera, time, true);
+    for _ in 0..6 {
+        let encoder = renderer.render(&camera, &environment, &live, false);
+        renderer.submit(encoder);
+        renderer.wait();
+    }
+    save(path, renderer)?;
+    println!("SAVED {}", path.display());
+    Ok(())
+}
+
+/// `study=capsize`: she sits beam on to the breakers until it goes over.
+fn film_capsize(
+    options: &Options, world: &World, renderer: &mut WorldRenderer, play: &mut Play, directory: &std::path::Path,
+) -> Result<(), String> {
+    let started = options.environment(0.0, 10.0 + options.wait);
+    play.sea_state(&started);
+    play.float_boat(world, 2.2);
+    // The wind, and with it the sea, straight at this beach.
+    let Some(boat) = play.boat else { return Err("no boat".into()) };
+    let (_, gx, gz) = world.terrain.sample(boat.position.x, boat.position.z);
+    play.sea_state(&Environment { wind_heading: gz.atan2(gx), ..started });
+    if let Some(boat) = &mut play.boat {
+        boat.man();
+    }
+    let mut taken = 0;
+    let mut since = 0.0;
+    for step in 0..60 * 120 {
+        play.update(1.0 / 60.0, &Controls::default(), world);
+        let Some(boat) = play.boat else { break };
+        let heel = boat.heel().abs();
+        since += if boat.over { 1.0 / 60.0 } else { 0.0 };
+        // Settled, heeling hard, on the way over, and bottom up with her out.
+        let due = match taken {
+            0 => step > 40 && heel > 0.3,
+            1 => heel > 0.75,
+            2 => heel > 1.7,
+            _ => since > 3.5,
+        };
+        if due {
+            println!("t={:.2} heel={heel:.2} bilge={:.2}", step as f32 / 60.0, boat.bilge);
+            let middle = boat.position + Vec3::new(0.0, 0.5, 0.0);
+            let view = (middle, if taken == 3 { 6.5 } else { 5.0 }, if taken == 3 { 2.2 } else { 1.1 }, options.orbit.at(0.0));
+            shoot(options, world, renderer, play, view, &directory.join(format!("{taken}.png")))?;
+            taken += 1;
+            if taken == 4 {
+                return Ok(());
+            }
+        }
+    }
+    Err("it stayed the right way up".into())
+}
+
+/// `study=sink`: afloat in the shallows, the blow, and the halves going down.
+fn film_sink(
+    options: &Options, world: &World, renderer: &mut WorldRenderer, play: &mut Play, directory: &std::path::Path,
+) -> Result<(), String> {
+    const STEP: f32 = 1.0 / 60.0;
+    play.sea_state(&options.environment(0.0, 10.0 + options.wait));
+    play.float_boat(world, 2.3);
+    let run = |play: &mut Play, seconds: f32| {
+        for _ in 0..(seconds / STEP) as usize {
+            play.update(STEP, &Controls::default(), world);
+        }
+    };
+    run(play, 3.0);
+    let Some(boat) = play.boat else { return Err("no boat".into()) };
+    // She hangs in the air beside it, looking across and down.
+    let flat = super::hero::quaternion(Vec3::new(0.0, 1.0, 0.0), std::f32::consts::PI - boat.heading);
+    let side = super::scatter::rotate(flat, Vec3::new(1.0, 0.0, 0.0));
+    let feet = boat.position + side * 1.5 + Vec3::new(0.0, 0.5, 0.0);
+    let heading = (-side.x).atan2(side.z);
+    play.player.toggle_flight();
+    let hover = |play: &mut Play| {
+        (play.player.position, play.player.velocity, play.player.heading) = (feet, Vec3::ZERO, heading);
+        (play.follow.yaw, play.follow.pitch) = (heading, -0.55);
+    };
+    let middle = boat.position + Vec3::new(0.0, 0.3, 0.0);
+    let orbit = options.orbit.at(0.0);
+    let near = (middle, 5.6, 2.0, orbit);
+    // The blow is seen from her side of it, to show the blade and the parting.
+    let struck = (middle + side * 0.5 + Vec3::new(0.0, 0.3, 0.0), 6.0, 2.4, orbit - 105.0);
+    let frame = |index: usize| directory.join(format!("{index}.png"));
+    hover(play);
+    run(play, 0.1);
+    hover(play);
+    shoot(options, world, renderer, play, struck, &frame(0))?;
+    play.cleave();
+    for _ in 0..(super::hero::STRIKE_MOMENT / STEP) as usize + 12 {
+        hover(play);
+        play.update(STEP, &Controls::default(), world);
+    }
+    if play.wreck.is_none() {
+        return Err("the blade missed".into());
+    }
+    shoot(options, world, renderer, play, struck, &frame(1))?;
+    // Away she goes, so as not to hide what follows.
+    play.player.position = feet + side * 30.0;
+    for (index, seconds, view) in [
+        (2, 0.7, near),
+        (3, 2.6, (middle, 5.6, 1.6, orbit)),
+        (4, 2.4, (middle, 5.0, 2.2, orbit)),
+        (5, 12.0, (middle - Vec3::new(0.0, 1.8, 0.0), 2.2, 6.5, orbit)),
+    ] {
+        run(play, seconds);
+        shoot(options, world, renderer, play, view, &frame(index))?;
+    }
     Ok(())
 }
 

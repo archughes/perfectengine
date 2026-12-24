@@ -213,6 +213,9 @@ pub struct Sunder {
     cap_slots: Vec<AssetSlot>,
     /// Record runs and cross-sections handed out during the current blow.
     claimed: Vec<u32>,
+    /// Runs and cross-sections held by others (the wreck) until a restore.
+    lent: Vec<u32>,
+    lent_roots: Vec<u32>,
     /// Pebbles to throw when stone breaks.
     rubble: Vec<u32>,
     rng: Rng,
@@ -231,6 +234,8 @@ impl Sunder {
             cut_base: world.cut_base,
             cap_slots: world.cap_slots.clone(),
             claimed: Vec::new(),
+            lent: Vec::new(),
+            lent_roots: Vec::new(),
             rubble: world.assets.iter().filter(|asset| asset.name == "rock").map(|asset| asset.root).collect(),
             rng: Rng::new(0xC07),
             clock: 0.0,
@@ -500,7 +505,7 @@ impl Sunder {
         let first = loop {
             let mut taken = [false; MAX_CUTS];
             let held = self.holders().filter(|holder| holder.flags & Instance::CUT != 0).map(|holder| holder.cuts);
-            for run in held.chain(self.claimed.iter().copied().filter(|run| run >> 26 != 0)) {
+            for run in held.chain(self.lent.iter().copied()).chain(self.claimed.iter().copied().filter(|run| run >> 26 != 0)) {
                 let start = ((run & 0x3ff_ffff) - self.cut_base) as usize;
                 taken[start..start + (run >> 26) as usize].fill(true);
             }
@@ -517,9 +522,25 @@ impl Sunder {
         run
     }
 
+    /// Uploads cut records for something that is not scenery, to be kept.
+    pub(super) fn lend(&mut self, cuts: &[Cut]) -> u32 {
+        let run = self.record(cuts);
+        self.lent.push(run);
+        run
+    }
+
+    /// As [`Self::lend`], for a cross-section. Returns its root.
+    pub(super) fn lend_cap(&mut self, asset: SurfelAsset) -> u32 {
+        let slot = self.free_cap();
+        let root = slot.root;
+        self.edits.push(Edit::Asset(slot, asset));
+        self.lent_roots.push(root);
+        root
+    }
+
     fn free_cap(&mut self) -> AssetSlot {
         loop {
-            let used: Vec<u32> = self.holders().map(|holder| holder.root).collect();
+            let used: Vec<u32> = self.holders().map(|holder| holder.root).chain(self.lent_roots.iter().copied()).collect();
             if let Some(slot) = self.cap_slots.iter().find(|slot| !used.contains(&slot.root)) {
                 return slot.clone();
             }

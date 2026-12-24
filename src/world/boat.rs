@@ -29,6 +29,7 @@ const GRIP: f32 = 0.42;
 const GRAVITY: f32 = 9.81;
 /// Seconds to climb in or out.
 const CLIMB: f32 = 1.1;
+const THROWN: f32 = 0.9;
 /// Share of a stroke with the blades in the water.
 const DRIVE: f32 = 0.42;
 /// Where the oars turn (port side; starboard mirrors it).
@@ -83,10 +84,15 @@ pub fn swell(x: f32, z: f32, spacing: f32, wind: [f32; 4]) -> f32 {
 /// The height part of `open_sheet` in scene.wesl, above still water at `level`.
 /// `bed` is the ground there with its slope. Tide pools are left out.
 pub fn sheet(x: f32, z: f32, spacing: f32, level: f32, wind: [f32; 4], bed: (f32, f32, f32)) -> f32 {
+    surf(x, z, spacing, level, wind, bed).0
+}
+
+/// The sheet's height, and how much of it is a breaking front.
+fn surf(x: f32, z: f32, spacing: f32, level: f32, wind: [f32; 4], bed: (f32, f32, f32)) -> (f32, f32) {
     let mut height = swell(x, z, spacing, wind);
     let depth = level - bed.0;
     if spacing > 2.5 || !(-1.5..=7.0).contains(&depth) {
-        return height;
+        return (height, 0.0);
     }
     let near = (1.0 - smoothstep(5.0, 7.0, depth)) * (1.0 - smoothstep(1.2, 2.5, spacing));
     let slope = bed.1.hypot(bed.2).max(1.0e-3);
@@ -103,13 +109,35 @@ pub fn sheet(x: f32, z: f32, spacing: f32, level: f32, wind: [f32; 4], bed: (f32
     height *= 1.0 + (0.3 + 0.7 * smoothstep(-0.2, 3.0, depth) - 1.0) * near;
     height += wave * (front - 0.22);
     let swash = 0.5 + 0.5 * (TAU * (phase + 0.08)).cos();
-    height + near * force * 0.3 * swash * (1.0 - smoothstep(0.0, 0.7, depth))
+    (height + near * force * 0.3 * swash * (1.0 - smoothstep(0.0, 0.7, depth)), wave * front)
+}
+
+/// Broken water that can throw a boat: its height, and the way it travels.
+/// Surf runs up the slope of the bed; offshore a gale's crests run downwind.
+fn breaker(x: f32, z: f32, level: f32, wind: [f32; 4], bed: (f32, f32, f32)) -> (f32, Vec3) {
+    let front = surf(x, z, 0.1, level, wind, bed).1;
+    let crest = swell(x, z, 0.1, wind) / (0.2 * (0.35 + 0.9 * wind[2]));
+    let cap = 1.3 * smoothstep(0.9, 1.8, wind[2]) * smoothstep(0.3, 0.9, crest);
+    let slope = bed.1.hypot(bed.2);
+    if front > cap && slope > 1.0e-4 {
+        (front, Vec3::new(bed.1, 0.0, bed.2) / slope)
+    } else {
+        (cap, Vec3::new(wind[0], 0.0, wind[1]))
+    }
+}
+
+/// The righting arm at `heel` from the water's own slope: it grows, peaks near
+/// 39 degrees, is gone at 65, and past that pulls on over to bottom up.
+fn righting_arm(heel: f32) -> f32 {
+    const GONE: f32 = 1.13;
+    let a = heel.abs();
+    heel.signum() * if a < GONE { a * (1.0 - (a / GONE).powf(2.4)) } else { -0.3 * (PI * (a - GONE) / (PI - GONE)).sin() }
 }
 
 // ------------------------------------------------------------------- the boat
 
 /// Ground height and slope at a point.
-type Ground<'a> = &'a dyn Fn(f32, f32) -> (f32, f32, f32);
+pub type Ground<'a> = &'a dyn Fn(f32, f32) -> (f32, f32, f32);
 
 /// How she sits, for the character to be posed by.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -129,6 +157,8 @@ enum Crew {
     Boarding { t: f32, from: Vec3, heading: f32 },
     Rowing,
     Leaving { t: f32, to: Vec3, swim: bool },
+    /// Flung out as it goes over.
+    Thrown { t: f32, from: Vec3, to: Vec3 },
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -164,6 +194,20 @@ pub struct Boat {
     manned: f32,
     splash: f32,
     crew: Crew,
+    /// Water shipped, 0 to 1.
+    pub bilge: f32,
+    /// Gone over: bottom up until someone rights it.
+    pub over: bool,
+    righting: bool,
+    /// Her own weight, thrown against the roll.
+    counter: f32,
+    /// Water coming over the side just now.
+    slop: f32,
+    /// Where the oars drift once it has gone over, and how far they have left.
+    adrift: [Vec3; 2],
+    loose: f32,
+    /// Cut to pieces: see wreck.rs.
+    pub wrecked: bool,
     /// Wind heading (cosine, sine), strength, and the time the waves run by.
     pub weather: [f32; 4],
 }
@@ -225,6 +269,14 @@ impl Boat {
             manned: 0.0,
             splash: 0.0,
             crew: Crew::Ashore,
+            bilge: 0.0,
+            over: false,
+            righting: false,
+            counter: 0.0,
+            slop: 0.0,
+            adrift: [position; 2],
+            loose: 0.0,
+            wrecked: false,
             weather: [0.765, 0.644, 0.45, 0.0],
         }
     }
@@ -242,6 +294,7 @@ impl Boat {
         self.position + rotate(self.turn(), local)
     }
 
+    #[cfg(test)]
     fn local(&self, p: Vec3) -> Vec3 {
         unrotate(self.turn(), p - self.position)
     }
@@ -259,23 +312,73 @@ impl Boat {
         self.crew == Crew::Rowing
     }
 
+    /// Sets it afloat along the shore where the sea is `depth` deep, for the
+    /// studies and tests.
+    pub fn launch(&mut self, terrain: &Terrain, level: f32, depth: f32) {
+        // Straight down the beach from where it lay, however the sand ripples.
+        let (_, gx, gz) = terrain.sample(self.site.0.x, self.site.0.z);
+        let down = -Vec3::new(gx, 0.0, gz).normalized_or(Z);
+        let mut at = self.site.0;
+        for _ in 0..600 {
+            if level - terrain.height(at.x, at.z) >= depth {
+                break;
+            }
+            at = at + down * 0.25;
+        }
+        let (_, gx, gz) = terrain.sample(at.x, at.z);
+        self.position = Vec3::new(at.x, level - DRAUGHT, at.z);
+        self.heading = gx.atan2(-gz).rem_euclid(TAU) + FRAC_PI_2;
+        (self.velocity, self.spin, self.afloat) = (Vec3::ZERO, 0.0, 1.0);
+        (self.resting, self.cast_off) = (false, true);
+    }
+
+    /// Sits her on the thwart, oars in hand.
+    pub fn man(&mut self) {
+        (self.crew, self.manned) = (Crew::Rowing, 1.0);
+    }
+
+    /// The hull and oar assets, for the wreck to draw.
+    pub(super) fn roots(&self) -> [u32; 2] {
+        [self.roots[0], self.roots[1]]
+    }
+
+    /// Cut: from now on wreck.rs has the hull and oars, and she is out.
+    pub(super) fn wreck(&mut self) {
+        if matches!(self.crew, Crew::Rowing | Crew::Boarding { .. }) {
+            let beside = self.world(Vec3::new(1.4, 0.0, 0.2));
+            let from = self.world(SEAT) - UP * 0.4;
+            self.crew = Crew::Thrown { t: 0.0, from, to: Vec3::new(beside.x, self.position.y - 1.0, beside.z) };
+        }
+        (self.wrecked, self.cast_off, self.velocity) = (true, true, Vec3::ZERO);
+        (self.pull, self.splash, self.slop) = ([0.0; 2], 0.0, 0.0);
+    }
+
+    /// Roll, positive with the port side up.
+    pub fn heel(&self) -> f32 {
+        self.roll
+    }
+
     /// Whether she could climb in from where she is.
     pub fn within_reach(&self, player: &Player) -> bool {
-        let local = self.local(player.position);
+        let local = unrotate(quaternion(UP, PI - self.heading), player.position - self.position);
         let away = (local.x.abs() - width(local.z.clamp(-1.4, 1.4))).max(local.z.abs() - HALF).max(0.0);
-        !self.occupied() && !player.flying && away < 1.1 && local.y.abs() < 1.8
+        !self.occupied() && !self.wrecked && !player.flying && away < 1.1 && local.y.abs() < 1.8
     }
 
     /// Climbs in from beside it, or out again. False if neither was possible.
-    pub fn board(&mut self, player: &Player, terrain: &Terrain, colliders: &Colliders) -> bool {
+    pub fn board(&mut self, player: &Player, ground: Ground, colliders: &Colliders) -> bool {
         match self.crew {
+            Crew::Ashore if self.over && self.within_reach(player) => {
+                (self.righting, self.resting) = (true, false);
+                true
+            }
             Crew::Ashore if self.within_reach(player) => {
                 self.crew = Crew::Boarding { t: 0.0, from: player.position, heading: player.heading };
                 (self.resting, self.cast_off) = (false, true);
                 true
             }
             Crew::Rowing => {
-                let (to, swim) = self.landing(&|x, z| terrain.surface(x, z), colliders, player.sea);
+                let (to, swim) = self.landing(ground, colliders, player.sea);
                 self.crew = Crew::Leaving { t: 0.0, to, swim };
                 (self.pull, self.phase) = ([0.0; 2], 0.0);
                 true
@@ -336,10 +439,21 @@ impl Boat {
         if player.flying {
             self.crew = Crew::Ashore;
         }
+        if self.wrecked {
+            return self.crew_act(dt, player);
+        }
         let shove = if self.crew == Crew::Ashore { self.meet(player, controls, view, idle) } else { None };
         let input = if self.crew == Crew::Rowing { *controls } else { Controls::default() };
         self.stroke(dt, &input);
         self.drift(dt, player.sea, ground, colliders);
+        if self.over && matches!(self.crew, Crew::Rowing | Crew::Boarding { .. }) {
+            // Out on the side that went down.
+            let flat = quaternion(UP, PI - self.heading);
+            let side = if self.roll > 0.0 { -1.0 } else { 1.0 };
+            let p = self.position + rotate(flat, Vec3::new(side * 1.9, 0.0, 0.3));
+            let to = Vec3::new(p.x, ground(p.x, p.z).0.max(player.sea - 1.15), p.z);
+            self.crew = Crew::Thrown { t: 0.0, from: player.position + UP * 0.3, to };
+        }
         let manned = match self.crew {
             Crew::Boarding { t, .. } => smoothstep(0.4, 1.0, t / CLIMB),
             Crew::Rowing => 1.0,
@@ -460,6 +574,7 @@ impl Boat {
             self.resting = false;
         }
         let (push, twist) = std::mem::take(&mut self.shoved);
+        let mut slop = 0.0f32;
         let steps = (dt * 120.0).ceil().clamp(1.0, 12.0);
         let dt = dt / steps;
         let (wind_x, wind_z, wind) = (self.weather[0], self.weather[1], self.weather[2]);
@@ -473,12 +588,14 @@ impl Boat {
                 let water = level + sheet(p.x, p.z, 0.1, level, self.weather, bed);
                 let lift = keel(z) + 0.1 * (x.abs() * 2.0);
                 let sand = bed.0 - lift;
-                let float = water - DRAUGHT - lift * 0.3;
-                (sand, float, smoothstep(0.0, DRAUGHT, water - sand))
+                // Deeper with water in it; bottom up the keel rides clear.
+                let inverted = 0.5 - 0.5 * self.roll.cos();
+                let float = water - DRAUGHT - lift * 0.3 - 0.13 * self.bilge + 0.42 * inverted;
+                (sand, float, smoothstep(0.0, DRAUGHT, water - sand), water)
             });
             self.afloat = probes.iter().map(|p| p.2).sum::<f32>() / 5.0;
             let dry = 1.0 - self.afloat;
-            let rest = probes.map(|(sand, float, _)| sand.max(float));
+            let rest = probes.map(|(sand, float, _, _)| sand.max(float));
             let mean = rest.iter().sum::<f32>() / 5.0;
             // Heave, pitch and roll, each on a damped spring.
             self.velocity.y += ((mean - self.position.y) * 45.0 - self.velocity.y * 8.0) * dt;
@@ -489,19 +606,65 @@ impl Boat {
             }
             let across = wind_x * self.heading.cos() + wind_z * self.heading.sin();
             let pitch = ((rest[0] - rest[1]) / 2.6).atan().clamp(-0.3, 0.3);
-            let heel = (across * wind * wind * 0.03).clamp(-0.12, 0.12) * self.afloat;
-            let roll = (((rest[2] - rest[3]) / 1.0).atan() + heel + 0.09 * dry).clamp(-0.35, 0.35);
+            let speed_now = self.velocity.x.hypot(self.velocity.z);
             self.rates.0 += ((pitch - self.pitch) * 28.0 - self.rates.0 * 6.0) * dt;
-            self.rates.1 += ((roll - self.roll) * 22.0 - self.rates.1 * 4.5) * dt;
             self.pitch = (self.pitch + self.rates.0 * dt).clamp(-0.32, 0.32);
-            self.roll = (self.roll + self.rates.1 * dt).clamp(-0.4, 0.4);
+
+            // Roll. The water's slope across the beam is what it rights to.
+            let slope = (((rest[2] - rest[3]) / 1.0).atan() + 0.09 * dry).clamp(-0.45, 0.45);
+            let bed = ground(self.position.x, self.position.z);
+            let (height, travel) = breaker(self.position.x, self.position.z, level, self.weather, bed);
+            let beam = rotate(flat, X);
+            let broad = travel.dot(beam);
+            let excess = (height - 0.55).max(0.0) * self.afloat;
+            let waves = -broad * broad.abs() * excess * 17.0;
+            let breeze = -across * wind * wind * 0.4 * self.afloat;
+            let aboard = self.crew == Crew::Rowing;
+            // She throws her weight against it, a moment late.
+            let wanted = if aboard { (-wrap(self.roll - slope) * 9.0 - self.rates.1 * 1.2).clamp(-2.2, 2.2) } else { 0.0 };
+            self.counter += (wanted - self.counter) * (1.0 - (-4.0 * dt).exp());
+            let heel = wrap(self.roll - slope);
+            let inertia = 1.0 + 0.7 * self.bilge + if aboard { 0.15 } else { 0.0 };
+            let righting = -14.0 * righting_arm(heel) * if self.over { 1.0 } else { 1.0 - 0.4 * self.bilge };
+            let outside = if self.over { 0.1 * waves } else { waves + breeze + self.counter - self.spin * speed_now * 0.5 };
+            let damping = 2.2 + 0.5 * speed_now;
+            self.rates.1 = (self.rates.1 + ((righting + outside) / inertia - damping * self.rates.1) * dt).clamp(-3.5, 3.5);
+            self.roll = wrap(self.roll + self.rates.1 * dt);
+            if self.righting {
+                // Hauled upright from beside it.
+                let back = wrap(self.roll - slope);
+                self.roll = wrap(self.roll - back.signum() * back.abs().min(2.8 * dt));
+                self.rates.1 = 0.0;
+                if back.abs() < 0.1 {
+                    (self.righting, self.over, self.bilge) = (false, false, 0.45);
+                }
+            } else if !self.over {
+                // Water over whichever gunwale is under, and off broken crests.
+                let dipped = [(2, X), (3, -X)].map(|(probe, side)| {
+                    probes[probe].3 - self.world(side * 0.66 + UP * 0.52).y
+                });
+                let under = dipped[0].max(dipped[1]).max(0.0) * self.afloat;
+                let slopped = excess * broad.abs() + 0.12 * excess;
+                self.bilge = (self.bilge + (under * 1.2 + slopped * 0.14) * dt).min(1.0);
+                slop = slop.max((under * 6.0 + slopped * 1.5).min(1.0));
+                if self.afloat > 0.4 && wrap(self.roll - slope).abs() > 1.2 {
+                    (self.over, self.counter, self.bilge) = (true, 0.0, 0.0);
+                    (self.pull, self.phase) = ([0.0; 2], 0.0);
+                }
+            }
+            // It drains on the sand, and she bails while the oars rest.
+            let emptying = if self.afloat < 0.3 { 0.2 } else if aboard && self.phase == 0.0 { 0.035 } else { 0.0 };
+            self.bilge = (self.bilge - emptying * dt).max(0.0);
+            // Broken water carries it along; an upturned hull goes where the
+            // sea and wind take it.
+            let carried = travel * (excess * (0.7 + 0.5 * broad.abs()) + if self.over { 0.18 * self.afloat } else { 0.0 });
 
             let (_, gx, gz) = ground(self.position.x, self.position.z);
             let slide = Vec3::new(gx, 0.0, gz) * (-GRAVITY * dry / (1.0 + gx * gx + gz * gz));
             let (thrust, torque) = self.thrust();
             let forward = self.forward();
             let breeze = Vec3::new(wind_x, 0.0, wind_z) * (0.02 * wind * wind * self.afloat);
-            let force = push + slide + breeze + forward * (thrust * self.afloat);
+            let force = push + slide + breeze + carried + forward * (thrust * self.afloat / (1.0 + 0.8 * self.bilge));
             let mut going = Vec3::new(self.velocity.x, 0.0, self.velocity.z) + force * dt;
             // The keel lets her run on and resists going sideways.
             let ahead = going.dot(forward);
@@ -513,7 +676,7 @@ impl Boat {
             let speed = going.length();
             going = if speed <= drag { Vec3::ZERO } else { going * (1.0 - drag / speed) };
             (self.velocity.x, self.velocity.z) = (going.x, going.z);
-            self.spin += (twist + torque * self.afloat) * dt;
+            self.spin += (twist + torque * self.afloat / (1.0 + self.bilge)) * dt;
             self.spin *= (-1.2 * self.afloat * dt).exp();
             self.spin = self.spin.signum() * (self.spin.abs() - GRIP * 5.0 * dry * dt).max(0.0);
             self.heading = (self.heading + self.spin * dt).rem_euclid(TAU);
@@ -530,6 +693,25 @@ impl Boat {
                     self.velocity = self.velocity - out * self.velocity.dot(out).max(0.0);
                 }
             }
+        }
+        self.slop = (self.slop - dt * steps * 1.5).max(slop);
+        // Oars fall out as it goes over and drift alongside.
+        let dt = dt * steps;
+        self.loose += (f32::from(self.over) - self.loose) * (1.0 - (-4.0 * dt).exp());
+        let flat = quaternion(UP, PI - self.heading);
+        for (side, at) in self.adrift.iter_mut().enumerate() {
+            let mirror = [-1.0, 1.0][side];
+            if !self.over {
+                if self.loose < 0.05 {
+                    *at = self.position + rotate(flat, Vec3::new(mirror * 0.7, 0.0, 0.0));
+                }
+                continue;
+            }
+            let home = self.position + rotate(flat, Vec3::new(mirror * (1.3 + 0.2 * side as f32), 0.0, mirror * 0.5));
+            *at = at.lerp(home, 1.0 - (-0.5 * dt).exp());
+            *at = *at + Vec3::new(wind_x, 0.0, wind_z) * (0.1 * wind * dt);
+            let bed = ground(at.x, at.z).0;
+            at.y = (level + swell(at.x, at.z, 0.1, self.weather)).max(bed) + 0.03;
         }
     }
 
@@ -579,16 +761,23 @@ impl Boat {
     }
 
     /// Where an oar is now, somewhere between stowed and in use.
-    fn oar_pose(&self, side: usize, level: f32) -> (Vec3, [f32; 4]) {
+    pub(super) fn oar_pose(&self, side: usize, level: f32) -> (Vec3, [f32; 4]) {
         let (pivot, along) = self.stowed[side];
         let across = UP.cross(along).normalized_or(X);
         let lying = compose(self.turn(), from_frame(across, along.cross(across), along));
         let at = self.world(pivot);
-        if self.manned <= 0.001 {
+        let (at, lying) = if self.manned <= 0.001 {
+            (at, lying)
+        } else {
+            let (to, _, turned) = self.oar(side, level);
+            (at.lerp(to, self.manned), blend(lying, turned, self.manned))
+        };
+        if self.loose <= 0.001 {
             return (at, lying);
         }
-        let (to, _, turned) = self.oar(side, level);
-        (at.lerp(to, self.manned), blend(lying, turned, self.manned))
+        // Flat on the water, blades turned as they fell.
+        let adrift = quaternion(UP, PI - self.heading + [0.5, -0.9][side]);
+        (at.lerp(self.adrift[side], self.loose), blend(lying, compose(adrift, quaternion(Z, FRAC_PI_2)), self.loose))
     }
 
     fn seat(&self, level: f32) -> Seat {
@@ -612,10 +801,25 @@ impl Boat {
     /// Moves her into, along with, or out of the boat.
     fn crew_act(&mut self, dt: f32, player: &mut Player) -> Option<Act> {
         let level = player.sea;
+        if let Crew::Thrown { t, from, to } = self.crew {
+            let t = t + dt;
+            let k = (t / THROWN).min(1.0);
+            player.position = from.lerp(to, k) + UP * (1.1 * (k * PI).sin());
+            player.velocity = (to - from) / THROWN;
+            player.gait = Gait::Air;
+            (player.surge, player.charge, player.impact) = (0.0, 0.0, 0.0);
+            self.crew = Crew::Thrown { t, from, to };
+            if t >= THROWN {
+                self.crew = Crew::Ashore;
+                (player.position, player.velocity) = (to, Vec3::ZERO);
+                player.gait = if to.y <= level - 1.1 { Gait::Swim } else { Gait::Ground };
+            }
+            return None;
+        }
         let base = self.world(Vec3::new(0.0, 0.03, SEAT.z));
         // Standing beside it at `foot`, facing `heading`; `k` of the way in.
         let (k, foot, heading) = match self.crew {
-            Crew::Ashore => return None,
+            Crew::Ashore | Crew::Thrown { .. } => return None,
             Crew::Boarding { t, from, heading } => {
                 let t = t + dt;
                 self.crew = if t < CLIMB { Crew::Boarding { t, from, heading } } else { Crew::Rowing };
@@ -675,7 +879,13 @@ impl Boat {
         if self.cast_off {
             rope.flags |= Instance::HIDDEN;
         }
-        [part(hull, self.position, self.turn(), 2000), part(oar, a, p, 2001), part(oar, b, q, 2002), rope, part(stake, self.site.0, moored, 2004)]
+        let mut parts = [part(hull, self.position, self.turn(), 2000), part(oar, a, p, 2001), part(oar, b, q, 2002), rope, part(stake, self.site.0, moored, 2004)];
+        if self.wrecked {
+            for gone in &mut parts[..3] {
+                gone.flags |= Instance::HIDDEN;
+            }
+        }
+        parts
     }
 
     /// For the shaders: where the hull is, its turn, where the blades are, and
@@ -687,7 +897,9 @@ impl Boat {
             pivot + along * 1.8
         });
         let v = self.velocity * self.afloat;
-        [[p.x, p.y, p.z, 1.0], self.turn(), [a.x, a.z, b.x, b.z], [v.x, v.z, self.splash * self.manned, 0.0]]
+        // Heeled right over, the sea is let back in.
+        let dry = f32::from(self.roll.abs() < 1.0);
+        [[p.x, p.y, p.z, dry], self.turn(), [a.x, a.z, b.x, b.z], [v.x, v.z, self.splash * self.manned, self.slop]]
     }
 }
 
@@ -834,21 +1046,100 @@ mod tests {
         assert!(boat.velocity.dot(boat.forward()) < -0.8, "S did not back water");
     }
 
-    #[test]
-    fn it_stays_upright_in_a_gale() {
-        let sea = beach(0.2);
-        for heading in [0.0, 1.6, 3.1, 4.7] {
-            let mut boat = open_water(2.0);
-            boat.heading = heading;
-            let (mut roll, mut pitch) = (0.0f32, 0.0f32);
-            for _ in 0..1800 {
-                sail(&mut boat, DT, 0.0, &sea, Controls::default());
-                (roll, pitch) = (roll.max(boat.roll.abs()), pitch.max(boat.pitch.abs()));
-                assert!(rotate(boat.turn(), UP).y > 0.85);
+    /// Sea over a shelving beach, the boat in the surf with `heading`; true if
+    /// it went over within `seconds`, and the greatest heel.
+    fn in_the_surf(wind: f32, heading: f32, seconds: f32) -> (Option<f32>, f32, Boat) {
+        let sand = beach(0.05);
+        let mut boat = open_water(wind);
+        (boat.position.z, boat.heading) = (40.0, heading);
+        boat.weather[0] = 0.0;
+        boat.weather[1] = -1.0;
+        let mut most = 0.0f32;
+        for step in 0..(seconds / DT) as usize {
+            // Held where the waves break, on the heading given.
+            (boat.position.x, boat.position.z, boat.heading, boat.spin) = (0.0, 40.0, heading, 0.0);
+            sail(&mut boat, DT, 0.0, &sand, Controls::default());
+            most = most.max(boat.roll.abs());
+            if boat.over {
+                return (Some(step as f32 * DT), most, boat);
             }
-            assert!(roll > 0.02 && pitch > 0.02, "it does not ride the waves: {roll} {pitch}");
-            assert!(boat.position.y.abs() < 1.5);
         }
+        (None, most, boat)
+    }
+
+    #[test]
+    fn calm_water_never_tips_it() {
+        for heading in [0.0, 0.8, FRAC_PI_2, PI, 4.7] {
+            let (over, most, boat) = in_the_surf(0.0, heading, 90.0);
+            assert!(over.is_none() && most < 0.3 && boat.bilge < 0.05, "{heading}: {most} {}", boat.bilge);
+        }
+        // And the everyday breeze only rocks it.
+        let (over, most, _) = in_the_surf(0.45, FRAC_PI_2, 90.0);
+        assert!(over.is_none() && (0.03..0.9).contains(&most), "{most}");
+    }
+
+    #[test]
+    fn broadside_to_breakers_it_goes_over_and_bow_on_it_does_not() {
+        for heading in [FRAC_PI_2, -FRAC_PI_2] {
+            let (over, _, _) = in_the_surf(1.8, heading, 60.0);
+            assert!(over.is_some(), "stayed up beam on");
+        }
+        for heading in [0.0, PI] {
+            let (over, most, _) = in_the_surf(1.8, heading, 60.0);
+            assert!(over.is_none(), "went over end on at {over:?}, {most}");
+        }
+    }
+
+    #[test]
+    fn the_righting_arm_grows_peaks_and_gives_out() {
+        assert!(righting_arm(0.2) > 0.15 && righting_arm(0.68) > righting_arm(0.3) && righting_arm(0.68) > righting_arm(1.0));
+        assert!(righting_arm(1.12) > 0.0 && righting_arm(1.3) < 0.0 && righting_arm(-1.3) > 0.0);
+        assert!(righting_arm(PI).abs() < 1.0e-5);
+    }
+
+    #[test]
+    fn she_is_thrown_clear_rights_it_and_rows_again() {
+        let sand = beach(0.05);
+        let colliders = Colliders::default();
+        let view = Camera { position: Vec3::ZERO, yaw: PI, pitch: 0.0, fov: 1.0 };
+        let still = Controls::default();
+        let mut boat = open_water(1.9);
+        (boat.position.z, boat.heading, boat.crew) = (40.0, FRAC_PI_2, Crew::Rowing);
+        (boat.weather[0], boat.weather[1]) = (0.0, -1.0);
+        let mut player = Player::new(boat.position, 0.0);
+        player.sea = 0.0;
+        for _ in 0..(90.0 / DT) as usize {
+            (boat.heading, boat.spin) = (FRAC_PI_2, 0.0);
+            boat.step(DT, &mut player, &still, &view, &sand, &colliders, true);
+            if boat.over && !boat.occupied() {
+                break;
+            }
+        }
+        assert!(boat.over && !boat.occupied(), "never went over");
+        let away = player.position - boat.position;
+        assert!(player.gait == Gait::Swim && away.x.hypot(away.z) > 0.8, "{:?} {away:?}", player.gait);
+        // Bottom up and drifting for the beach, oars alongside.
+        boat.weather[2] = 0.3;
+        let was = boat.position.z;
+        sail(&mut boat, 20.0, 0.0, &sand, still);
+        assert!(boat.over && rotate(boat.turn(), UP).y < -0.7 && boat.position.z < was - 1.0, "{was} {}", boat.position.z);
+        assert!(boat.adrift.iter().all(|oar| (*oar - boat.position).length() < 4.0 && oar.y > -0.3));
+        // E beside it: upright again, and it can be rowed.
+        player.position = boat.position + Vec3::new(1.2, -1.0, 0.0);
+        assert!(boat.board(&player, &sand, &colliders));
+        sail(&mut boat, 3.0, 0.0, &sand, still);
+        assert!(!boat.over && boat.roll.abs() < 0.4 && boat.bilge > 0.2);
+        player.position = boat.position + Vec3::new(1.2, -1.0, 0.0);
+        assert!(boat.board(&player, &sand, &colliders));
+        for _ in 0..150 {
+            boat.step(DT, &mut player, &still, &view, &sand, &colliders, true);
+        }
+        assert!(boat.rowing());
+        let wet = boat.bilge;
+        for _ in 0..600 {
+            boat.step(DT, &mut player, &still, &view, &sand, &colliders, true);
+        }
+        assert!(boat.bilge < wet, "she does not bail");
     }
 
     #[test]
@@ -928,6 +1219,38 @@ mod tests {
             }
             boat.crew = Crew::Rowing;
         }
+    }
+
+    /// What `study=capsize` films.
+    #[test]
+    fn off_the_islands_beach_a_beam_sea_rolls_her_over() {
+        use crate::world::play::Play;
+        use crate::world::renderer::Environment;
+        use crate::world::scenes::Scene;
+        let world = World::build(&Scene::Island, 7).unwrap();
+        let mut play = Play::new(&world);
+        let started = Environment { wind: 1.8, time: 10.0, ..Environment::default() };
+        play.sea_state(&started);
+        play.float_boat(&world, 2.2);
+        let boat = play.boat.expect("a boat");
+        let (_, gx, gz) = world.terrain.sample(boat.position.x, boat.position.z);
+        play.sea_state(&Environment { wind_heading: gz.atan2(gx), ..started });
+        play.boat.as_mut().expect("a boat").man();
+        let mut over = None;
+        for step in 0..60 * 90 {
+            play.update(DT, &Controls::default(), &world);
+            let b = play.boat.expect("a boat");
+            if step % 120 == 0 {
+                let bed = world.terrain.height(b.position.x, b.position.z);
+                println!("t {} heel {:.2} bilge {:.2} depth {:.1} at {:?}", step / 60, b.heel(), b.bilge, play.player.sea - bed, b.position);
+            }
+            if b.over {
+                over = Some(step as f32 * DT);
+                break;
+            }
+        }
+        println!("over at {over:?}");
+        assert!(over.is_some());
     }
 
     /// The whole of it on the island's own beach, as `study=row` plays it.

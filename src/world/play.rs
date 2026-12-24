@@ -5,6 +5,7 @@ use std::f32::consts::{PI, TAU};
 
 use crate::geometry::implicit::Vec3;
 use super::boat::Boat;
+use super::wreck::Wreck;
 use super::camera::Camera;
 use super::collide::Blow;
 use super::holes::{Flight, Holes};
@@ -53,6 +54,8 @@ pub struct Play {
     pub holes: Holes,
     /// Spade, bucket and castles.
     pub tools: Tools,
+    /// What is left of it once cut.
+    pub wreck: Option<Wreck>,
     act: Act,
     /// Which cut of the sequence comes next, and time since the last.
     combo: usize,
@@ -85,6 +88,7 @@ impl Play {
             boat: world.boat,
             holes: Holes::default(),
             tools: Tools::new(world),
+            wreck: None,
             act: Act::None,
             combo: 0,
             rested: 0.0,
@@ -183,12 +187,31 @@ impl Play {
     /// same key can do something else.
     pub fn use_boat(&mut self, world: &World) -> bool {
         let free = self.act == Act::None && !self.tools.busy();
-        let boards = self.boat.as_mut().is_some_and(|boat| free && boat.board(&self.player, &world.terrain, &self.sunder.colliders));
+        let boards = self.boat.as_mut().is_some_and(|boat| free && boat.board(&self.player, &|x, z| world.terrain.surface(x, z), &self.sunder.colliders));
         // Rowing takes both hands: spade and bucket stay on the beach.
         if let Some(tool) = self.tools.held().filter(|_| boards) {
             self.tools.take(tool, &self.player, &world.terrain);
         }
         boards
+    }
+
+    /// Lets a blow fall on the boat or its pieces. True if it cut.
+    pub fn cleave_boat(&mut self, blow: &Blow) -> bool {
+        let level = self.player.sea;
+        self.boat.as_mut().is_some_and(|boat| Wreck::strike(&mut self.wreck, boat, blow, &mut self.sunder, level))
+    }
+
+    /// The overhead cut, for the studies.
+    pub fn cleave(&mut self) {
+        self.slash(false);
+        (self.combo, self.rested) = (2, 0.0);
+    }
+
+    /// Sets the boat afloat where the sea is `depth` deep.
+    pub fn float_boat(&mut self, world: &World, depth: f32) {
+        if let Some(boat) = &mut self.boat {
+            boat.launch(&world.terrain, self.player.sea, depth);
+        }
     }
 
     /// The tide, and the wind the boat's waves run before.
@@ -233,6 +256,9 @@ impl Play {
         let boating = self.boat.as_mut().and_then(|boat| boat.tick(dt, &mut self.player, controls, &view, &world.terrain, &self.sunder.colliders, free));
         self.travel(dt, world);
         self.sunder.update(dt, &world.terrain, self.player.sea);
+        if let (Some(wreck), Some(boat)) = (&mut self.wreck, &self.boat) {
+            wreck.update(dt, self.player.sea, boat.weather, &|x, z| world.terrain.surface(x, z));
+        }
         self.wildlife.update(dt, &world.terrain, &self.sunder.colliders, Some(&self.player));
         self.tools.update(dt, &mut self.player, (self.follow.yaw, self.follow.pitch), world, &self.sunder.colliders);
         self.hero.work = self.tools.work(&self.player);
@@ -245,7 +271,14 @@ impl Play {
         let haul = self.boat.filter(Boat::rowing).map_or(0.0, |boat| 2.0 * boat.afloat);
         self.follow.haul += (haul - self.follow.haul) * (1.0 - (-1.5 * dt).exp());
         self.follow.stoop += (stoop - self.follow.stoop) * (1.0 - (-2.5 * dt).exp());
-        self.follow.update(dt, &self.player, &world.terrain, &self.sunder.colliders)
+        let mut camera = self.follow.update(dt, &self.player, &world.terrain, &self.sunder.colliders);
+        // The view rocks a little with the hull.
+        if let Some(boat) = self.boat.filter(Boat::rowing) {
+            let heel = boat.heel().sin();
+            camera.position = camera.position + camera.basis().0 * (0.35 * heel);
+            camera.pitch += 0.03 * heel;
+        }
+        camera
     }
 
     /// Blast waves and afterimages: what inhuman speed does to its surroundings.
@@ -320,6 +353,10 @@ impl Play {
             let mut spared = Vec::new();
             let bites = self.sunder.strike_except(world, &blow, &mut spared);
             self.wildlife.strike(&blow, &bites);
+            // Marked so that the travelling cut does not part it again.
+            if self.cleave_boat(&blow) {
+                spared.push(u32::MAX);
+            }
             if self.casting {
                 self.waves.push(Wave { origin, forward, side, travelled: 1.4, spared });
             }
@@ -337,6 +374,9 @@ impl Play {
             };
             let bites = self.sunder.strike_except(world, &blow, &mut wave.spared);
             self.wildlife.strike(&blow, &bites);
+            if !wave.spared.contains(&u32::MAX) && self.cleave_boat(&blow) {
+                wave.spared.push(u32::MAX);
+            }
             wave.travelled = next;
         }
         waves.retain(|wave| wave.travelled < WAVE_RANGE);
@@ -369,6 +409,7 @@ impl Play {
         parts.extend(self.wildlife.instances());
         parts.extend(self.boat.iter().flat_map(|boat| boat.instances(self.player.sea)));
         parts.extend(self.tools.instances());
+        parts.extend(self.wreck.iter().flat_map(Wreck::instances));
         parts.extend(self.sunder.instances());
         Live {
             shock: self.shock.map(|(at, strength, age)| {
@@ -380,7 +421,10 @@ impl Play {
             holes: self.holes.list(),
             // Aboard, her speed is the boat's: no spray at her feet.
             hero: Some([self.player.position.x, self.player.position.y, self.player.position.z, if self.aboard() { 0.0 } else { self.player.velocity.length() }]),
-            boat: self.boat.map_or([[0.0; 4]; 4], |boat| boat.uniform(self.player.sea)),
+            boat: self.wreck.as_ref().map_or_else(
+                || self.boat.map_or([[0.0; 4]; 4], |boat| boat.uniform(self.player.sea)),
+                Wreck::uniform,
+            ),
         }
     }
 
