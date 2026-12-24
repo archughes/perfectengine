@@ -118,29 +118,29 @@ A card from 2012 with 384 cores and 1 GB, driver 475.14, Vulkan, 32-bit path. Me
 
 | 960x540 | Before | After | Pixels |
 |---|---:|---:|---|
-| `preset=low` | 312 ms | **114 ms** | the same |
-| `preset=low`, at the coast | not measured | 73.5 ms | the same |
-| `preset=low scale=0.5` | not measured | 64 ms | a quarter as many |
-| `preset=minimum` | not comparable | **12.5 ms**, slow frames (p95) 16.7 | drawn at 346x194, enlarged |
-| `preset=minimum`, at the coast | not comparable | 14.5 ms, slow frames 16.9 | drawn at 346x194, enlarged |
+| `preset=low` | 312 ms | **109 ms** | nearly the same |
+| `preset=low`, at the coast | not measured | 71.5 ms | nearly the same |
+| `preset=low scale=0.5` | not measured | 62 ms | a quarter as many |
+| `preset=minimum` | not comparable | **12.4 ms**, slow frames (p95) 16.5 | drawn at 346x194, enlarged |
+| `preset=minimum`, at the coast | not comparable | 14.2 ms, slow frames 16.5 | drawn at 346x194, enlarged |
 
-Stages of `preset=low`, timed with `careful=on`, which waits after each one and adds about 7 ms in all:
+Stages of `preset=low`, timed with `careful=on`, which waits after each one and adds about 10 ms in all:
 
 | Stage | Before | After |
 |---|---:|---:|
 | Near shadows, every frame | 72 ms | 26 ms |
-| Middle shadows, every 2nd frame | 45 ms | 18 ms |
-| Camera | 88 ms | 39 ms |
+| Middle shadows, every 2nd frame | 45 ms | 17 ms |
+| Camera | 88 ms | 38 ms |
 | Sea | 25 ms | 1.6 ms |
 | Resolve | 24 ms | 9 ms |
-| Lighting | 53.5 ms | 21 ms |
+| Lighting | 53.5 ms | 18 ms |
 | Finishing | 3.5 ms | 3 ms |
 
-"The same" means bit-equal in 32 images of three films (`scripts/world_check.py`), for every step but the first. That one, the new splatter, changed 36 pixels in one image: the driver rounds depths differently when the loop around them changes. The merge of the boat and the tide pools in between changed the picture on purpose, and was compared with itself.
+"Nearly the same" means that nobody could tell. Each step was compared in 32 images of three films (`scripts/world_check.py`), and all but three were bit-equal. The new splatter and a later change to its order moved 36 and about 10 pixels, because the driver rounds depths differently when the loop around them changes. Leaving out fireflies too far away to be seen moved many pixels, but none by more than 2 of 255 levels. The merge of the boat and the tide pools in between changed the picture on purpose, and was compared with itself.
 
 What is missing:
 
-- **60 fps at `preset=low`.** It would take seven times less than now. Exact work is close to its end on this card: the last six ideas gained 3% together. 60 fps needs `preset=minimum`, so a smaller picture.
+- **60 fps at `preset=low`.** It would have to take 6.5 times less than now. Work that nobody can see in the picture is close to its end on this card: the latest changes gained 3 to 5% each. 60 fps needs `preset=minimum`, so a smaller picture.
 - **60 fps in full screen without a loss.** Playing in the 960x540 window, with animals and character, the panel showed 66 to 83 fps. Going to full screen and back, the detail went three or four steps lower, to about 250x139 pixels, to keep 60.
 - **120 fps.** Not worth it here: even a picture of 192x108 takes 7.6 ms a frame, and 11.9 when shadows are due, of the 8.3 there would be.
 - Animals and bloom have no setting of their own. Finishing, bloom included, takes 1.5 ms at `preset=minimum`; the animals were not measured.

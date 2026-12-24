@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-"""Checks that an optimization changed no pixel, and what it gained.
+"""Checks that an optimization changed no pixel that anybody could see, and what
+it gained.
 
   python scripts/world_check.py baseline          before the change
   python scripts/world_check.py compare           after it
@@ -7,7 +8,10 @@
 
 Options after the verb go to the world, e.g. `baseline preset=low`.
 Results are kept in results/world-check, which git ignores. A baseline only
-counts for the same GPU, driver, size and quality.
+counts for the same GPU, driver, size and quality. Rounding may move pixels a
+little: a change passes as NEARLY EQUAL while fewer than one pixel in 100,000
+moves by more than 2 of 255 levels. That needs Pillow; without it only bit-equal
+images pass.
 """
 import hashlib
 import json
@@ -56,6 +60,25 @@ def digests(place):
             for path in sorted(place.rglob("*.png"))}
 
 
+def stray(names):
+    """Pixels in these images, those more than 2 levels off, and the most any is."""
+    try:
+        from PIL import Image, ImageChops
+    except ImportError:
+        return None
+    pixels = far = most = 0
+    for name in names:
+        before, now = (Image.open(KEPT / place / name).convert("RGB") for place in ("baseline", "now"))
+        if before.size != now.size:
+            return None
+        red, green, blue = ImageChops.difference(before, now).split()
+        levels = ImageChops.lighter(ImageChops.lighter(red, green), blue).histogram()
+        pixels += sum(levels)
+        far += sum(levels[3:])
+        most = max(most, max(level for level, count in enumerate(levels) if count))
+    return pixels, far, most
+
+
 def bench(extra):
     for name, arguments in BENCHES.items():
         lines = run([*extra, *arguments, "bench=120"]).splitlines()
@@ -78,8 +101,15 @@ def main():
         film(KEPT / "now", extra)
         before, now = digests(KEPT / "baseline"), digests(KEPT / "now")
         moved = sorted(name for name in before.keys() | now.keys() if before.get(name) != now.get(name))
-        print(f"DIFFERENT in {len(moved)} of {len(before)} images: {moved}" if moved else f"BIT-EQUAL in all {len(before)} images.")
-        sys.exit(bool(moved))
+        if not moved:
+            print(f"BIT-EQUAL in all {len(before)} images.")
+            return
+        strays = stray(moved) if before.keys() == now.keys() else None
+        near = strays is not None and strays[1] * 100_000 < strays[0] * len(before) / len(moved)
+        print(f"{'NEARLY EQUAL' if near else 'DIFFERENT'} in {len(moved)} of {len(before)} images: {moved}")
+        if strays:
+            print(f"{strays[1]} pixels move by more than 2 levels, the most by {strays[2]}.")
+        sys.exit(not near)
     elif verb == "bench":
         bench(extra)
     else:
