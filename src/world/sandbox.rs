@@ -427,10 +427,7 @@ impl Kit {
 
 /// A spot of open sand beside the boat.
 fn waiting(world: &World) -> (Vec3, f32) {
-    let boat = world.assets.iter().find(|asset| asset.name == "boat").and_then(|asset| {
-        world.instances.iter().find(|instance| instance.root == asset.root)
-    });
-    let middle = boat.map_or(world.start.0, |boat| Vec3::new(boat.position[0], boat.position[1], boat.position[2]));
+    let middle = world.boat.map_or(world.start.0, |boat| boat.position);
     let mut best = (f32::MAX, middle, 0.0);
     for step in 0..48 {
         let (ring, angle) = ((step / 16) as f32, step as f32 * TAU / 16.0);

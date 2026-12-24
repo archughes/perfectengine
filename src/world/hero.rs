@@ -2195,6 +2195,22 @@ impl Hero {
         &self.parts
     }
 
+    pub fn sword_drawn(&self) -> bool {
+        self.drawn > 0.0
+    }
+
+    /// Keeps the blade in her hand for now; without this it goes back by
+    /// itself a few seconds after a cut.
+    pub fn hold_sword(&mut self) {
+        self.drawn = self.drawn.max(0.5);
+        // None of her idle gestures suit a drawn blade.
+        self.idle = self.idle.min(0.8);
+    }
+
+    pub fn sheathe(&mut self) {
+        self.drawn = 0.0;
+    }
+
     /// The middle of the left fist and of the right one.
     pub fn fists(&self) -> [Vec3; 2] {
         [0, 1].map(|side| {

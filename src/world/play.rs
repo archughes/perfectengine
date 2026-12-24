@@ -114,6 +114,12 @@ impl Play {
         *self = Self { sunder, tools, ..Self::new(world) };
     }
 
+    /// Makes everything whole again and leaves her where she is.
+    pub fn mend(&mut self, world: &World) {
+        self.sunder.restore(world);
+        self.wildlife = world.wildlife.clone();
+    }
+
     pub fn drinking(&self) -> bool {
         matches!(self.act, Act::Tea { .. })
     }
@@ -149,15 +155,16 @@ impl Play {
         self.tools.press(true, down);
     }
 
-    pub fn dash(&mut self, controls: &Controls) {
+    /// False if she can't dash just now.
+    pub fn dash(&mut self, controls: &Controls) -> bool {
         if self.drinking() || self.aboard() {
-            return;
+            return false;
         }
         let (right, _, forward) = self.view().basis();
         let level = Vec3::new(self.follow.yaw.sin(), 0.0, -self.follow.yaw.cos());
         let ahead = if self.player.flying { forward } else { level };
         let wish = right * controls.right + ahead * controls.forward;
-        self.player.dash(wish.normalized_or(ahead));
+        self.player.dash(wish.normalized_or(ahead))
     }
 
     /// Whether tea can be had from here.
@@ -225,6 +232,17 @@ impl Play {
 
     fn view(&self) -> Camera {
         Camera { position: self.player.position, yaw: self.follow.yaw, pitch: self.follow.pitch, fov: 1.0 }
+    }
+
+    /// Sets her down somewhere else, at rest.
+    pub fn put(&mut self, position: Vec3, heading: f32, world: &World) {
+        (self.act, self.queued) = (Act::None, None);
+        self.player.flying = false;
+        if let Some(boat) = &mut self.boat {
+            boat.abandon();
+        }
+        (self.player.position, self.player.velocity) = (position, Vec3::ZERO);
+        self.face(heading, world);
     }
 
     /// Advances everything by one frame and returns the follow camera's view.

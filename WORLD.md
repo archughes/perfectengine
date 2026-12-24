@@ -8,7 +8,7 @@ A procedural island drawn entirely with oriented surfels. There is no triangle, 
 cargo run --release --bin world
 cargo run --release --bin world -- scene=grow
 cargo run --release --bin world -- scene=stress:1000000
-cargo run --release --bin world -- preset=low size=960x540     # older GPUs
+cargo run --release --bin world -- detail=low size=960x540     # older GPUs
 cargo run --release --bin world -- shot=winter.png season=2.1 hour=10
 cargo run --release --bin world -- help
 ```
@@ -17,29 +17,88 @@ cargo run --release --bin world -- help
 
 You are Argent, a silver android swordswoman. You start in a glade beside a formal garden, with her tea pavilion under the red umbrella.
 
-| Key | Action |
+<!-- keys: made by `controls::markdown`, checked by a test -->
+| Moving and fighting | |
 |---|---|
-| Click, then mouse | look around (Esc releases, Esc again quits); wheel zooms |
-| `WASD` | run; `Ctrl` strolls |
+| `W` `A` `S` `D` or `Up` `Left` `Down` `Right` | run |
+| `Mouse` | look around, after a click into the window |
+| `Wheel` | nearer or farther; all the way in is her own view |
+| `V` or `Middle click` | switch between her own eyes and the view from behind |
 | `Shift` | sprint. Keep going and it builds into a surge of 38 m/s, trailing afterimages |
-| `Space` | jump; hold it to glide on the cape |
-| Stand, hold `Ctrl`, then `Space` | giant leap, about 40 m up. A surging run also jumps farther |
-| `F` | fly; `Space` and `C` go up and down |
-| Left click | cut whatever is in reach; keep clicking for a three-cut combination |
-| Right click | throw the cut up to 26 m |
-| `Q` | dash |
-| `E` | take tea, at the red umbrella. For 90 seconds afterwards she runs 25% faster, the boost fading over the last four |
-| `R` | start over with everything mended |
-| `B` | free camera |
+| `Space` | jump; hold it to glide on the cape. Up when flying |
+| `C` | tap to switch between walking and running. Stand and hold it to wind up, then `Space`: a giant leap, about 40 m up. Down when flying. `Ctrl` does the same |
+| `Q` or `Side button` | dash where you are heading |
+| `Left click` | cut whatever is in reach; keep clicking for a three-cut combination |
+| `Right click` | throw the cut up to 26 m |
+| `E` | use what is near. At the rowing boat: get in, row with `WASD`, and get out again. At the red umbrella: take tea, and get up again. For 90 seconds afterwards she runs 25% faster, the boost fading over the last four |
+| `F` | fly, or stop flying |
 
-| Key | World | Key | Engine |
-|---|---|---|---|
-| `[` `]` | time of day | `V` | cycle debug views |
-| `,` `.` | season | `1` `2` | less or more detail |
-| `-` `=` | wind | `O` `L` `G` | toggle occlusion culling, shadows, grass |
-| `;` `'` | clouds | `N` | regrow the tree (`scene=grow`) |
-| `T` | time-lapse: days and seasons fly by | `F2` | screenshot |
-| `P` | pause animation | `Tab` | hide the panel |
+| Number row | |
+|---|---|
+| `1` | draw the sword and keep it in hand, or sheathe it |
+| `2` | the three-cut combination |
+| `3` | throw a cut |
+| `4` | dash strike: the cut lands at the end of the dash and reaches farther |
+| `5` | giant leap: winds up and jumps by itself. `Space` jumps early, `Q` or a cut calls it off |
+| `6` | take off; in the air, glide without holding `Space` |
+| `7` | tea, at the red umbrella; says where that is if it is far |
+| `8` | the spade, which lies by the boat with the bucket: `Left click` digs, `Right click` digs into the bucket. Again puts both down |
+| `9` | the bucket: `Left click` fills it with sand or water, pours it or turns it out, `Right click` builds a wall or decorates |
+| `0` | put everything away |
+
+| World | |
+|---|---|
+| `[` `]` | time of day |
+| `,` `.` | season |
+| `-` `=` | wind |
+| `;` `'` | clouds |
+| `\` | time-lapse: days and seasons fly by |
+| `P` | hold wind and waves still |
+| `B` | free camera: `WASD`, `Space` and `C` move it, `Shift` faster |
+
+| Game and engine | |
+|---|---|
+| `Esc` | menu; the game waits. Again goes back |
+| `` ` `` | console; type `help` |
+| `Tab` | status line, full list of keys, or nothing |
+| `R` | hold for a second to start over with everything mended |
+| `F2` | save a picture |
+| `F6` `F7` | less or more detail: low, medium, high, ultra |
+| `F3` | debug views |
+| `O` `L` `K` | occlusion culling, shadows and grass on or off |
+| `N` | regrow the tree (`scene=grow`) |
+
+Keys are positions, so WASD lies under the same fingers on every keyboard layout. Pressing a key slightly too early still counts: a jump just before landing, a dash just before the next is possible. When the window loses the keyboard, every key counts as released and the menu opens. No action needs `Ctrl`, `Alt`, `F5`, `F11`, `F12` or `Backspace`, because a browser would act on those itself.
+
+`Esc` opens the menu and stops time: Resume, Controls (this list, mouse speed, inverted mouse), Graphics, Restart and Quit. Restart and Quit ask once more. **Graphics** has one setting for speed, **Detail**: low, medium, high or ultra. **Surfel size** below it is the fine adjustment: larger surfels are fewer and faster. The time each frame takes is shown beside them. *Save for next time* writes the choice to `.env`, which can hold any option as `WORLD_NAME` (see `.env.example`).
+
+### Console
+
+The `` ` `` key opens a line to type in. `help` lists the commands, `help weather` explains one. `Tab` completes, `Up` brings back earlier lines, and a mistyped word gets the closest suggestion.
+
+| Command | |
+|---|---|
+| `time 18:30` | set the time of day |
+| `season autumn` | set the season |
+| `weather storm` | clouds, wind and mist together |
+| `wind 1.2` | set the wind |
+| `tide low` | set the height of the sea |
+| `go beach` | go somewhere |
+| `spawn deer` | bring something here |
+| `look` | what is near |
+| `detail low` | faster, or finer |
+| `slowmo 0.25` | slow motion |
+| `fly` | fly, or stop flying |
+| `mend` | make everything whole again |
+| `shot sunset` | save a picture |
+| `reset` | start over |
+| `help weather` | this list, or more on one |
+
+Several commands fit on one line: `time dusk; weather storm; go beach`. The same line works for pictures:
+
+```
+cargo run --release --bin world -- shot=storm.png console='time dusk; weather storm; go torii'
+```
 
 To film the scripted tour (tea, sword practice, leap, surge, flight):
 
@@ -84,7 +143,7 @@ cargo run --release --bin world -- scene=grow age=0.02..1 orbit=0..70 frames=120
 
 `wildlife.rs` populates the surroundings of the viewer: gulls that wheel over the shore and rest on the beach, crabs, two parties of small songbirds, a herd of deer, butterflies and a shoal of fish. Like the character they are ordinary assets whose instances move, 328 in all.
 
-They think in fixed steps, so the same seed and time give the same animals at any frame rate. They flee from anyone who comes close, sooner from a runner, and from every cut. They cannot hurt, push or block you. Only the blade fells them: the animal falls, lies still and turns into petals, the rest of its group flees, and after a minute or two another one wanders in from out of sight. `R` brings all of them back. There are no butterflies in winter.
+They think in fixed steps, so the same seed and time give the same animals at any frame rate. They flee from anyone who comes close, sooner from a runner, and from every cut. They cannot hurt, push or block you. Only the blade fells them: the animal falls, lies still and turns into petals, the rest of its group flees, and after a minute or two another one wanders in from out of sight. Holding `R` brings all of them back, and so does `mend` in the console. There are no butterflies in winter.
 
 `habits.rs` holds what drives their day. Hunger and tiredness rise with time, faster or slower with the hour, the weather and the tide, and each animal has its own temperament (bold, shy, lazy or calm), a home and a favourite place. At dawn birds sing and deer come out to feed; at noon the herd lies in the shade; at dusk everyone eats once more and goes home to sleep. Deer browse bushes, willows and flower beds, songbirds pick up seeds and berries, crabs go through the drift line and the tide pools, butterflies go from flower to flower and fish nibble weed. Hungry gulls walk the water's edge at low tide, or stoop on crabs and fish. Those run for their burrows or scatter, so about half the hunts fail; what was caught is replaced later.
 
@@ -156,5 +215,5 @@ Without a Vulkan device those three report `SKIPPED`.
 - Flower beds, bushes and grass cannot be cut.
 - Reflections only show what is on screen, plus clear sky.
 - Clouds have a skin and some backing, not a filled volume, so flying into one shows its layers.
-- Each traversal queue holds 2^20 clusters. The panel says so if a view overflows it; press `1`.
+- Each traversal queue holds 2^20 clusters. The status line says so if a view overflows it; press `F6`.
 - `stress:N` above about 2.7 million needs an adapter that allows storage bindings larger than 128 MiB. The island's surfels take 176 MB and are split over two bindings where one is too small.

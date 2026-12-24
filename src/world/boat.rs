@@ -308,6 +308,11 @@ impl Boat {
         self.crew != Crew::Ashore
     }
 
+    /// She is suddenly somewhere else.
+    pub fn abandon(&mut self) {
+        self.crew = Crew::Ashore;
+    }
+
     pub fn rowing(&self) -> bool {
         self.crew == Crew::Rowing
     }

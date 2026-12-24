@@ -19,6 +19,7 @@ struct Pass {
     a: u32,
     // Present: 1 to swap red and blue for BGRA swapchains.
     b: u32,
+    // Present: corner of the overlay, x in the low half, and its scale.
     c: u32,
     d: u32,
 };
@@ -278,9 +279,13 @@ fn present(@builtin(global_invocation_id) id: vec3<u32>) {
         color = pow(clamp(color, vec3<f32>(0.0), vec3<f32>(1.0)), vec3<f32>(1.0 / 2.2));
     }
     color += (screen_noise(id.xy, globals.counts.z) - 0.5) / 255.0;
-    if (all(id.xy < textureDimensions(overlay))) {
-        let ink = textureLoad(overlay, at, 0);
-        color = mix(color, ink.rgb, ink.a);
+    if (stage.d != 0u) {
+        let corner = vec2<u32>(stage.c & 0xffffu, stage.c >> 16u);
+        let spot = (id.xy - corner) / stage.d;
+        if (all(id.xy >= corner) && all(spot < textureDimensions(overlay))) {
+            let ink = textureLoad(overlay, spot, 0);
+            color = mix(color, ink.rgb, ink.a);
+        }
     }
     if (stage.b != 0u) {
         color = color.bgr;

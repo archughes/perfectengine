@@ -6,21 +6,26 @@ use std::time::{Duration, Instant};
 
 use sdl2::event::{Event, WindowEvent};
 use sdl2::keyboard::{Keycode, Mod, Scancode};
-use sdl2::mouse::MouseButton;
+use sdl2::mouse::{MouseButton, MouseUtil};
 
 use crate::geometry::implicit::Vec3;
-use crate::graphics::hud::glyph;
 use super::asset::SurfelAsset;
 use super::boat::Rehearsal;
 use super::camera::Camera;
 use super::collide::Shape;
+use super::console::{self, Console, Edit, Errand, Stage};
+use super::controls::{key_name, Action, Group, Input, Mousing, Pilot, Press};
 use super::gpu::Gpu;
+use super::menu::{self, Detail, Menu, Meter, Order, Page, Settings};
+use super::overlay::{Ink, Placement, Sheet, ADVANCE, ALERT, KEY, LINE, PAPER, PLAIN, QUIET, TITLE};
+use super::places;
 use super::play::{Play, Tour};
 use super::player::{Controls, Gait};
-use super::renderer::{DebugView, Environment, FrameStats, Live, Quality, WorldRenderer, OVERLAY_SIZE, STAGES};
+use super::renderer::{DebugView, Environment, FrameStats, Live, Quality, WorldRenderer, STAGES};
 use super::sand::Surf;
-use super::sandbox::{Script, Tool};
+use super::sandbox::Script;
 use super::scenes::{Scene, World};
+use super::settings;
 
 pub const USAGE: &str = "\
 Surfel world: a GPU-driven, triangle-free landscape.
@@ -52,14 +57,21 @@ Character
   tour=a..b         film the scripted tour between two moments (seconds):
                     tea, sword practice, a giant leap, a surge
                     and a flight
+Playing
+  mouse=1.0         speed of the mouse; invert=on swaps up and down
+  console='time 18:30; weather storm; go beach'
+                    what one could type in the game's console (the ` key; help
+                    lists the commands). Works for pictures too
 Output
   size=1280x720
   shot=out.png      render headlessly and save one image
   frames=N movie=DIR   save N numbered images
   wait=SECONDS      let the animals live this long before the first image
   bench=N           time N headless frames
+  overlay=menu|controls|graphics|console|status|keys   show text over a picture
 Quality and debugging
-  preset=low|high|ultra   low suits older GPUs; put it before other quality options
+  detail=low|medium|high|ultra   low suits older GPUs; preset= is the same.
+                    Put it before other quality options
   lod=1.0           target surfel radius in pixels
   shadow=1536       shadow cascade resolution
   debug=clusters|surfels|normals|albedo|occlusion
@@ -119,6 +131,9 @@ pub struct Options {
     wait: f32,
     study: Option<String>,
     tour: Option<Sweep>,
+    console: Option<String>,
+    overlay: Option<Cover>,
+    mousing: Mousing,
     quality: Quality,
     debug: DebugView,
     atomic64: bool,
@@ -158,6 +173,9 @@ impl Default for Options {
             wait: 0.0,
             study: None,
             tour: None,
+            console: None,
+            overlay: None,
+            mousing: Mousing::default(),
             quality: Quality::default(),
             debug: DebugView::None,
             atomic64: true,
@@ -222,7 +240,7 @@ impl Options {
                 .filter(|number| (low..=high).contains(number))
                 .ok_or_else(|| format!("expected a number from {low} to {high}, got '{text}'"))
         };
-        self.tuned |= ["size", "preset", "lod", "shadow", "shadows"].contains(&key);
+        self.tuned |= ["size", "preset", "detail", "lod", "shadow", "shadows"].contains(&key);
         match key {
             "scene" => self.scene = Scene::parse(value)?,
             "seed" => self.seed = integer(value, 0, u32::MAX as u64)?,
@@ -268,23 +286,24 @@ impl Options {
                 }
                 self.tour = Some(sweep);
             }
-            "preset" => {
-                self.quality = match value {
-                    "low" => Quality {
-                        lod_pixels: 1.7,
-                        shadow_resolution: 1024,
-                        shadow_lod_pixels: 5.0,
-                        ..Quality::default()
-                    },
-                    "high" => Quality::default(),
-                    "ultra" => Quality {
-                        lod_pixels: 0.75,
-                        shadow_resolution: 3072,
-                        ..Quality::default()
-                    },
-                    _ => return Err(format!("expected low, high or ultra, got '{value}'")),
-                }
+            "preset" | "detail" => {
+                let detail = Detail::parse(value).ok_or_else(|| format!("expected low, medium, high or ultra, got '{value}'"))?;
+                self.quality = detail.apply(self.quality);
             }
+            "console" => self.console = Some(value.to_owned()),
+            "overlay" => {
+                self.overlay = Some(match value {
+                    "menu" => Cover::Menu(Page::Main),
+                    "controls" => Cover::Menu(Page::Controls),
+                    "graphics" => Cover::Menu(Page::Graphics),
+                    "console" => Cover::Console,
+                    "status" => Cover::Status(Panel::Brief),
+                    "keys" => Cover::Status(Panel::Full),
+                    _ => return Err(format!("unknown overlay '{value}'")),
+                });
+            }
+            "mouse" => self.mousing.speed = positive(value, 0.2, 4.0)?,
+            "invert" => self.mousing.inverted = switch(value)?,
             "lod" => self.quality.lod_pixels = positive(value, 0.1, 64.0)?,
             "shadow" => self.quality.shadow_resolution = integer(value, 64, 8192)?,
             "occlusion" => self.quality.occlusion_culling = switch(value)?,
@@ -324,6 +343,59 @@ impl Options {
             tide: self.tide.map(|tide| tide.at(t)),
             time,
             ..Environment::default()
+        }
+    }
+
+    /// Runs console commands before anything is drawn, and takes over what
+    /// they changed.
+    fn obey(&mut self, text: &str, world: &World, play: &mut Play, console: &mut Console) {
+        let before = self.environment(0.0, 0.0);
+        let mut environment = before;
+        play.player.sea = before.sea_level();
+        play.wildlife.sense(&before, &self.camera(world));
+        play.update(1.0 / 60.0, &Controls::default(), world);
+        let started = play.player.position;
+        let mut pace = 1.0;
+        let mut stage = Stage {
+            world, play, places: &places::all(world), environment: &mut environment, original: &before,
+            quality: &mut self.quality, pace: &mut pace, errands: Vec::new(),
+        };
+        console.write(text);
+        console.take();
+        let answers = stage.enter(text);
+        let errands = stage.errands;
+        console.answer(&answers);
+        for (line, _) in &answers {
+            println!("{line}");
+        }
+        for (sweep, was, now) in [
+            (&mut self.hour, before.hour, environment.hour),
+            (&mut self.season, before.season, environment.season),
+            (&mut self.wind, before.wind, environment.wind),
+            (&mut self.clouds, before.cloudiness, environment.cloudiness),
+            (&mut self.fog, before.fog, environment.fog),
+        ] {
+            if was != now {
+                *sweep = Sweep(now, now);
+            }
+        }
+        if before.tide != environment.tide {
+            self.tide = environment.tide.map(|tide| Sweep(tide, tide));
+        }
+        let framed = self.position.is_some() || self.look.is_some();
+        if !framed && (errands.contains(&Errand::Moved) || play.player.position != started || text.contains("spawn")) {
+            // Look over her shoulder, wherever she is now.
+            play.player.sea = environment.sea_level();
+            let view = (0..90).map(|_| play.update(1.0 / 60.0, &Controls::default(), world)).last();
+            if let Some(view) = view {
+                self.position = Some(view.position);
+                self.look = Some(view.position + view.basis().2 * 5.0);
+            }
+        }
+        for errand in errands {
+            if let Errand::Shot(name) = errand {
+                self.shot = self.shot.take().or(Some(picture(name.as_deref().unwrap_or("surfel-world"))));
+            }
         }
     }
 
@@ -439,6 +511,13 @@ fn describe(gpu: &Gpu) -> String {
 }
 
 async fn headless(options: &Options, world: &World) -> Result<(), String> {
+    let mut front = Front::new(options);
+    let mut bystander = (options.hero || options.console.is_some()).then(|| Play::new(world));
+    let mut options = options.clone();
+    if let (Some(text), Some(play)) = (options.console.clone(), &mut bystander) {
+        options.obey(&text, world, play, &mut front.console);
+    }
+    let options = &options;
     let gpu = Gpu::new(&Gpu::instance(), None, options.atomic64).await?;
     println!("ADAPTER: {}", describe(&gpu));
     let mut renderer = WorldRenderer::new(gpu, world, options.size.0, options.size.1, options.quality)?;
@@ -457,7 +536,6 @@ async fn headless(options: &Options, world: &World) -> Result<(), String> {
     if let Some(motion) = &options.study {
         return film_study(options, world, &mut renderer, motion);
     }
-    let mut bystander = options.hero.then(|| Play::new(world));
     if let Some(play) = &mut bystander {
         play.player.sea = options.environment(0.0, 0.0).sea_level();
         for _ in 0..60 {
@@ -495,7 +573,13 @@ async fn headless(options: &Options, world: &World) -> Result<(), String> {
     let warm_up = if options.quality.temporal && options.debug == DebugView::None { 24 } else { 2 };
     set_age(&renderer, world, options.age.0);
     for index in 0..warm_up {
+        let started = Instant::now();
+        if index + 1 == warm_up && options.overlay.is_some() {
+            // The figures are those of the frame before.
+            front.paint(&mut renderer, world, &options.environment(0.0, 0.0), &options.quality, None);
+        }
         frame(&mut renderer, 0.0, options.time + (index as f32 - warm_up as f32) / 60.0);
+        front.frame = started.elapsed().as_secs_f32();
     }
     if let Some(path) = &options.shot {
         save(path, &renderer)?;
@@ -940,71 +1024,134 @@ impl Gardener {
     }
 }
 
-struct Overlay {
-    pixels: Vec<u8>,
+/// Where a picture called `name` is saved.
+fn picture(name: &str) -> PathBuf {
+    PathBuf::from(format!("{name}.png"))
 }
 
-impl Overlay {
-    fn new() -> Self {
-        Self { pixels: vec![0; (OVERLAY_SIZE[0] * OVERLAY_SIZE[1] * 4) as usize] }
+/// How much the corner of the window tells.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Panel {
+    Brief,
+    Full,
+    Nothing,
+}
+
+impl Panel {
+    fn next(self) -> Self {
+        match self {
+            Self::Brief => Self::Full,
+            Self::Full => Self::Nothing,
+            Self::Nothing => Self::Brief,
+        }
+    }
+}
+
+/// What to show over the picture from the start.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Cover {
+    Status(Panel),
+    Menu(Page),
+    Console,
+}
+
+/// Who listens to the keyboard.
+#[derive(Clone, Debug)]
+enum Focus {
+    Game,
+    Menu(Menu),
+    Console,
+}
+
+/// Everything between the player and the game: keys, menu, console, status.
+struct Front {
+    focus: Focus,
+    panel: Panel,
+    console: Console,
+    input: Input,
+    pilot: Pilot,
+    mousing: Mousing,
+    sheet: Sheet,
+    /// Seconds per frame, smoothed.
+    frame: f32,
+}
+
+impl Front {
+    fn new(options: &Options) -> Self {
+        Self {
+            focus: match options.overlay {
+                Some(Cover::Menu(page)) => Focus::Menu(Menu::open(page)),
+                Some(Cover::Console) => Focus::Console,
+                _ => Focus::Game,
+            },
+            panel: match options.overlay {
+                Some(Cover::Status(panel)) => panel,
+                _ => Panel::Brief,
+            },
+            console: Console::default(),
+            input: Input::default(),
+            pilot: Pilot::default(),
+            mousing: options.mousing,
+            sheet: Sheet::default(),
+            frame: 1.0 / 60.0,
+        }
     }
 
-    fn text(&mut self, lines: &[String]) -> &[u8] {
-        self.pixels.fill(0);
-        let widest = lines.iter().map(|line| line.chars().count()).max().unwrap_or(0) as u32;
-        let (width, height) = ((widest * 8 + 12).min(OVERLAY_SIZE[0]), (lines.len() as u32 * 14 + 10).min(OVERLAY_SIZE[1]));
-        if lines.is_empty() {
-            return &self.pixels;
+    fn listen(&mut self, focus: Focus) {
+        // Whatever was held down belongs to the one who listened before.
+        self.input.clear();
+        self.focus = focus;
+    }
+
+    fn placement(&self, size: (u32, u32)) -> Placement {
+        match self.focus {
+            Focus::Game if self.panel == Panel::Nothing => Placement::default(),
+            Focus::Game => Placement::corner(size),
+            _ => Placement::centred(size),
         }
-        for y in 0..height {
-            for x in 0..width {
-                self.put(x, y, [8, 12, 16, 150]);
+    }
+
+    /// Draws whatever text is due and hands it to the renderer.
+    fn paint(&mut self, renderer: &mut WorldRenderer, world: &World, environment: &Environment, quality: &Quality, play: Option<&Play>) {
+        match &self.focus {
+            Focus::Menu(menu) => {
+                let (mut quality, mut mousing) = (*quality, self.mousing);
+                let meter = Meter { frame: self.frame, splats: renderer.stats().splats() };
+                menu.draw(&mut self.sheet, &Settings { quality: &mut quality, mousing: &mut mousing }, &meter);
             }
-        }
-        for (row, line) in lines.iter().enumerate() {
-            for (column, character) in line.chars().enumerate() {
-                for (y, bits) in glyph(character).into_iter().enumerate() {
-                    for x in (0..3).filter(|x| bits & (1 << (2 - x)) != 0) {
-                        for (dx, dy) in [(0, 0), (1, 0), (0, 1), (1, 1)] {
-                            self.put(
-                                6 + column as u32 * 8 + x * 2 + dx,
-                                6 + row as u32 * 14 + y as u32 * 2 + dy,
-                                [236, 240, 228, 255],
-                            );
-                        }
-                    }
+            Focus::Console => self.console.draw(&mut self.sheet),
+            Focus::Game => {
+                let mut lines = status(renderer, world, environment, self.frame, play, self.panel == Panel::Full);
+                let hint = play.and_then(|play| self.pilot.hint(play, world));
+                lines.extend(hint.map(|hint| (hint, KEY)));
+                if self.panel == Panel::Brief {
+                    lines.push((
+                        format!("{}: keys   {}: menu   {}: console", key_name(Action::Panel), key_name(Action::Menu), key_name(Action::Console)),
+                        QUIET,
+                    ));
+                }
+                self.sheet.note(&lines);
+                if self.panel == Panel::Full {
+                    let top = lines.len() as u32 * LINE + 7;
+                    self.sheet.fill(0, top, 40 * ADVANCE, 250, PAPER);
+                    menu::list(&mut self.sheet, 5, top + 6, &[Group::Moving, Group::Numbers]);
                 }
             }
         }
-        &self.pixels
-    }
-
-    fn put(&mut self, x: u32, y: u32, color: [u8; 4]) {
-        if x < OVERLAY_SIZE[0] && y < OVERLAY_SIZE[1] {
-            let at = ((y * OVERLAY_SIZE[0] + x) * 4) as usize;
-            self.pixels[at..at + 4].copy_from_slice(&color);
-        }
+        renderer.set_overlay(self.sheet.pixels(), self.placement(renderer.size()));
     }
 }
 
-const HELP: [&str; 16] = [
-    "",
-    "CLICK: MOUSE LOOK   ESC: RELEASE, THEN QUIT",
-    "WASD: RUN   SHIFT: SPRINT, KEEP GOING TO SURGE",
-    "SPACE: JUMP, HOLD TO GLIDE   F: FLY (SPACE/C: UP/DOWN)",
-    "STAND, HOLD CTRL, THEN SPACE: GIANT LEAP",
-    "LEFT CLICK: CUT ANYTHING   RIGHT CLICK: THROW THE CUT",
-    "Q: DASH   E: TAKE TEA (AT THE RED UMBRELLA)   WHEEL: ZOOM",
-    "8: SPADE   9: BUCKET (BY THE BOAT); THEN LEFT AND RIGHT CLICK",
-    "B: FREE CAMERA   R: START OVER, EVERYTHING MENDED",
-    "[ ]: TIME OF DAY   , .: SEASON   - =: WIND",
-    "; ': CLOUDS   T: TIME-LAPSE   P: PAUSE",
-    "V: DEBUG VIEW   1 2: DETAIL",
-    "O: OCCLUSION   L: SHADOWS   G: GRASS",
-    "N: REPLAY GROWTH (SCENE=GROW)",
-    "F2: SCREENSHOT",
-    "TAB: THIS PANEL",
-];
+/// Where a key is. Some keyboards report the ` next to the 1 as another key.
+fn position(code: Scancode, letter: Option<Keycode>) -> Scancode {
+    if letter == Some(Keycode::Backquote) { Scancode::Grave } else { code }
+}
+
+/// The mouse steers the view while it is caught, and is a pointer otherwise.
+fn catch_mouse(mouse: &MouseUtil, caught: &mut bool, wanted: bool) {
+    *caught = wanted;
+    mouse.set_relative_mouse_mode(wanted);
+}
 
 async fn interactive(options: &Options, world: &World) -> Result<(), Stop> {
     let sdl = sdl2::init()?;
@@ -1061,154 +1208,279 @@ async fn interactive(options: &Options, world: &World) -> Result<(), Stop> {
 
     let mut events = sdl.event_pump()?;
     let mouse = sdl.mouse();
+    let typing = window.subsystem().text_input();
+    typing.stop();
     let mut free = options.orbit(world, 0.0);
-    let mut environment = options.environment(0.0, 0.0);
+    let original = options.environment(0.0, 0.0);
+    let mut environment = original;
+    let mut quality = renderer.quality;
     let mut velocity = Vec3::ZERO;
     // Asking for a particular view starts with the free camera there.
     let mut following = options.position.is_none() && options.look.is_none();
-    let (mut paused, mut lapse, mut captured, mut help) = (false, false, false, true);
+    let (mut paused, mut lapse, mut captured, mut pace) = (false, false, false, 1.0);
     let mut play = Play::new(world);
     let mut camera = free;
     let mut gardener = Gardener::hire(world);
     let mut age = if gardener.is_some() { 0.02 } else { 1.0 };
     let mut full_grown = false;
-    let mut overlay = Overlay::new();
+    let mut front = Front::new(options);
+    let places = places::all(world);
+    let kinds = console::spawnable(world);
+    let mut entered = options.console.clone();
     let mut previous = Instant::now();
     let mut overlay_due = Duration::ZERO;
-    let mut smoothed = 1.0 / 60.0;
     let mut screenshots = 0;
 
     'running: loop {
         let now = Instant::now();
         let elapsed = now - previous;
         previous = now;
-        let step = elapsed.as_secs_f32().min(0.1);
-        smoothed += (elapsed.as_secs_f32() - smoothed) * 0.08;
+        let real = elapsed.as_secs_f32().min(0.1);
+        front.frame += (elapsed.as_secs_f32() - front.frame) * 0.08;
 
         let mut resized = false;
-        let mut capture = false;
-        let mut dash = false;
+        let mut capture = None;
+        let mut order = None;
         for event in events.poll_iter() {
+            // Presses for the game, whichever hand they come from.
+            let mut pressed = None;
             match event {
                 Event::Quit { .. } => break 'running,
                 Event::Window { win_event: WindowEvent::SizeChanged(..), .. } => resized = true,
-                Event::MouseButtonDown { mouse_btn: MouseButton::Left, .. } if !captured => {
-                    captured = true;
-                    mouse.set_relative_mouse_mode(true);
+                Event::Window { win_event: WindowEvent::FocusLost, .. } => {
+                    front.input.clear();
+                    if captured && matches!(front.focus, Focus::Game) {
+                        front.listen(Focus::Menu(Menu::default()));
+                        catch_mouse(&mouse, &mut captured, false);
+                    }
                 }
-                Event::MouseButtonDown { mouse_btn: MouseButton::Left, .. } if following && play.tool().is_some() => play.use_tool(true),
-                Event::MouseButtonDown { mouse_btn: MouseButton::Right, .. } if following && play.tool().is_some() => play.alt_tool(true),
-                Event::MouseButtonUp { mouse_btn: MouseButton::Left, .. } => play.use_tool(false),
-                Event::MouseButtonUp { mouse_btn: MouseButton::Right, .. } => play.alt_tool(false),
-                Event::MouseButtonDown { mouse_btn: MouseButton::Left, .. } if following => play.slash(false),
-                Event::MouseButtonDown { mouse_btn: MouseButton::Right, .. } if following => play.slash(true),
-                Event::MouseMotion { xrel, yrel, .. } if captured => {
-                    let sensitivity = free.fov * 0.0022;
-                    let (yaw, pitch) = (xrel as f32 * sensitivity, -yrel as f32 * sensitivity);
+                Event::MouseMotion { x, y, .. } | Event::MouseButtonDown { x, y, mouse_btn: MouseButton::Left, .. }
+                    if matches!(front.focus, Focus::Menu(_)) =>
+                {
+                    let ((width, height), (across, down)) = (window.vulkan_drawable_size(), window.size());
+                    let ratio = (width as f32 / across.max(1) as f32, height as f32 / down.max(1) as f32);
+                    let (x, y) = front.placement(renderer.size()).inside(x as f32 * ratio.0, y as f32 * ratio.1);
+                    if let Focus::Menu(menu) = &mut front.focus {
+                        match event {
+                            Event::MouseMotion { .. } => menu.point(x, y),
+                            _ => order = menu.click(x, y, &mut Settings { quality: &mut quality, mousing: &mut front.mousing }),
+                        }
+                        overlay_due = Duration::ZERO;
+                    }
+                }
+                Event::MouseMotion { xrel, yrel, .. } if captured && matches!(front.focus, Focus::Game) => {
+                    let (yaw, pitch) = front.mousing.turn(xrel, yrel, free.fov);
                     if following {
                         play.follow.turn(yaw, pitch);
                     } else {
                         free.turn(yaw, pitch);
                     }
                 }
-                Event::MouseWheel { y, .. } if following => {
+                Event::MouseButtonDown { mouse_btn: MouseButton::Left, .. } if !captured && matches!(front.focus, Focus::Game) => {
+                    catch_mouse(&mouse, &mut captured, true);
+                }
+                Event::MouseButtonDown { mouse_btn, .. } if captured && matches!(front.focus, Focus::Game) => {
+                    pressed = front.input.press(Press::Mouse(mouse_btn));
+                }
+                Event::MouseButtonUp { mouse_btn, .. } => {
+                    if let Some(action) = front.input.release(Press::Mouse(mouse_btn)) {
+                        front.pilot.release(action, &play);
+                    }
+                }
+                Event::MouseWheel { y, .. } if following && matches!(front.focus, Focus::Game) => {
                     play.follow.zoom = (play.follow.zoom * 0.86f32.powi(y)).clamp(0.7, 14.0);
                 }
-                Event::KeyDown { keycode: Some(key), repeat: false, .. } => {
-                    let mut quality = renderer.quality;
-                    match key {
-                        Keycode::Escape if captured => {
-                            captured = false;
-                            mouse.set_relative_mouse_mode(false);
-                        }
-                        Keycode::Escape => break 'running,
-                        Keycode::Tab => help = !help,
-                        Keycode::F if following => play.player.toggle_flight(),
-                        Keycode::E if following => {
-                            if !play.use_boat(world) {
-                                play.take_tea(world);
-                            }
-                        }
-                        Keycode::Q if following => dash = true,
-                        Keycode::NUM_8 if following => play.take_tool(Tool::Spade, world),
-                        Keycode::NUM_9 if following => play.take_tool(Tool::Bucket, world),
-                        Keycode::B => {
-                            following = !following;
-                            free = Camera { fov: free.fov, ..camera };
-                            velocity = Vec3::ZERO;
-                        }
-                        Keycode::P => paused = !paused,
-                        Keycode::T => lapse = !lapse,
-                        Keycode::R => {
-                            free = options.orbit(world, 0.0);
-                            play.restart(world);
-                            renderer.cut();
-                        }
-                        Keycode::V => renderer.debug = renderer.debug.next(),
-                        Keycode::O => quality.occlusion_culling = !quality.occlusion_culling,
-                        Keycode::L => quality.shadows = !quality.shadows,
-                        Keycode::G => quality.grass = !quality.grass,
-                        Keycode::NUM_1 => quality.lod_pixels = (quality.lod_pixels * 1.25).min(16.0),
-                        Keycode::NUM_2 => quality.lod_pixels = (quality.lod_pixels / 1.25).max(0.4),
-                        Keycode::N => (age, full_grown) = (0.02, false),
-                        Keycode::F2 => capture = true,
-                        _ => {}
-                    }
-                    renderer.set_quality(quality)?;
+                Event::TextInput { text, .. } if matches!(front.focus, Focus::Console) => {
+                    front.console.write(&text);
+                    overlay_due = Duration::ZERO;
                 }
+                // Alt+Tab and the like are meant for someone else.
+                Event::KeyDown { keymod, .. } if keymod.intersects(Mod::LALTMOD | Mod::LGUIMOD | Mod::RGUIMOD) => {}
+                Event::KeyDown { scancode: Some(code), keycode, repeat, .. } => {
+                    let code = position(code, keycode);
+                    overlay_due = Duration::ZERO;
+                    match &mut front.focus {
+                        Focus::Game => pressed = front.input.press(Press::Key(code)).filter(|_| !repeat),
+                        Focus::Menu(menu) => {
+                            let key = match code {
+                                Scancode::Up | Scancode::W => Some(menu::Key::Up),
+                                Scancode::Down | Scancode::S | Scancode::Tab => Some(menu::Key::Down),
+                                Scancode::Left | Scancode::A => Some(menu::Key::Left),
+                                Scancode::Right | Scancode::D => Some(menu::Key::Right),
+                                Scancode::Return | Scancode::KpEnter | Scancode::Space if !repeat => Some(menu::Key::Enter),
+                                Scancode::Escape if !repeat => Some(menu::Key::Back),
+                                _ => None,
+                            };
+                            let mut settings = Settings { quality: &mut quality, mousing: &mut front.mousing };
+                            order = key.and_then(|key| menu.press(key, &mut settings)).or(order);
+                        }
+                        Focus::Console => match code {
+                            Scancode::Escape | Scancode::Grave if !repeat => {
+                                front.listen(Focus::Game);
+                                typing.stop();
+                            }
+                            Scancode::Return | Scancode::KpEnter if !repeat => entered = Some(front.console.take()),
+                            Scancode::Tab => front.console.complete(&places, &kinds),
+                            _ => {
+                                let edit = match code {
+                                    Scancode::Backspace => Edit::Erase,
+                                    Scancode::Delete => Edit::Delete,
+                                    Scancode::Left => Edit::Left,
+                                    Scancode::Right => Edit::Right,
+                                    Scancode::Home => Edit::Home,
+                                    Scancode::End => Edit::End,
+                                    Scancode::Up => Edit::Older,
+                                    Scancode::Down => Edit::Newer,
+                                    _ => continue,
+                                };
+                                front.console.edit(edit);
+                            }
+                        },
+                    }
+                }
+                Event::KeyUp { scancode: Some(code), keycode, .. } => {
+                    if let Some(action) = front.input.release(Press::Key(position(code, keycode))) {
+                        front.pilot.release(action, &play);
+                    }
+                }
+                _ => {}
+            }
+            // Whatever was typed after this waits until it is done: on a slow
+            // machine several presses arrive together.
+            if order.is_some() || entered.is_some() {
+                break;
+            }
+            let Some(action) = pressed else { continue };
+            match action {
+                Action::Menu => {
+                    front.listen(Focus::Menu(Menu::default()));
+                    catch_mouse(&mouse, &mut captured, false);
+                }
+                Action::Console => {
+                    front.listen(Focus::Console);
+                    typing.start();
+                }
+                Action::Panel => front.panel = front.panel.next(),
+                Action::Lapse => lapse = !lapse,
+                Action::Pause => paused = !paused,
+                Action::FreeCamera => {
+                    following = !following;
+                    free = Camera { fov: free.fov, ..camera };
+                    velocity = Vec3::ZERO;
+                }
+                Action::Screenshot => {
+                    screenshots += 1;
+                    capture = Some(picture(&format!("surfel-world-{screenshots:03}")));
+                }
+                Action::DebugView => renderer.debug = renderer.debug.next(),
+                Action::LessDetail | Action::MoreDetail => {
+                    let level = Detail::of(&quality).0.step(action == Action::MoreDetail);
+                    quality = level.apply(quality);
+                    front.pilot.say(format!("Detail: {}", level.name()));
+                }
+                Action::Occlusion => quality.occlusion_culling = !quality.occlusion_culling,
+                Action::Shadows => quality.shadows = !quality.shadows,
+                Action::Grass => quality.grass = !quality.grass,
+                Action::Regrow => (age, full_grown) = (0.02, false),
+                Action::StartOver if !following => free = options.orbit(world, 0.0),
+                _ if following => front.pilot.tap(action, &mut play, world),
                 _ => {}
             }
         }
 
-        let keys = events.keyboard_state();
-        let axis = |positive, negative| {
-            keys.is_scancode_pressed(positive) as i32 as f32 - keys.is_scancode_pressed(negative) as i32 as f32
-        };
-        let fast = sdl.keyboard().mod_state().intersects(Mod::LSHIFTMOD | Mod::RSHIFTMOD);
-        let (right, up, forward) = (
-            axis(Scancode::D, Scancode::A), axis(Scancode::Space, Scancode::C), axis(Scancode::W, Scancode::S),
-        );
-        let controls = if following {
-            Controls {
-                right,
-                forward,
-                climb: up,
-                jump: keys.is_scancode_pressed(Scancode::Space),
-                sprint: fast,
-                stroll: keys.is_scancode_pressed(Scancode::LCtrl),
+        if front.pilot.restarting() {
+            order = Some(Order::Restart);
+        }
+        match order {
+            Some(Order::Quit) => break 'running,
+            Some(Order::Save) => {
+                if let Focus::Menu(menu) = &mut front.focus {
+                    let choices = menu.choices(&Settings { quality: &mut quality, mousing: &mut front.mousing });
+                    menu.tell(settings::save(&choices).map_or_else(|error| error, |()| "saved in .env".to_owned()));
+                }
             }
-        } else {
-            let wish = Vec3::new(right, up, forward) * if fast { 60.0 } else { 9.0 };
-            velocity = velocity + (wish - velocity) * (1.0 - (-step * 9.0).exp());
-            free.travel(velocity * step);
-            free.collide(&world.terrain);
-            Controls::default()
-        };
-        if dash {
-            play.dash(&controls);
+            Some(order) => {
+                if order == Order::Restart {
+                    entered = Some("reset".to_owned());
+                }
+                front.listen(Focus::Game);
+                catch_mouse(&mouse, &mut captured, true);
+                overlay_due = Duration::ZERO;
+            }
+            None => {}
         }
-        play.sea_state(&environment);
-        play.tools.surf = Surf::of(&environment);
-        play.wildlife.sense(&environment, &camera);
-        play.part_clouds(&environment, world);
-        let view = play.update(step, &controls, world);
-        camera = if following { view } else { free };
-        renderer.apply(&play.edits());
+        if let Some(text) = entered.take() {
+            let mut stage = Stage {
+                world, play: &mut play, places: &places, environment: &mut environment, original: &original,
+                quality: &mut quality, pace: &mut pace, errands: Vec::new(),
+            };
+            let answers = stage.enter(&text);
+            let errands = stage.errands;
+            front.console.answer(&answers);
+            for errand in errands {
+                match errand {
+                    Errand::Shot(name) => {
+                        screenshots += 1;
+                        let path = picture(&name.unwrap_or_else(|| format!("surfel-world-{screenshots:03}")));
+                        front.console.answer(&[(format!("Saved {}.", path.display()), true)]);
+                        capture = Some(path);
+                    }
+                    Errand::Restarted => {
+                        front.pilot = Pilot::default();
+                        lapse = false;
+                        free = options.orbit(world, 0.0);
+                    }
+                    Errand::Moved => {
+                        // Whoever goes somewhere wants to see it.
+                        following = true;
+                        renderer.cut();
+                    }
+                }
+            }
+        }
+        if quality != renderer.quality {
+            renderer.set_quality(quality)?;
+        }
 
-        let hour = environment.hour
-            + axis(Scancode::RightBracket, Scancode::LeftBracket) * step * 1.5
-            + if lapse { step * 0.6 } else { 0.0 };
-        environment.day += hour.div_euclid(24.0);
-        environment.hour = hour.rem_euclid(24.0);
-        environment.season = (environment.season
-            + axis(Scancode::Period, Scancode::Comma) * step * 0.35
-            + if lapse { step * 0.05 } else { 0.0 }).rem_euclid(4.0);
-        environment.wind = (environment.wind + axis(Scancode::Equals, Scancode::Minus) * step * 0.6).clamp(0.0, 2.0);
-        environment.cloudiness =
-            (environment.cloudiness + axis(Scancode::Apostrophe, Scancode::Semicolon) * step * 0.4).clamp(0.0, 1.0);
-        if !paused {
-            environment.time += step;
+        // The menu stops time; the console only takes the keyboard away.
+        let halted = matches!(front.focus, Focus::Menu(_));
+        let step = if halted { 0.0 } else { (real * pace).min(0.1) };
+        if !halted {
+            let input = &front.input;
+            let controls = if following {
+                front.pilot.drive(step, input, &mut play)
+            } else {
+                front.pilot.let_go(&mut play);
+                let wish = Vec3::new(input.axis(Action::Right, Action::Left), input.axis(Action::Jump, Action::Crouch), input.axis(Action::Forward, Action::Back))
+                    * if input.held(Action::Sprint) { 60.0 } else { 9.0 };
+                velocity = velocity + (wish - velocity) * (1.0 - (-real * 9.0).exp());
+                free.travel(velocity * real);
+                free.collide(&world.terrain);
+                Controls::default()
+            };
+            play.sea_state(&environment);
+            play.tools.surf = Surf::of(&environment);
+            play.wildlife.sense(&environment, &camera);
+            play.part_clouds(&environment, world);
+            let view = play.update(step, &controls, world);
+            camera = if following { view } else { free };
+
+            let hour = environment.hour
+                + input.axis(Action::HourOn, Action::HourBack) * real * 1.5
+                + if lapse { real * 0.6 } else { 0.0 };
+            environment.day += hour.div_euclid(24.0);
+            environment.hour = hour.rem_euclid(24.0);
+            environment.season = (environment.season
+                + input.axis(Action::SeasonOn, Action::SeasonBack) * real * 0.35
+                + if lapse { real * 0.05 } else { 0.0 }).rem_euclid(4.0);
+            environment.wind = (environment.wind + input.axis(Action::WindUp, Action::WindDown) * real * 0.6).clamp(0.0, 2.0);
+            environment.cloudiness =
+                (environment.cloudiness + input.axis(Action::CloudsUp, Action::CloudsDown) * real * 0.4).clamp(0.0, 1.0);
+            if !paused {
+                environment.time += step;
+            }
         }
+        renderer.apply(&play.edits());
 
         if let (Some(gardener), Some((_, slot))) = (&mut gardener, &world.growth) {
             if let Some((asset, shape)) = gardener.collect() {
@@ -1233,12 +1505,7 @@ async fn interactive(options: &Options, world: &World) -> Result<(), Stop> {
         overlay_due = overlay_due.saturating_sub(elapsed);
         if overlay_due.is_zero() {
             overlay_due = Duration::from_millis(250);
-            let lines = if help {
-                status(&renderer, world, &environment, smoothed, following.then_some(&play))
-            } else {
-                Vec::new()
-            };
-            renderer.set_overlay(overlay.text(&lines));
+            front.paint(&mut renderer, world, &environment, &quality, following.then_some(&play));
         }
 
         let frame = match surface.get_current_texture() {
@@ -1272,9 +1539,10 @@ async fn interactive(options: &Options, world: &World) -> Result<(), Stop> {
         renderer.copy_to_texture(&mut encoder, &frame.texture);
         renderer.submit(encoder);
         frame.present();
-        if capture {
-            screenshots += 1;
-            let path = PathBuf::from(format!("surfel-world-{screenshots:03}.png"));
+        if let Some(path) = capture {
+            // Without the text.
+            renderer.set_overlay(&[], Placement::default());
+            overlay_due = Duration::ZERO;
             let encoder = renderer.render(&camera, &environment, &live, false);
             renderer.submit(encoder);
             save(&path, &renderer)?;
@@ -1287,53 +1555,45 @@ async fn interactive(options: &Options, world: &World) -> Result<(), Stop> {
     Ok(())
 }
 
-fn status(renderer: &WorldRenderer, world: &World, environment: &Environment, seconds: f32, play: Option<&Play>) -> Vec<String> {
+/// What the corner of the window says: one line, or all there is to know.
+fn status(renderer: &WorldRenderer, world: &World, environment: &Environment, seconds: f32, play: Option<&Play>, full: bool) -> Vec<(String, Ink)> {
     let stats = renderer.stats();
     let (width, height) = renderer.size();
-    let season = ["SUMMER", "AUTUMN", "WINTER", "SPRING"][(environment.season + 0.5).rem_euclid(4.0) as usize % 4];
-    let mut lines = vec![
-        format!("{:.1} FPS  {:.1} MS  {width}X{height}", 1.0 / seconds.max(1.0e-4), seconds * 1000.0),
-        match world.virtual_surfels() as f64 {
-            count if count < 1.0e9 => format!("{:.2} MILLION VIRTUAL SURFELS", count / 1.0e6),
-            count => format!("{:.2} BILLION VIRTUAL SURFELS", count / 1.0e9),
-        },
-        format!("{:.2} M SPLATTED  {} + {} CLUSTERS", stats.splats() as f64 / 1.0e6, stats.clusters[0], stats.clusters[1]),
-    ];
-    if let Some(stages) = stats.stage_ms {
-        lines.push(format!("GPU {:.1} MS: SHADOW {:.1} SPLAT {:.1} LIGHT {:.1}",
-            stages.iter().sum::<f32>(), stages[1], stages[2] + stages[4], stages[6]));
+    let season = console::season_name(environment.season);
+    let doing = match play.map(|play| play.player.gait) {
+        _ if play.is_some_and(Play::drinking) => "taking tea",
+        _ if play.is_some_and(Play::aboard) => "in the boat",
+        None => "free camera",
+        Some(Gait::Ground) => "on foot",
+        Some(Gait::Air) => "falling",
+        Some(Gait::Glide) => "gliding",
+        Some(Gait::Swim) => "swimming",
+        Some(Gait::Fly) => "flying",
+    };
+    let rate = format!("{:.0} fps  {:.1} ms", 1.0 / seconds.max(1.0e-4), seconds * 1000.0);
+    let hour = console::clock(environment.hour);
+    let mut lines = Vec::new();
+    if full {
+        lines.push((format!("{rate}  {width}x{height}"), TITLE));
+        lines.push((match world.virtual_surfels() as f64 {
+            count if count < 1.0e9 => format!("{:.2} million virtual surfels", count / 1.0e6),
+            count => format!("{:.2} billion virtual surfels", count / 1.0e9),
+        }, PLAIN));
+        lines.push((format!("{:.2} M splatted  {} + {} clusters", stats.splats() as f64 / 1.0e6, stats.clusters[0], stats.clusters[1]), PLAIN));
+        if let Some(stages) = stats.stage_ms {
+            lines.push((format!("GPU {:.1} ms: shadow {:.1} splat {:.1} light {:.1}",
+                stages.iter().sum::<f32>(), stages[1], stages[2] + stages[4], stages[6]), PLAIN));
+        }
+        lines.push((format!("{hour} {season}  wind {:.1}  clouds {:.1}  {doing}", environment.wind, environment.cloudiness), PLAIN));
+    } else {
+        lines.push((format!("{rate}   {hour} {season}   {doing}"), PLAIN));
     }
     if stats.overflowed() {
-        lines.push("CLUSTER QUEUE FULL: PRESS 1 TO LOWER DETAIL".to_owned());
+        lines.push((format!("Too much to draw: press {} for less detail", key_name(Action::LessDetail)), ALERT));
     }
-    lines.push(format!(
-        "{:02}:{:02}  {season}  WIND {:.1}  CLOUDS {:.1}  {}",
-        environment.hour as u32, (environment.hour.fract() * 60.0) as u32,
-        environment.wind, environment.cloudiness, match play.map(|play| play.player.gait) {
-            _ if play.is_some_and(Play::drinking) => "TAKING TEA",
-            None => "FREE CAMERA",
-            Some(Gait::Ground) => "ON FOOT",
-            Some(Gait::Air) => "FALLING",
-            Some(Gait::Glide) => "GLIDING",
-            Some(Gait::Swim) => "SWIMMING",
-            Some(Gait::Fly) => "FLYING",
-        },
-    ));
-    if let Some(play) = play {
-        if play.aboard() {
-            lines.push("IN THE BOAT: WASD ROWS, E GETS OUT".to_owned());
-        } else if play.boat.is_some_and(|boat| boat.within_reach(&play.player)) {
-            lines.push("PRESS E TO GET IN THE BOAT".to_owned());
-        }
-        if play.near_tea(world) && !play.drinking() {
-            lines.push("PRESS E FOR TEA".to_owned());
-        } else if let Some(hint) = play.tools.hint(&play.player) {
-            lines.push(hint);
-        } else if play.warmth > 0.0 {
-            lines.push(format!("WARMED BY TEA: {:.0} S", play.warmth));
-        }
+    if let Some(play) = play.filter(|play| play.warmth > 0.0) {
+        lines.push((format!("Warmed by tea: {:.0} s", play.warmth), PLAIN));
     }
-    lines.extend(HELP.iter().map(|line| line.to_string()));
     lines
 }
 
@@ -1370,10 +1630,24 @@ mod tests {
     }
 
     #[test]
-    fn overlay_text_stays_inside_its_texture() {
-        let mut overlay = Overlay::new();
-        let lines = vec!["W".repeat(200); 60];
-        assert_eq!(overlay.text(&lines).len(), (OVERLAY_SIZE[0] * OVERLAY_SIZE[1] * 4) as usize);
-        assert!(overlay.text(&[]).iter().all(|&byte| byte == 0));
+    fn detail_console_and_overlay_are_options_too() {
+        let options = parse("detail=medium grass=off mouse=1.5 invert=on overlay=console console=time;fly").unwrap().unwrap();
+        assert_eq!(Detail::of(&options.quality), (Detail::Medium, true));
+        assert!(!options.quality.grass && options.mousing == Mousing { speed: 1.5, inverted: true });
+        assert_eq!((options.overlay, options.console.as_deref()), (Some(Cover::Console), Some("time;fly")));
+        assert!(parse("detail=huge").is_err() && parse("overlay=hat").is_err() && parse("mouse=0").is_err());
+    }
+
+    #[test]
+    fn console_commands_carry_over_into_pictures() {
+        let world = places::tests::island();
+        let mut options = parse("shot=x.png clouds=0.1").unwrap().unwrap();
+        let (mut play, mut console) = (Play::new(world), Console::default());
+        options.obey("time 18:30; weather storm; tide low; go beach; shot y", world, &mut play, &mut console);
+        assert_eq!((options.hour, options.tide), (Sweep(18.5, 18.5), Some(Sweep(-0.45, -0.45))));
+        assert!(options.clouds.0 > 0.9 && options.season == Sweep(0.0, 0.0));
+        let camera = options.camera(world);
+        assert!((camera.position - play.player.position).length() < 8.0, "the camera did not come along");
+        assert_eq!(options.shot, Some(PathBuf::from("x.png")), "shot= wins");
     }
 }
