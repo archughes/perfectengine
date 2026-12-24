@@ -264,13 +264,13 @@ fn rasterize(s: Splat, shape: Shape, identity: u32, mode: u32) {
         let end = min(shape.high.x, i32(floor(middle + half)));
         for (var x = max(shape.low.x, i32(ceil(middle - half))); x <= end; x++) {
             let d = vec2<f32>(f32(x), f32(y)) + 0.5 - center;
-            let q = (d.x * d.x * yy - 2.0 * d.x * d.y * xy + d.y * d.y * xx) * inverse_det;
-            if (q > 1.0) {
-                continue;
-            }
             let at = clamp(range.x + dot(d, s.gradient), range.y, range.z);
             let index = view.flags.y + u32(y * width + x);
             if (beaten(index, at, identity, mode)) {
+                continue;
+            }
+            let q = (d.x * d.x * yy - 2.0 * d.x * d.y * xy + d.y * d.y * xx) * inverse_det;
+            if (q > 1.0) {
                 continue;
             }
             if (sheer) {
