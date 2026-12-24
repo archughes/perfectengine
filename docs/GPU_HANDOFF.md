@@ -4,9 +4,9 @@ For a Claude Code worker on the owner's Windows computer. Start with:
 
 > Read docs/GPU_HANDOFF.md and carry it out.
 
-## Resync, 24 December: your 14 commits are in the main branch
+## Resync, 24 December: your 17 commits are in the main branch
 
-`claude/kind-ride-nz8wek` now contains `perf/gtx-650` up to `b7704c4`, merged with everything that was built meanwhile. To follow:
+`claude/kind-ride-nz8wek` now contains `perf/gtx-650` up to `4ceaedc`, merged with everything that was built meanwhile. To follow:
 
 ```
 git switch perf/gtx-650
@@ -17,7 +17,7 @@ python scripts/world_check.py baseline preset=low size=960x540
 python scripts/world_check.py bench preset=low size=960x540
 ```
 
-If you have pushed nothing since `b7704c4`, this is a fast-forward. The picture has changed (sky, clouds, sand), so old baselines are void. Please report both benches, before and after, so that we know what the new things cost on the real card.
+If you have pushed nothing since `4ceaedc`, this is a fast-forward. The picture has changed (sky, clouds, sand), so old baselines are void. Please report both benches, before and after, so that we know what the new things cost on the real card.
 
 ### What is new, and where to look for its cost
 
@@ -43,7 +43,7 @@ Room for moving instances went up: `MAX_PARTS` 768, `MAX_LIVE` 1280.
 ### What to do next
 
 1. Check that it stays up: two minutes of play, with `preset=minimum` and `preset=low`, once in full screen.
-2. Bench glade, coast and above, by day and at night (`hour=22.5 day=6`). Compare with `b7704c4`.
+2. Bench glade, coast and above, by day and at night (`hour=22.5 day=6`). Compare with `4ceaedc`.
 3. Win back what the new things cost, bit-equal first.
 4. Watch these scenes too. They film her doing it: `study=pierce` (cloud hole), `study=dig`, `study=castle`, `study=tunnel`, `study=sink`, each with `at=` and `look=` or `frames=N movie=DIR`.
 

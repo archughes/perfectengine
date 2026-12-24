@@ -85,28 +85,37 @@ const WRITE_DEPTH = 1u;
 const WRITE_IDENTITY = 2u;
 const WRITE_SHADOW = 3u;
 
+// Is there something nearer in a pixel already? Most surfels lose most of their
+// pixels, so this comes before masks and dither, and a plain read spares them
+// the exclusive access.
+@if(atomic64)
+fn beaten(index: u32, depth: f32, identity: u32, mode: u32) -> bool {
+    return atomicLoad(&pixels[index]) >= ((u64(bitcast<u32>(depth)) << 32u) | u64(identity));
+}
+
+@if(!atomic64)
+fn beaten(index: u32, depth: f32, identity: u32, mode: u32) -> bool {
+    let key = bitcast<u32>(depth);
+    if (mode == WRITE_SHADOW) {
+        return settled[index] >= key;
+    }
+    // One ulp of slack: the two passes are separately optimised pipelines.
+    return settled[index * 2u + 1u] >= key + select(0u, 2u, mode == WRITE_IDENTITY);
+}
+
 @if(atomic64)
 fn write_pixel(index: u32, depth: f32, identity: u32, mode: u32) {
-    let key = (u64(bitcast<u32>(depth)) << 32u) | u64(identity);
-    // Most surfels lose: a plain read spares them the exclusive access.
-    if (atomicLoad(&pixels[index]) < key) {
-        atomicMax(&pixels[index], key);
-    }
+    atomicMax(&pixels[index], (u64(bitcast<u32>(depth)) << 32u) | u64(identity));
 }
 
 @if(!atomic64)
 fn write_pixel(index: u32, depth: f32, identity: u32, mode: u32) {
     let key = bitcast<u32>(depth);
     if (mode == WRITE_SHADOW) {
-        if (settled[index] < key) {
-            atomicMax(&pixels[index], key);
-        }
+        atomicMax(&pixels[index], key);
     } else if (mode == WRITE_DEPTH) {
-        if (settled[index * 2u + 1u] < key) {
-            atomicMax(&pixels[index * 2u + 1u], key);
-        }
-    } else if (key + 1u >= settled[index * 2u + 1u]) {
-        // One ulp of slack: the two passes are separately optimised pipelines.
+        atomicMax(&pixels[index * 2u + 1u], key);
+    } else {
         atomicMax(&pixels[index * 2u], identity);
     }
 }
@@ -325,6 +334,18 @@ fn rasterize(s: Splat, shape: Shape, identity: u32, mode: u32) {
             if (q > 1.0) {
                 continue;
             }
+            var at = range.x + dot(d, s.gradient);
+            if (beside) {
+                if (at >= 1.0 || at <= 0.0 || !hits(disc, center + d, at)) {
+                    continue;
+                }
+            } else {
+                at = clamp(at, range.y, range.z);
+            }
+            let index = view.flags.y + u32(y * width + x);
+            if (beaten(index, at, identity, mode)) {
+                continue;
+            }
             if (sheer) {
                 // Puffs thin out towards the rim, so that no edge is left.
                 var share = opacity;
@@ -347,15 +368,7 @@ fn rasterize(s: Splat, shape: Shape, identity: u32, mode: u32) {
                     continue;
                 }
             }
-            var at = range.x + dot(d, s.gradient);
-            if (beside) {
-                if (at >= 1.0 || at <= 0.0 || !hits(disc, center + d, at)) {
-                    continue;
-                }
-            } else {
-                at = clamp(at, range.y, range.z);
-            }
-            write_pixel(view.flags.y + u32(y * width + x), at, identity, mode);
+            write_pixel(index, at, identity, mode);
         }
     }
 }
