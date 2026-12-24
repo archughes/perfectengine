@@ -140,7 +140,7 @@ Stages of `preset=low`, timed with `careful=on`, which waits after each one and 
 
 What is missing:
 
-- **60 fps at `preset=low`.** It would have to take 6.5 times less than now. Work that nobody can see in the picture is close to its end on this card: the latest changes gained 3 to 5% each. 60 fps needs `preset=minimum`, so a smaller picture.
+- **60 fps at `preset=low`.** It would have to take 6.5 times less than now. Work that nobody can see in the picture is close to its end on this card: the latest two changes gained 3% and 1%. 60 fps needs `preset=minimum`, so a smaller picture.
 - **60 fps in full screen without a loss.** Playing in the 960x540 window, with animals and character, the panel showed 66 to 83 fps. Going to full screen and back, the detail went three or four steps lower, to about 250x139 pixels, to keep 60.
 - **120 fps.** Not worth it here: even a picture of 192x108 takes 7.6 ms a frame, and 11.9 when shadows are due, of the 8.3 there would be.
 - Animals and bloom have no setting of their own. Finishing, bloom included, takes 1.5 ms at `preset=minimum`; the animals were not measured.
