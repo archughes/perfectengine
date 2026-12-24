@@ -16,7 +16,7 @@ use super::collide::Shape;
 use super::console::{self, Console, Edit, Errand, Stage};
 use super::controls::{key_name, Action, Group, Input, Mousing, Pilot, Press};
 use super::gpu::Gpu;
-use super::menu::{self, Detail, Menu, Meter, Order, Page, Settings};
+use super::menu::{self, Menu, Meter, Order, Page, Settings};
 use super::overlay::{Ink, Placement, Sheet, ADVANCE, ALERT, KEY, LINE, PAPER, PLAIN, QUIET, TITLE};
 use super::places;
 use super::play::{Play, Tour};
@@ -25,7 +25,7 @@ use super::renderer::{DebugView, Environment, FrameStats, Live, Quality, WorldRe
 use super::sand::Surf;
 use super::sandbox::Script;
 use super::scenes::{Scene, World};
-use super::settings;
+use super::settings::{self, Choice, Pace, KNOBS};
 
 pub const USAGE: &str = "\
 Surfel world: a GPU-driven, triangle-free landscape.
@@ -70,13 +70,28 @@ Output
   bench=N           time N headless frames
   overlay=menu|controls|graphics|console|status|keys   show text over a picture
 Quality and debugging
-  detail=low|medium|high|ultra   low suits older GPUs; preset= is the same.
-                    Put it before other quality options
+  preset=minimum|low|medium|high|ultra
+                    the lower, the faster; put it before other quality options.
+                    detail= is the same
+  target=60         frames per second to keep: draws a smaller picture with
+                    larger surfels while there is no time for more, and says
+                    so in the corner. 0 never does
+  scale=1.0         share of the window's width and height really drawn; the
+                    rest is enlarged. Older GPUs lower it in full screen
   lod=1.0           target surfel radius in pixels
   shadow=1536       shadow cascade resolution
+  shadow_every=1    frames from one drawing of the near shadows to the next
+  grass_distance=1  share of the distance grass is drawn to
+  lamps=48          lanterns and fireflies that give light
+  flakes=1          share of the snowflakes and the spray
+  shafts=off reflections=off
+                    no shadows in the haze; only the sky in water and mirrors
   debug=clusters|surfels|normals|albedo|occlusion
   occlusion=off shadows=off grass=off temporal=off atomic64=off vsync=off
   split=off         hand the GPU whole frames instead of one stage at a time
+  careful=on        with bench: wait after each stage and time it on its own
+  stable=on         the same picture every time, slowly; for comparing pixels
+  settle=24         frames drawn before each saved image
 Any option can be kept in a .env file as WORLD_NAME, e.g. WORLD_PRESET=low";
 
 /// A constant, or a value swept across a frame sequence.
@@ -140,8 +155,16 @@ pub struct Options {
     vsync: bool,
     /// Each stage of a frame is submitted on its own.
     split: bool,
+    stable: bool,
+    careful: bool,
+    /// Frames drawn before each saved image.
+    settle: u32,
     /// Size or quality were asked for, so they are not ours to choose.
     tuned: bool,
+    /// The preset that `quality` started from.
+    preset: &'static str,
+    /// Frames per second to keep by lowering the quality, 0 for never.
+    target: u32,
 }
 
 impl Default for Options {
@@ -181,7 +204,12 @@ impl Default for Options {
             atomic64: true,
             vsync: true,
             split: true,
+            stable: false,
+            careful: false,
+            settle: 24,
             tuned: false,
+            preset: "high",
+            target: 0,
         }
     }
 }
@@ -240,7 +268,7 @@ impl Options {
                 .filter(|number| (low..=high).contains(number))
                 .ok_or_else(|| format!("expected a number from {low} to {high}, got '{text}'"))
         };
-        self.tuned |= ["size", "preset", "detail", "lod", "shadow", "shadows"].contains(&key);
+        self.tuned |= ["size", "preset", "detail", "lod", "scale", "shadow", "shadows"].contains(&key);
         match key {
             "scene" => self.scene = Scene::parse(value)?,
             "seed" => self.seed = integer(value, 0, u32::MAX as u64)?,
@@ -286,10 +314,6 @@ impl Options {
                 }
                 self.tour = Some(sweep);
             }
-            "preset" | "detail" => {
-                let detail = Detail::parse(value).ok_or_else(|| format!("expected low, medium, high or ultra, got '{value}'"))?;
-                self.quality = detail.apply(self.quality);
-            }
             "console" => self.console = Some(value.to_owned()),
             "overlay" => {
                 self.overlay = Some(match value {
@@ -304,15 +328,13 @@ impl Options {
             }
             "mouse" => self.mousing.speed = positive(value, 0.2, 4.0)?,
             "invert" => self.mousing.inverted = switch(value)?,
-            "lod" => self.quality.lod_pixels = positive(value, 0.1, 64.0)?,
-            "shadow" => self.quality.shadow_resolution = integer(value, 64, 8192)?,
-            "occlusion" => self.quality.occlusion_culling = switch(value)?,
-            "shadows" => self.quality.shadows = switch(value)?,
-            "grass" => self.quality.grass = switch(value)?,
             "temporal" => self.quality.temporal = switch(value)?,
             "atomic64" => self.atomic64 = switch(value)?,
             "vsync" => self.vsync = switch(value)?,
             "split" => self.split = switch(value)?,
+            "stable" => self.stable = switch(value)?,
+            "careful" => self.careful = switch(value)?,
+            "settle" => self.settle = integer(value, 1, 1000)?,
             "debug" => {
                 self.debug = match value {
                     "clusters" => DebugView::Clusters,
@@ -323,9 +345,19 @@ impl Options {
                     _ => return Err(format!("unknown view '{value}'")),
                 }
             }
-            _ => return Err("unknown option; run with 'help' for the list".to_owned()),
+            _ => {
+                let mut choice = self.choice();
+                if !choice.set(key, value)? {
+                    return Err("unknown option; run with 'help' for the list".to_owned());
+                }
+                (self.preset, self.quality, self.target) = (choice.preset, choice.quality, choice.target);
+            }
         }
         Ok(())
+    }
+
+    fn choice(&self) -> Choice {
+        Choice { preset: self.preset, quality: self.quality, target: self.target }
     }
 
     fn headless(&self) -> bool {
@@ -355,15 +387,16 @@ impl Options {
         play.wildlife.sense(&before, &self.camera(world));
         play.update(1.0 / 60.0, &Controls::default(), world);
         let started = play.player.position;
-        let mut pace = 1.0;
+        let (mut pace, mut choice) = (1.0, self.choice());
         let mut stage = Stage {
             world, play, places: &places::all(world), environment: &mut environment, original: &before,
-            quality: &mut self.quality, pace: &mut pace, errands: Vec::new(),
+            choice: &mut choice, pace: &mut pace, errands: Vec::new(),
         };
         console.write(text);
         console.take();
         let answers = stage.enter(text);
         let errands = stage.errands;
+        (self.preset, self.quality, self.target) = (choice.preset, choice.quality, choice.target);
         console.answer(&answers);
         for (line, _) in &answers {
             println!("{line}");
@@ -453,7 +486,7 @@ pub async fn run(options: Options) -> Result<(), String> {
     } else {
         let mut options = options;
         loop {
-            match interactive(&options, &world).await {
+            match interactive(&mut options, &world).await {
                 // Again, with less to do at a time.
                 Err(Stop::Lost(reason)) if options.quality.lod_pixels < 5.0 => {
                     eprintln!("{reason}");
@@ -490,6 +523,12 @@ impl From<&str> for Stop {
     }
 }
 
+/// Lets go of a renderer whose device is lost. WGPU may wait for work that
+/// will never finish and then panic, which must not end the program.
+fn abandon(renderer: WorldRenderer) {
+    let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| drop(renderer)));
+}
+
 /// What to tell someone whose GPU was reset, with the stage that was running.
 fn reset_report(renderer: &WorldRenderer) -> Option<String> {
     let reason = renderer.gpu.lost()?;
@@ -522,6 +561,7 @@ async fn headless(options: &Options, world: &World) -> Result<(), String> {
     println!("ADAPTER: {}", describe(&gpu));
     let mut renderer = WorldRenderer::new(gpu, world, options.size.0, options.size.1, options.quality)?;
     renderer.split = options.split;
+    renderer.stable = options.stable;
     renderer.debug = options.debug;
     if let Some(frames) = options.bench {
         return benchmark(options, world, &mut renderer, frames);
@@ -570,13 +610,13 @@ async fn headless(options: &Options, world: &World) -> Result<(), String> {
         renderer.wait();
     };
     // Enough frames for the temporal filter to gather its whole jitter pattern.
-    let warm_up = if options.quality.temporal && options.debug == DebugView::None { 24 } else { 2 };
+    let warm_up = if options.quality.temporal && options.debug == DebugView::None { options.settle } else { 2 };
     set_age(&renderer, world, options.age.0);
     for index in 0..warm_up {
         let started = Instant::now();
         if index + 1 == warm_up && options.overlay.is_some() {
             // The figures are those of the frame before.
-            front.paint(&mut renderer, world, &options.environment(0.0, 0.0), &options.quality, None);
+            front.paint(&mut renderer, world, &options.environment(0.0, 0.0), &options.choice(), None, None);
         }
         frame(&mut renderer, 0.0, options.time + (index as f32 - warm_up as f32) / 60.0);
         front.frame = started.elapsed().as_secs_f32();
@@ -902,7 +942,7 @@ fn film_tour(options: &Options, world: &World, renderer: &mut WorldRenderer, mut
     let half = Tour::STEP * 0.5;
     let mut clock = 0.0;
     while clock + half < span.0 {
-        let near = clock > span.0 - 24.0 * Tour::STEP;
+        let near = clock > span.0 - options.settle as f32 * Tour::STEP;
         clock = advance(near.then_some(&mut *renderer));
     }
     if clock == 0.0 {
@@ -918,7 +958,7 @@ fn film_tour(options: &Options, world: &World, renderer: &mut WorldRenderer, mut
             let due = span.at(index as f32 / (options.frames - 1) as f32);
             while clock + half < due {
                 // Widely spaced frames only need their own temporal history.
-                let near = clock > due - 24.0 * Tour::STEP;
+                let near = clock > due - options.settle as f32 * Tour::STEP;
                 clock = advance(near.then_some(&mut *renderer));
             }
             save(&directory.join(format!("{index:05}.png")), renderer)?;
@@ -951,6 +991,8 @@ fn benchmark(options: &Options, world: &World, renderer: &mut WorldRenderer, fra
     set_age(renderer, world, options.age.0);
     let mut samples = Vec::new();
     let mut stages = Vec::new();
+    let mut waits: Vec<(&str, Vec<f32>)> = Vec::new();
+    renderer.careful = options.careful;
     let mut last = FrameStats::default();
     let warm_up = 3;
     for index in 0..frames + warm_up {
@@ -965,6 +1007,12 @@ fn benchmark(options: &Options, world: &World, renderer: &mut WorldRenderer, fra
             samples.push(started.elapsed().as_secs_f64() * 1000.0);
             last = renderer.stats();
             stages.extend(last.stage_ms);
+            for &(name, seconds) in &renderer.timings {
+                match waits.iter_mut().find(|(known, _)| *known == name) {
+                    Some((_, all)) => all.push(seconds),
+                    None => waits.push((name, vec![seconds])),
+                }
+            }
         }
     }
     samples.sort_by(f64::total_cmp);
@@ -985,6 +1033,10 @@ fn benchmark(options: &Options, world: &World, renderer: &mut WorldRenderer, fra
     for (index, name) in STAGES.iter().enumerate().take_while(|_| !stages.is_empty()) {
         let total: f32 = stages.iter().map(|stage| stage[index]).sum();
         println!("  {name:<14} {:>8.2} ms", total / stages.len() as f32);
+    }
+    for (name, all) in &mut waits {
+        all.sort_by(f32::total_cmp);
+        println!("  {name:<22} {:>8.2} ms, in {} of {frames} frames", all[all.len() / 2] * 1000.0, all.len());
     }
     Ok(())
 }
@@ -1112,16 +1164,16 @@ impl Front {
     }
 
     /// Draws whatever text is due and hands it to the renderer.
-    fn paint(&mut self, renderer: &mut WorldRenderer, world: &World, environment: &Environment, quality: &Quality, play: Option<&Play>) {
+    fn paint(&mut self, renderer: &mut WorldRenderer, world: &World, environment: &Environment, choice: &Choice, play: Option<&Play>, pace: Option<(String, bool)>) {
         match &self.focus {
             Focus::Menu(menu) => {
-                let (mut quality, mut mousing) = (*quality, self.mousing);
-                let meter = Meter { frame: self.frame, splats: renderer.stats().splats() };
-                menu.draw(&mut self.sheet, &Settings { quality: &mut quality, mousing: &mut mousing }, &meter);
+                let (mut choice, mut mousing) = (*choice, self.mousing);
+                let meter = Meter { frame: self.frame, splats: renderer.stats().splats(), pace: pace.map(|(text, _)| text) };
+                menu.draw(&mut self.sheet, &Settings { choice: &mut choice, mousing: &mut mousing }, &meter);
             }
             Focus::Console => self.console.draw(&mut self.sheet),
             Focus::Game => {
-                let mut lines = status(renderer, world, environment, self.frame, play, self.panel == Panel::Full);
+                let mut lines = status(renderer, world, environment, self.frame, play, self.panel == Panel::Full, pace.as_ref());
                 let hint = play.and_then(|play| self.pilot.hint(play, world));
                 lines.extend(hint.map(|hint| (hint, KEY)));
                 if self.panel == Panel::Brief {
@@ -1153,7 +1205,7 @@ fn catch_mouse(mouse: &MouseUtil, caught: &mut bool, wanted: bool) {
     mouse.set_relative_mouse_mode(wanted);
 }
 
-async fn interactive(options: &Options, world: &World) -> Result<(), Stop> {
+async fn interactive(options: &mut Options, world: &World) -> Result<(), Stop> {
     let sdl = sdl2::init()?;
     let mut window = sdl
         .video()?
@@ -1183,12 +1235,14 @@ async fn interactive(options: &Options, world: &World) -> Result<(), Stop> {
         .find(|format| capabilities.formats.contains(format))
         .ok_or("The window offers no 8-bit colour format.")?;
     let bgra = matches!(format, Bgra8Unorm | Bgra8UnormSrgb);
-    let (mut size, mut quality) = (options.size, options.quality);
-    if !gpu.atomic64 && !options.tuned {
-        (size, quality) = ((960, 540), Quality { lod_pixels: 1.7, shadow_resolution: 1024, shadow_lod_pixels: 5.0, ..quality });
-        window.set_size(size.0, size.1).map_err(|error| error.to_string())?;
-        println!("An older GPU: starting with preset=low size=960x540. Set preset= or size= to choose for yourself.");
+    let older = !gpu.atomic64;
+    if older && !options.tuned {
+        (options.size, options.preset, options.quality) = ((960, 540), "minimum", Quality::minimum());
+        options.target = 60;
+        window.set_size(options.size.0, options.size.1).map_err(|error| error.to_string())?;
+        println!("An older GPU: starting with preset=minimum target=60 size=960x540. Set preset= or size= to choose for yourself.");
     }
+    let size = options.size;
     let mut configuration = wgpu::SurfaceConfiguration {
         usage: wgpu::TextureUsages::COPY_DST,
         format,
@@ -1199,11 +1253,22 @@ async fn interactive(options: &Options, world: &World) -> Result<(), Stop> {
         alpha_mode: capabilities.alpha_modes[0],
         view_formats: vec![],
     };
-    let mut renderer = WorldRenderer::new(gpu, world, size.0, size.1, quality)?;
+    let mut renderer = WorldRenderer::new(gpu, world, size.0, size.1, options.quality)?;
     renderer.debug = options.debug;
     renderer.split = options.split;
-    // The first frames draw everything at once, so they are watched.
+    // A screen that is waited for can't show more than it does.
+    let shown = sdl.video()?.current_display_mode(window.display_index()?).map_or(60, |mode| mode.refresh_rate.max(24) as u32);
+    let most = if options.vsync { shown } else { u32::MAX };
+    let reachable = |target: u32| target.min(most);
+    let mut pace = Pace::new(reachable(options.target));
+    // How much smaller older GPUs draw because the window has grown.
+    let mut fit = 1.0;
+    // The first frames, and those after a new size, draw everything at once,
+    // so they are watched.
     let mut watched = 3;
+    // Work for a slow GPU must not pile up, or the system resets it. It gets
+    // one stage at a time until its frames are short enough to queue.
+    let mut slow = false;
     surface.configure(&renderer.gpu.device, &configuration);
 
     let mut events = sdl.event_pump()?;
@@ -1213,11 +1278,11 @@ async fn interactive(options: &Options, world: &World) -> Result<(), Stop> {
     let mut free = options.orbit(world, 0.0);
     let original = options.environment(0.0, 0.0);
     let mut environment = original;
-    let mut quality = renderer.quality;
+    let mut choice = options.choice();
     let mut velocity = Vec3::ZERO;
     // Asking for a particular view starts with the free camera there.
     let mut following = options.position.is_none() && options.look.is_none();
-    let (mut paused, mut lapse, mut captured, mut pace) = (false, false, false, 1.0);
+    let (mut paused, mut lapse, mut captured, mut speed) = (false, false, false, 1.0);
     let mut play = Play::new(world);
     let mut camera = free;
     let mut gardener = Gardener::hire(world);
@@ -1263,7 +1328,7 @@ async fn interactive(options: &Options, world: &World) -> Result<(), Stop> {
                     if let Focus::Menu(menu) = &mut front.focus {
                         match event {
                             Event::MouseMotion { .. } => menu.point(x, y),
-                            _ => order = menu.click(x, y, &mut Settings { quality: &mut quality, mousing: &mut front.mousing }),
+                            _ => order = menu.click(x, y, &mut Settings { choice: &mut choice, mousing: &mut front.mousing }),
                         }
                         overlay_due = Duration::ZERO;
                     }
@@ -1311,7 +1376,7 @@ async fn interactive(options: &Options, world: &World) -> Result<(), Stop> {
                                 Scancode::Escape if !repeat => Some(menu::Key::Back),
                                 _ => None,
                             };
-                            let mut settings = Settings { quality: &mut quality, mousing: &mut front.mousing };
+                            let mut settings = Settings { choice: &mut choice, mousing: &mut front.mousing };
                             order = key.and_then(|key| menu.press(key, &mut settings)).or(order);
                         }
                         Focus::Console => match code {
@@ -1374,20 +1439,18 @@ async fn interactive(options: &Options, world: &World) -> Result<(), Stop> {
                 }
                 Action::DebugView => renderer.debug = renderer.debug.next(),
                 Action::LessDetail | Action::MoreDetail => {
-                    let level = Detail::of(&quality).0.step(action == Action::MoreDetail);
-                    quality = level.apply(quality);
-                    front.pilot.say(format!("Detail: {}", level.name()));
+                    choice.turn(&KNOBS[0], action == Action::MoreDetail);
+                    front.pilot.say(format!("Detail: {}", choice.preset));
                 }
-                Action::Occlusion => quality.occlusion_culling = !quality.occlusion_culling,
-                Action::Shadows => quality.shadows = !quality.shadows,
-                Action::Grass => quality.grass = !quality.grass,
+                Action::Occlusion => choice.quality.occlusion_culling = !choice.quality.occlusion_culling,
+                Action::Shadows => choice.quality.shadows = !choice.quality.shadows,
+                Action::Grass => choice.quality.grass = !choice.quality.grass,
                 Action::Regrow => (age, full_grown) = (0.02, false),
                 Action::StartOver if !following => free = options.orbit(world, 0.0),
                 _ if following => front.pilot.tap(action, &mut play, world),
                 _ => {}
             }
         }
-
         if front.pilot.restarting() {
             order = Some(Order::Restart);
         }
@@ -1395,7 +1458,7 @@ async fn interactive(options: &Options, world: &World) -> Result<(), Stop> {
             Some(Order::Quit) => break 'running,
             Some(Order::Save) => {
                 if let Focus::Menu(menu) = &mut front.focus {
-                    let choices = menu.choices(&Settings { quality: &mut quality, mousing: &mut front.mousing });
+                    let choices = menu.choices(&Settings { choice: &mut choice, mousing: &mut front.mousing });
                     menu.tell(settings::save(&choices).map_or_else(|error| error, |()| "saved in .env".to_owned()));
                 }
             }
@@ -1412,7 +1475,7 @@ async fn interactive(options: &Options, world: &World) -> Result<(), Stop> {
         if let Some(text) = entered.take() {
             let mut stage = Stage {
                 world, play: &mut play, places: &places, environment: &mut environment, original: &original,
-                quality: &mut quality, pace: &mut pace, errands: Vec::new(),
+                choice: &mut choice, pace: &mut speed, errands: Vec::new(),
             };
             let answers = stage.enter(&text);
             let errands = stage.errands;
@@ -1438,13 +1501,25 @@ async fn interactive(options: &Options, world: &World) -> Result<(), Stop> {
                 }
             }
         }
-        if quality != renderer.quality {
-            renderer.set_quality(quality)?;
+        let retuned = choice != options.choice();
+        if retuned {
+            (options.preset, options.quality, options.target) = (choice.preset, choice.quality, choice.target);
+            // What was found for other settings does not hold for these.
+            options.tuned = true;
+            pace = Pace::new(reachable(options.target));
+        }
+        if retuned || pace.note(elapsed.as_secs_f32()) {
+            renderer.set_quality(fitted(&pace, options.quality, fit))?;
+            let ((width, height), lod) = (renderer.drawn_size(), renderer.quality.lod_pixels);
+            println!("{}, drawing {width}x{height} with surfels of {lod:.1} pixels.", match (options.target, pace.steps()) {
+                (0, _) | (_, 0) => "Detail as chosen".to_owned(),
+                (target, steps) => format!("For {target} frames per second, detail is {steps} of {} steps lower", Pace::STEPS),
+            });
         }
 
         // The menu stops time; the console only takes the keyboard away.
         let halted = matches!(front.focus, Focus::Menu(_));
-        let step = if halted { 0.0 } else { (real * pace).min(0.1) };
+        let step = if halted { 0.0 } else { (real * speed).min(0.1) };
         if !halted {
             let input = &front.input;
             let controls = if following {
@@ -1497,15 +1572,22 @@ async fn interactive(options: &Options, world: &World) -> Result<(), Stop> {
         if resized {
             let (width, height) = window.vulkan_drawable_size();
             if width >= 16 && height >= 16 {
+                if older {
+                    // A bigger window shows the same number of pixels, larger.
+                    let (from, to) = (options.size.0 * options.size.1, width * height);
+                    fit = (from as f32 / to as f32).sqrt().min(1.0);
+                    renderer.set_quality(fitted(&pace, options.quality, fit))?;
+                }
                 renderer.resize(width, height)?;
                 (configuration.width, configuration.height) = (width, height);
+                watched = 3;
                 surface.configure(&renderer.gpu.device, &configuration);
             }
         }
         overlay_due = overlay_due.saturating_sub(elapsed);
         if overlay_due.is_zero() {
             overlay_due = Duration::from_millis(250);
-            front.paint(&mut renderer, world, &environment, &quality, following.then_some(&play));
+            front.paint(&mut renderer, world, &environment, &choice, following.then_some(&play), pacing(options, &pace));
         }
 
         let frame = match surface.get_current_texture() {
@@ -1516,25 +1598,41 @@ async fn interactive(options: &Options, world: &World) -> Result<(), Stop> {
             }
             Err(wgpu::SurfaceError::Timeout) => continue,
             Err(error) => {
-                return Err(match reset_report(&renderer) {
-                    Some(report) => Stop::Lost(report),
-                    None => Stop::Error(format!("The window surface failed: {error}")),
-                });
+                let Some(report) = reset_report(&renderer) else {
+                    return Err(Stop::Error(format!("The window surface failed: {error}")));
+                };
+                abandon(renderer);
+                return Err(Stop::Lost(report));
             }
         };
         let visible = !(following && play.follow.first_person());
         let live = play.live(world, &camera, environment.time, visible);
-        renderer.careful = watched > 0;
+        renderer.careful = watched > 0 || slow;
         let mut encoder = renderer.render(&camera, &environment, &live, bgra);
-        if watched > 0 {
+        if renderer.careful {
             if let Some(report) = reset_report(&renderer) {
+                drop(encoder);
+                abandon(renderer);
                 return Err(Stop::Lost(report));
             }
-            let slow: Vec<String> = renderer.timings.iter().filter(|(_, seconds)| *seconds > 0.02)
-                .map(|(name, seconds)| format!("{name} {:.0} ms", seconds * 1000.0)).collect();
             let total: f32 = renderer.timings.iter().map(|(_, seconds)| seconds).sum();
-            println!("FIRST FRAMES: {:.0} ms ({})", total * 1000.0, slow.join(", "));
-            watched -= 1;
+            slow = total > if slow { 0.12 } else { 0.2 };
+            if watched > 0 {
+                let stages: Vec<String> = renderer.timings.iter().filter(|(_, seconds)| *seconds > 0.02)
+                    .map(|(name, seconds)| format!("{name} {:.0} ms", seconds * 1000.0)).collect();
+                println!("WATCHED FRAME: {:.0} ms ({})", total * 1000.0, stages.join(", "));
+                watched -= 1;
+                if watched == 0 && slow && !options.tuned {
+                    options.tuned = true;
+                    (options.size, options.preset, options.quality) = ((640, 360), "minimum", Quality::minimum());
+                    choice = options.choice();
+                    renderer.set_quality(fitted(&pace, options.quality, fit))?;
+                    window.set_size(options.size.0, options.size.1).map_err(|error| error.to_string())?;
+                    println!("Too slow to play: going down to preset=minimum size=640x360.");
+                }
+            }
+        } else {
+            slow = elapsed.as_secs_f32() > 0.2;
         }
         renderer.copy_to_texture(&mut encoder, &frame.texture);
         renderer.submit(encoder);
@@ -1555,8 +1653,23 @@ async fn interactive(options: &Options, world: &World) -> Result<(), Stop> {
     Ok(())
 }
 
+fn fitted(pace: &Pace, quality: Quality, fit: f32) -> Quality {
+    let quality = pace.apply(quality);
+    Quality { scale: (quality.scale * fit).max(0.1), ..quality }
+}
+
+/// What a target frame rate has cost, and whether it is out of reach.
+fn pacing(options: &Options, pace: &Pace) -> Option<(String, bool)> {
+    let target = Some(options.target).filter(|target| *target > 0)?;
+    Some((match (pace.steps(), pace.struggling) {
+        (_, true) => format!("{target} fps is out of reach: lower the detail"),
+        (0, _) => format!("For {target} fps: detail as chosen"),
+        (steps, _) => format!("For {target} fps: detail {steps} of {} steps lower", Pace::STEPS),
+    }, pace.struggling))
+}
+
 /// What the corner of the window says: one line, or all there is to know.
-fn status(renderer: &WorldRenderer, world: &World, environment: &Environment, seconds: f32, play: Option<&Play>, full: bool) -> Vec<(String, Ink)> {
+fn status(renderer: &WorldRenderer, world: &World, environment: &Environment, seconds: f32, play: Option<&Play>, full: bool, pace: Option<&(String, bool)>) -> Vec<(String, Ink)> {
     let stats = renderer.stats();
     let (width, height) = renderer.size();
     let season = console::season_name(environment.season);
@@ -1570,11 +1683,15 @@ fn status(renderer: &WorldRenderer, world: &World, environment: &Environment, se
         Some(Gait::Swim) => "swimming",
         Some(Gait::Fly) => "flying",
     };
+    let drawn = match renderer.drawn_size() {
+        drawn if drawn == (width, height) => String::new(),
+        (width, height) => format!(" from {width}x{height}"),
+    };
     let rate = format!("{:.0} fps  {:.1} ms", 1.0 / seconds.max(1.0e-4), seconds * 1000.0);
     let hour = console::clock(environment.hour);
     let mut lines = Vec::new();
     if full {
-        lines.push((format!("{rate}  {width}x{height}"), TITLE));
+        lines.push((format!("{rate}  {width}x{height}{drawn}"), TITLE));
         lines.push((match world.virtual_surfels() as f64 {
             count if count < 1.0e9 => format!("{:.2} million virtual surfels", count / 1.0e6),
             count => format!("{:.2} billion virtual surfels", count / 1.0e9),
@@ -1587,6 +1704,9 @@ fn status(renderer: &WorldRenderer, world: &World, environment: &Environment, se
         lines.push((format!("{hour} {season}  wind {:.1}  clouds {:.1}  {doing}", environment.wind, environment.cloudiness), PLAIN));
     } else {
         lines.push((format!("{rate}   {hour} {season}   {doing}"), PLAIN));
+    }
+    if let Some((text, struggling)) = pace.filter(|(_, struggling)| full || *struggling) {
+        lines.push((text.clone(), if *struggling { ALERT } else { PLAIN }));
     }
     if stats.overflowed() {
         lines.push((format!("Too much to draw: press {} for less detail", key_name(Action::LessDetail)), ALERT));
@@ -1632,7 +1752,7 @@ mod tests {
     #[test]
     fn detail_console_and_overlay_are_options_too() {
         let options = parse("detail=medium grass=off mouse=1.5 invert=on overlay=console console=time;fly").unwrap().unwrap();
-        assert_eq!(Detail::of(&options.quality), (Detail::Medium, true));
+        assert!(options.preset == "medium" && Quality { grass: true, ..options.quality } == Quality::medium());
         assert!(!options.quality.grass && options.mousing == Mousing { speed: 1.5, inverted: true });
         assert_eq!((options.overlay, options.console.as_deref()), (Some(Cover::Console), Some("time;fly")));
         assert!(parse("detail=huge").is_err() && parse("overlay=hat").is_err() && parse("mouse=0").is_err());

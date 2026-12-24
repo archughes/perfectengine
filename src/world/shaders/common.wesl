@@ -112,6 +112,8 @@ struct Globals {
     // before, kind of mouth (0 none, 1 entry, 2 exit); the surface's normal at
     // a mouth and a number of its own.
     holes: array<vec4<f32>, 72>,
+    // Share of the snowflakes and the spray that is drawn.
+    detail: vec4<f32>,
 };
 
 const HOLE_POINTS = 24u;

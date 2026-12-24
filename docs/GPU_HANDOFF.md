@@ -4,6 +4,51 @@ For a Claude Code worker on the owner's Windows computer. Start with:
 
 > Read docs/GPU_HANDOFF.md and carry it out.
 
+## Resync, 24 December: your 14 commits are in the main branch
+
+`claude/kind-ride-nz8wek` now contains `perf/gtx-650` up to `b7704c4`, merged with everything that was built meanwhile. To follow:
+
+```
+git switch perf/gtx-650
+git fetch origin
+git merge origin/claude/kind-ride-nz8wek
+cargo build --release --bin world
+python scripts/world_check.py baseline preset=low size=960x540
+python scripts/world_check.py bench preset=low size=960x540
+```
+
+If you have pushed nothing since `b7704c4`, this is a fast-forward. The picture has changed (sky, clouds, sand), so old baselines are void. Please report both benches, before and after, so that we know what the new things cost on the real card.
+
+### What is new, and where to look for its cost
+
+| New | Where | What it adds each frame |
+|---|---|---|
+| Moon, stars, planets, meteors as surfels | `heavens.rs`, `heavens.wesl` | A few more roots, drawn at night. They skip `surfaces`; `air` lights them |
+| Clouds in shells and loose fillings, holes torn by flying through | `clouds.rs`, `holes.rs`, `holes.wesl` | 437 clouds and 8 fillings. With a hole open, every puff near it walks a list of points: in `traverse`, in `fetch_surfel`, in the splat's `uncut` and in `resolve`. Nothing while no hole is open |
+| Digging, castles, tunnels | `sand.rs`, `sandbox.rs`, `tunnel.rs`, `sand.wesl` | `moved_ground` on every terrain surfel, `moved_range` on every terrain cell, `worked_sand` on every ground pixel. All start with a look into a coarse grid. **The first suspect if the ground got slower** |
+| A boat that is cut, capsizes and sinks | `wreck.rs` | Up to 643 moving parts, in the worst case |
+| Animals with a daily life | `habits.rs`, `wildlife.rs` | CPU only |
+| Escape menu, console, new keys | `menu.rs`, `console.rs`, `controls.rs`, `overlay.rs` | The text is enlarged in `present` |
+
+Room for moving instances went up: `MAX_PARTS` 768, `MAX_LIVE` 1280.
+
+### What was changed in your code to fit
+
+- **Settings:** your knobs are now the rows of the Graphics page in the Escape menu, and arrows, Enter or the mouse turn them. `Choice::set` is the one place that reads a value, for the command line, `.env`, the menu and the console. A new knob needs a line there, one in `Choice::value` and one in `KNOBS`. Saving goes through `settings::save`, which keeps the remarks in the file. The Tab panel's arrow keys and F3 are gone.
+- **`splat.wesl`:** two fixes from the main branch had to go through your `Splat` record. Discs that reach the plane of the eye are tested ray by ray (`Disc`, worked out again from the record). Puffs that a hole may cut carry one bit in `kind_bits` (`CUT_BY_HOLE`), and `uncut` finds the hole again for each puff.
+- **`resolve.wesl`:** lights in the sky leave `things` early, before `finish`.
+- **`present`:** the size of the picture and the corner of the text are packed, 16 bits each.
+- **`cache.rs`** also knows `heavens.rs`, `holes.rs`, `sand.rs`, `wreck.rs` and `habits.rs`. **Whoever adds a file that makes scenery has to add it there.**
+
+### What to do next
+
+1. Check that it stays up: two minutes of play, with `preset=minimum` and `preset=low`, once in full screen.
+2. Bench glade, coast and above, by day and at night (`hour=22.5 day=6`). Compare with `b7704c4`.
+3. Win back what the new things cost, bit-equal first.
+4. Watch these scenes too. They film her doing it: `study=pierce` (cloud hole), `study=dig`, `study=castle`, `study=tunnel`, `study=sink`, each with `at=` and `look=` or `frames=N movie=DIR`.
+
+Still being built, and coming in the same way: fire, rain and lightning, a waterfall, footprints and cut grass, and sound. Each will add surfels and one or two shader kernels. Merge often, in small steps.
+
 ## Goal
 
 1. **First:** `cargo run --release --bin world` opens and stays open on the NVIDIA GeForce GTX 650 (Vulkan, driver 475.14).
@@ -47,7 +92,7 @@ What this says:
 
 - "Unexpected error variant (driver implementation is at fault)" came just after the three watched frames, on looking around and on going full screen. Then the retries failed one after another, and the last one panicked with "We timed out while waiting on the last successful submission to complete!".
 - Watched frames wait after each stage (`careful`). The ones after them do not, so unfinished work piles up. That fits a Windows reset (TDR), but nobody has looked at the event log yet.
-- Suggested fix, not tested on any real GPU: `docs/gpu-crash.patch` (`git apply docs/gpu-crash.patch`). Use it, change it or drop it, and delete the file when done. It
+- **Fixed on this card.** The fix that was used
   - keeps waiting after each stage until frames take less than 0.12 s, and watches again after a new size;
   - goes down to a new `preset=minimum size=640x360` when still too slow and no quality was asked for, and says so;
   - makes the first retry really smaller (today it repeats the same settings);

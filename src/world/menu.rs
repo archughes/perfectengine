@@ -1,73 +1,12 @@
-//! The menu behind Esc, and the one knob for quality.
+//! The menu behind Esc.
 //!
 //! The menu knows nothing about windows: it takes [`Key`]s and pointer
 //! positions, changes the settings it is handed, and says what else to do.
 
 use super::controls::{Group, Mousing, KEYS, TOPICS};
 use super::overlay::{Sheet, ADVANCE, ALERT, BAR, KEY, LINE, PAPER, PLAIN, QUIET, TITLE};
-use super::renderer::{Quality, OVERLAY_SIZE};
-
-/// Size of the surfels aimed for, in pixels of radius.
-pub const FINEST: f32 = 0.4;
-pub const COARSEST: f32 = 8.0;
-
-/// One setting that trades picture quality for speed.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Detail {
-    Low,
-    Medium,
-    High,
-    Ultra,
-}
-
-impl Detail {
-    pub const ALL: [Self; 4] = [Self::Low, Self::Medium, Self::High, Self::Ultra];
-
-    pub fn name(self) -> &'static str {
-        match self {
-            Self::Low => "low",
-            Self::Medium => "medium",
-            Self::High => "high",
-            Self::Ultra => "ultra",
-        }
-    }
-
-    pub fn parse(text: &str) -> Option<Self> {
-        Self::ALL.into_iter().find(|detail| detail.name() == text)
-    }
-
-    /// Changes what costs time, and leaves alone what is switched on or off.
-    pub fn apply(self, quality: Quality) -> Quality {
-        let (lod_pixels, shadow_resolution, shadow_lod_pixels) = match self {
-            Self::Low => (1.7, 1024, 5.0),
-            Self::Medium => (1.3, 1280, 4.5),
-            Self::High => (1.0, 1536, 4.0),
-            Self::Ultra => (0.75, 3072, 4.0),
-        };
-        Quality { lod_pixels, shadow_resolution, shadow_lod_pixels, ..quality }
-    }
-
-    /// The level these settings are, or are closest to, and whether exactly.
-    pub fn of(quality: &Quality) -> (Self, bool) {
-        let level = Self::ALL.into_iter().find(|detail| detail.apply(*quality).shadow_resolution == quality.shadow_resolution);
-        let apart = |detail: &Self| (detail.apply(*quality).lod_pixels / quality.lod_pixels).ln().abs();
-        let level = level.or_else(|| Self::ALL.into_iter().min_by(|a, b| apart(a).total_cmp(&apart(b)))).unwrap_or(Self::High);
-        (level, level.apply(*quality) == *quality)
-    }
-
-    pub fn step(self, up: bool) -> Self {
-        let index = self as usize;
-        Self::ALL[if up { (index + 1).min(3) } else { index.saturating_sub(1) }]
-    }
-}
-
-/// Makes surfels larger, which is faster, or smaller.
-pub fn resize_surfels(quality: &mut Quality, larger: bool) {
-    let factor = if larger { 1.1 } else { 1.0 / 1.1 };
-    // Whole steps from 1, so that going there and back ends where it began.
-    let steps = (quality.lod_pixels * factor).ln() / 1.1f32.ln();
-    quality.lod_pixels = 1.1f32.powf(steps.round()).clamp(FINEST, COARSEST);
-}
+use super::renderer::OVERLAY_SIZE;
+use super::settings::{Choice, KNOBS};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Key {
@@ -105,25 +44,27 @@ enum Item {
     Quit,
     MouseSpeed,
     Invert,
-    Detail,
-    SurfelSize,
+    /// One of [`KNOBS`].
+    Knob(usize),
     Save,
     Back,
 }
 
 /// The settings a menu changes.
 pub struct Settings<'a> {
-    pub quality: &'a mut Quality,
+    pub choice: &'a mut Choice,
     pub mousing: &'a mut Mousing,
 }
 
 /// What a menu shows but cannot change.
-#[derive(Clone, Copy, Debug, Default)]
+#[derive(Clone, Debug, Default)]
 pub struct Meter {
     /// Seconds per frame.
     pub frame: f32,
     /// Surfels drawn.
     pub splats: u64,
+    /// What a target frame rate has cost, if there is one.
+    pub pace: Option<String>,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -148,11 +89,11 @@ impl Menu {
         Self { page, ..Self::default() }
     }
 
-    fn items(&self) -> &'static [Item] {
+    fn items(&self) -> Vec<Item> {
         match self.page {
-            Page::Main => &[Item::Resume, Item::Open(Page::Controls), Item::Open(Page::Graphics), Item::Restart, Item::Quit],
-            Page::Controls => &[Item::MouseSpeed, Item::Invert, Item::Save, Item::Back],
-            Page::Graphics => &[Item::Detail, Item::SurfelSize, Item::Save, Item::Back],
+            Page::Main => vec![Item::Resume, Item::Open(Page::Controls), Item::Open(Page::Graphics), Item::Restart, Item::Quit],
+            Page::Controls => vec![Item::MouseSpeed, Item::Invert, Item::Save, Item::Back],
+            Page::Graphics => (0..KNOBS.len()).map(Item::Knob).chain([Item::Save, Item::Back]).collect(),
         }
     }
 
@@ -172,16 +113,7 @@ impl Menu {
             let inverted = if settings.mousing.inverted { "on" } else { "off" };
             return vec![("mouse", Some(format!("{:.1}", settings.mousing.speed))), ("invert", Some(inverted.to_owned()))];
         }
-        let level = Detail::of(settings.quality).0;
-        let plain = level.apply(*settings.quality);
-        let own = |differs: bool, value: String| differs.then_some(value);
-        vec![
-            // `detail` is another name for it; one of them is enough.
-            ("detail", None),
-            ("preset", Some(level.name().to_owned())),
-            ("lod", own(plain.lod_pixels != settings.quality.lod_pixels, format!("{:.2}", settings.quality.lod_pixels))),
-            ("shadow", own(plain.shadow_resolution != settings.quality.shadow_resolution, settings.quality.shadow_resolution.to_string())),
-        ]
+        settings.choice.lines()
     }
 
     /// Says how saving went.
@@ -211,12 +143,8 @@ impl Menu {
                 Item::Restart | Item::Quit => self.armed = true,
                 Item::Invert => settings.mousing.inverted = !settings.mousing.inverted,
                 // Round and round, for those who only press Enter.
-                Item::Detail => {
-                    let level = Detail::of(settings.quality).0;
-                    let next = if level == Detail::Ultra { Detail::Low } else { level.step(true) };
-                    *settings.quality = next.apply(*settings.quality);
-                }
-                Item::MouseSpeed | Item::SurfelSize => {}
+                Item::Knob(index) => settings.choice.cycle(&KNOBS[index]),
+                Item::MouseSpeed => {}
             },
         }
         None
@@ -229,8 +157,7 @@ impl Menu {
                 settings.mousing.speed = (steps / 10.0).clamp(0.2, 4.0);
             }
             Item::Invert => settings.mousing.inverted = !settings.mousing.inverted,
-            Item::Detail => *settings.quality = Detail::of(settings.quality).0.step(up).apply(*settings.quality),
-            Item::SurfelSize => resize_surfels(settings.quality, up),
+            Item::Knob(index) => settings.choice.turn(&KNOBS[index], up),
             _ => {}
         }
     }
@@ -241,7 +168,7 @@ impl Menu {
         let (width, height) = match self.page {
             Page::Main => (290, rows + 30),
             Page::Controls => (OVERLAY_SIZE[0], OVERLAY_SIZE[1]),
-            Page::Graphics => (400, rows + 66),
+            Page::Graphics => (400, rows + 50),
         };
         [(OVERLAY_SIZE[0] - width) / 2, (OVERLAY_SIZE[1] - height) / 2, width, height]
     }
@@ -267,7 +194,7 @@ impl Menu {
         self.row_at(x, y - top as i32)?;
         match self.items()[self.row] {
             // The arrows on either side of a value.
-            Item::MouseSpeed | Item::Detail | Item::SurfelSize => {
+            Item::MouseSpeed | Item::Knob(_) => {
                 self.news.clear();
                 if x >= VALUES as i32 - 8 {
                     let right = x >= (VALUES + VALUE_WIDTH / 2) as i32;
@@ -309,11 +236,15 @@ impl Menu {
                 Item::Save => ("Save for next time", None),
                 Item::MouseSpeed => ("Mouse speed", Some(format!("{:.1}", settings.mousing.speed))),
                 Item::Invert => ("Invert up and down", Some(if settings.mousing.inverted { "on" } else { "off" }.to_owned())),
-                Item::Detail => {
-                    let (level, exact) = Detail::of(settings.quality);
-                    ("Detail", Some(format!("{}{}", level.name(), if exact { "" } else { ", adjusted" })))
+                Item::Knob(index) => {
+                    let knob = &KNOBS[*index];
+                    let value = match (knob.name, settings.choice.value(knob.name)) {
+                        ("preset", value) if !settings.choice.exact() => value + ", adjusted",
+                        ("target", value) if value == "0" => "none".to_owned(),
+                        (_, value) => value,
+                    };
+                    (knob.label, Some(value))
                 }
-                Item::SurfelSize => ("Surfel size", Some(format!("{:.2} px", settings.quality.lod_pixels))),
             };
             sheet.text(left, y, name, ink);
             if let Some(value) = value {
@@ -338,8 +269,9 @@ impl Menu {
                 let line = format!("{:.1} ms per frame, {:.0} fps", meter.frame * 1000.0, 1.0 / meter.frame.max(1.0e-4));
                 sheet.text(left, y + 2, &line, KEY);
                 sheet.text(left + 200, y + 2, &format!("{:.1} million surfels", meter.splats as f64 / 1.0e6), QUIET);
-                sheet.text(left, y + 2 + LINE * 2, "Detail sets surfels and shadows together.", QUIET);
-                sheet.text(left, y + 2 + LINE * 3, "Larger surfels are fewer: faster, but coarser.", QUIET);
+                let note = meter.pace.as_deref().unwrap_or("Faster to the left, finer to the right.");
+                sheet.text(left, y + 2 + LINE * 3 / 2, note, QUIET);
+                sheet.text(left, y + 2 + LINE * 5 / 2, "The first row sets all that follow the second.", QUIET);
             }
             Page::Controls => {
                 let middle = OVERLAY_SIZE[0] / 2 + 6;
@@ -368,11 +300,12 @@ pub fn list(sheet: &mut Sheet, x: u32, y: u32, groups: &[Group]) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::world::settings::PRESETS;
 
-    fn with(test: impl FnOnce(&mut Menu, &mut Settings)) -> (Quality, Mousing) {
-        let (mut quality, mut mousing) = (Quality::default(), Mousing::default());
-        test(&mut Menu::default(), &mut Settings { quality: &mut quality, mousing: &mut mousing });
-        (quality, mousing)
+    fn with(test: impl FnOnce(&mut Menu, &mut Settings)) -> (Choice, Mousing) {
+        let (mut choice, mut mousing) = (Choice::default(), Mousing::default());
+        test(&mut Menu::default(), &mut Settings { choice: &mut choice, mousing: &mut mousing });
+        (choice, mousing)
     }
 
     /// The middle of a row, as the pointer sees it.
@@ -419,45 +352,54 @@ mod tests {
 
     #[test]
     fn the_mouse_changes_values_by_their_arrows() {
-        let (quality, mousing) = with(|menu, settings| {
+        let (mut choice, mut mousing) = with(|menu, settings| {
             *menu = Menu::open(Page::Graphics);
-            let (x, y) = spot(menu, 0, VALUES + 2);
+            let row = |name: &str| KNOBS.iter().position(|knob| knob.name == name).unwrap() as u32;
+            let (x, y) = spot(menu, row("preset"), VALUES + 2);
             menu.click(x, y, settings);
-            assert_eq!(Detail::of(settings.quality), (Detail::Medium, true));
-            let (x, y) = spot(menu, 1, VALUES + VALUE_WIDTH - 2);
+            assert!(settings.choice.preset == "medium" && settings.choice.exact());
+            let (x, y) = spot(menu, row("lod"), VALUES + VALUE_WIDTH - 2);
             menu.click(x, y, settings);
             *menu = Menu::open(Page::Controls);
             menu.press(Key::Right, settings);
             menu.press(Key::Down, settings);
             menu.press(Key::Enter, settings);
         });
-        assert!(quality.lod_pixels > 1.3 && Detail::of(&quality) == (Detail::Medium, false));
-        let (mut quality, mut mousing) = (quality, mousing);
-        let settings = Settings { quality: &mut quality, mousing: &mut mousing };
+        assert!(choice.preset == "medium" && !choice.exact());
+        let settings = Settings { choice: &mut choice, mousing: &mut mousing };
         let choices = Menu::open(Page::Graphics).choices(&settings);
-        assert_eq!(choices[1], ("preset", Some("medium".to_owned())));
-        assert!(choices[2].1.is_some() && choices[3].1.is_none(), "{choices:?}");
+        let kept = |name: &str| choices.iter().find(|(known, _)| *known == name).unwrap().1.clone();
+        assert_eq!(kept("preset"), Some("medium".to_owned()));
+        assert!(kept("lod").is_some() && kept("shadow").is_none(), "{choices:?}");
         assert_eq!(Menu::open(Page::Controls).choices(&settings)[1], ("invert", Some("on".to_owned())));
         assert!((mousing.speed - 1.1).abs() < 1.0e-5 && mousing.inverted);
     }
 
     #[test]
-    fn detail_levels_get_finer_and_keep_other_switches() {
-        let base = Quality { grass: false, ..Quality::default() };
-        let sizes = Detail::ALL.map(|detail| detail.apply(base).lod_pixels);
-        assert!(sizes.windows(2).all(|pair| pair[0] > pair[1]));
-        for detail in Detail::ALL {
-            let quality = detail.apply(base);
-            assert!(!quality.grass && Detail::of(&quality) == (detail, true));
-            assert_eq!(Detail::parse(detail.name()), Some(detail));
+    fn enter_alone_reaches_every_value() {
+        with(|menu, settings| {
+            *menu = Menu::open(Page::Graphics);
+            let mut seen = Vec::new();
+            for _ in 0..PRESETS.len() {
+                menu.press(Key::Enter, settings);
+                seen.push(settings.choice.preset);
+            }
+            seen.sort_unstable();
+            let mut all = PRESETS;
+            all.sort_unstable();
+            assert_eq!(seen, all);
+        });
+    }
+
+    #[test]
+    fn every_page_fits_the_sheet() {
+        for page in [Page::Main, Page::Controls, Page::Graphics] {
+            let menu = Menu::open(page);
+            let height = TOP + menu.items().len() as u32 * PITCH;
+            assert!(height < OVERLAY_SIZE[1] && menu.paper()[3] <= OVERLAY_SIZE[1], "{page:?}");
         }
-        assert_eq!(Detail::High.apply(Quality::default()), Quality::default());
-        assert_eq!((Detail::Low.step(false), Detail::Ultra.step(true)), (Detail::Low, Detail::Ultra));
-        let mut quality = Quality::default();
-        for larger in [true, true, false, false] {
-            resize_surfels(&mut quality, larger);
-        }
-        assert!((quality.lod_pixels - 1.0).abs() < 1.0e-5);
+        let room = (VALUES - LEFT) / ADVANCE;
+        assert!(KNOBS.iter().all(|knob| knob.label.len() as u32 <= room));
     }
 
     #[test]

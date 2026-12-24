@@ -6,6 +6,7 @@ use crate::geometry::implicit::Vec3;
 use crate::graphics::surfel_renderer::RenderSurfel;
 use super::boat::Boat;
 use super::asset::{ClusterNode, Material, PackedSurfel, SourceSurfel, SurfelAsset};
+use super::cache::{file_hash, keep};
 use super::camera::Camera;
 use super::clouds;
 use super::heavens;
@@ -180,8 +181,10 @@ impl World {
         self.colliders.place(&self.instances, self.terrain.size);
         let parts: Vec<usize> = (0..hero::PARTS).collect();
         let parts = parallel_map(&parts, |&part| {
-            let (name, surfels) = hero::build_part(part);
-            SurfelAsset::build(name, surfels)
+            keep(&format!("hero-{part}"), || {
+                let (name, surfels) = hero::build_part(part);
+                SurfelAsset::build(name, surfels)
+            })
         });
         let pot = self.tea.map_or(0, |tea| tea.pot);
         let roots: Vec<u32> = parts.iter().map(|part| if part.is_empty() { pot } else { self.add_asset(part) }).collect();
@@ -309,6 +312,7 @@ impl World {
     }
 
     fn island(seed: u64) -> Result<Self, String> {
+        #[derive(Debug)]
         enum Job {
             Terrain,
             Tree(Species, u64),
@@ -341,44 +345,58 @@ impl World {
         jobs.extend((0..3).map(Job::Wrack));
         let pot = std::sync::OnceLock::new();
         let made = parallel_map(&jobs, |job| -> Result<Made, String> {
+            let name = format!("{job:?}-{seed}").replace(|c: char| !c.is_alphanumeric() && c != '.', "-");
             Ok(match job {
-                Job::Terrain => Made::Terrain(Box::new(Terrain::generate(seed, 1024, 2048.0))),
+                Job::Terrain => Made::Terrain(Box::new(keep(&name, || Terrain::generate(seed, 1024, 2048.0)))),
                 Job::Tree(species, seed) => {
-                    let skeleton = Skeleton::grow(*species, *seed);
-                    Made::Asset(SurfelAsset::build(species.name(), skeleton.skin()), Some(Shape::tree(&skeleton)))
+                    let (asset, shape) = keep(&name, || {
+                        let skeleton = Skeleton::grow(*species, *seed);
+                        (SurfelAsset::build(species.name(), skeleton.skin()), Shape::tree(&skeleton))
+                    });
+                    Made::Asset(asset, Some(shape))
                 }
                 Job::Rock(seed) => {
-                    let surfels = props::rock(*seed, 45_000);
-                    let shape = Shape::star(&surfels, Vec3::ZERO);
-                    Made::Asset(SurfelAsset::build("rock", surfels), Some(shape))
+                    let (asset, shape) = keep(&name, || {
+                        let surfels = props::rock(*seed, 45_000);
+                        let shape = Shape::star(&surfels, Vec3::ZERO);
+                        (SurfelAsset::build("rock", surfels), shape)
+                    });
+                    Made::Asset(asset, Some(shape))
                 }
                 Job::Ruin => {
                     let field = props::ruin_field(seed).map_err(|error| format!("ruin field is invalid: {error:?}"))?;
-                    Made::Asset(SurfelAsset::build("ruin", props::ruin(seed)?), Some(Shape::Field(field)))
+                    Made::Asset(keep(&name, || Ok(SurfelAsset::build("ruin", props::ruin(seed)?)))?, Some(Shape::Field(field)))
                 }
                 Job::Lantern => {
                     let post = Limb::post(Vec3::ZERO, Vec3::new(0.0, 1.05, 0.0), 0.19);
                     Made::Asset(SurfelAsset::build("lantern", props::lantern()), Some(Shape::Limbs(vec![post])))
                 }
-                Job::Border(seed) => Made::Asset(SurfelAsset::build("border", props::flower_border(*seed)), None),
+                Job::Border(seed) => Made::Asset(keep(&name, || SurfelAsset::build("border", props::flower_border(*seed))), None),
                 Job::Crag(reach, height) => {
                     let own = seed * 13 + (reach * 100.0) as u64;
                     let crag = props::Crag::new(own, *reach, *height);
-                    Made::Asset(SurfelAsset::build("crag", crag.skin(own, 0.018 + 0.012 * reach)), Some(Shape::Crag(crag)))
+                    Made::Asset(keep(&name, || SurfelAsset::build("crag", crag.skin(own, 0.018 + 0.012 * reach))), Some(Shape::Crag(crag)))
                 }
-                Job::Wrack(seed) => Made::Asset(SurfelAsset::build("wrack", props::wrack(*seed)), None),
-                Job::Round => Made::Asset(SurfelAsset::build("round bed", props::flower_round(5)), None),
+                Job::Wrack(seed) => Made::Asset(keep(&name, || SurfelAsset::build("wrack", props::wrack(*seed))), None),
+                Job::Round => Made::Asset(keep(&name, || SurfelAsset::build("round bed", props::flower_round(5))), None),
                 Job::Pavilion => Made::Asset(
-                    SurfelAsset::build("pavilion", props::pavilion()),
+                    keep(&name, || SurfelAsset::build("pavilion", props::pavilion())),
                     Some(Shape::Boxes(props::pavilion_boxes())),
                 ),
                 Job::Teapot => {
-                    let surfels = teapot();
-                    let shape = (!surfels.is_empty()).then(|| Shape::star(&surfels, Vec3::new(0.0, 1.0, 0.0)));
-                    if !surfels.is_empty() {
-                        let _ = pot.set(measure_pot(&surfels));
+                    let Some(mesh) = file_hash("mesh_output.msh") else {
+                        eprintln!("mesh_output.msh not found in the working directory; the island will have no teapot.");
+                        return Ok(Made::Asset(SurfelAsset::default(), None));
+                    };
+                    let (asset, (shape, measures)) = keep(&format!("{name}-{mesh:016x}"), || {
+                        let surfels = teapot();
+                        let measures = (Shape::star(&surfels, Vec3::new(0.0, 1.0, 0.0)), measure_pot(&surfels));
+                        (SurfelAsset::build("teapot", surfels), measures)
+                    });
+                    if !asset.is_empty() {
+                        let _ = pot.set(measures);
                     }
-                    Made::Asset(SurfelAsset::build("teapot", surfels), shape)
+                    Made::Asset(asset, Some(shape))
                 }
             })
         });
@@ -601,10 +619,6 @@ fn rebase(nodes: &[ClusterNode], root: u32, surfel_offset: u32) -> impl Iterator
 
 /// The project's original MSH teapot, standing in the woods where it belongs.
 fn teapot() -> Vec<SourceSurfel> {
-    if !std::path::Path::new("mesh_output.msh").exists() {
-        eprintln!("mesh_output.msh not found in the working directory; the island will have no teapot.");
-        return Vec::new();
-    }
     let (surfels, _) = async_std::task::block_on(crate::helpers::model_helper::load_msh_file_as_surfels(1));
     // The legacy loader poses the pot for a camera looking down -z with its
     // spout axis tilted; stand it upright again.

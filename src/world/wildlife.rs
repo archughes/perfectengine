@@ -3573,7 +3573,11 @@ impl Wildlife {
             ("brimstone", || butterfly_half(3, -1.0)),
             ("fish", fish),
         ];
-        let made = parallel_map(&jobs, |(name, make)| SurfelAsset::build(name, make()));
+        let numbers: Vec<usize> = (0..jobs.len()).collect();
+        let made = parallel_map(&numbers, |&index| {
+            let (name, make) = jobs[index];
+            super::cache::keep(&format!("animal-{index}"), || SurfelAsset::build(name, make()))
+        });
         let roots: Vec<u32> = made.iter().map(|asset| world.add_asset(asset)).collect();
         let sites = Sites::survey(world, seed);
         if let Some(beach) = sites.beaches.iter().min_by(|a, b| (**a - world.start.0).length().total_cmp(&(**b - world.start.0).length())) {

@@ -57,6 +57,15 @@ fn nearest_gap(p: vec3<f32>, slack: f32) -> Gap {
 // off cleanly pixel by pixel.
 var<private> beside: Gap;
 
+fn cut_by_hole() -> bool {
+    return beside.radius > 0.0;
+}
+
+// Finds that stretch again for a puff that is drawn later.
+fn find_hole(p: vec3<f32>) {
+    beside = nearest_gap(p, 0.0);
+}
+
 // How much is left of that puff at a point of it.
 fn uncut(p: vec3<f32>) -> f32 {
     if (beside.radius <= 0.0) {

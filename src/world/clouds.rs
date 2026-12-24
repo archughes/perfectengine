@@ -162,14 +162,16 @@ pub fn assets(seed: u64) -> Vec<Cloud> {
     let jobs: Vec<(usize, u64)> = [6, 2, 2].iter().enumerate().flat_map(|(sheet, &count)| (0..count).map(move |index| (sheet, index))).collect();
     parallel_map(&jobs, |&(sheet, index)| {
         let seed = seed * 53 + index;
+        let name = |part: &str| format!("cloud-{part}-{sheet}-{seed}");
+        let keep = |part: &str, what: &str, puffs| super::cache::keep(&name(part), || SurfelAsset::build(what, puffs));
         if sheet == 0 {
             let (shell, filling, body) = cumulus(seed, index as f32 / 5.0);
-            let filling = Some(SurfelAsset::build("cloud filling", filling));
-            return Cloud { sheet, shell: SurfelAsset::build("cumulus", shell), filling, body };
+            let filling = Some(keep("filling", "cloud filling", filling));
+            return Cloud { sheet, shell: keep("shell", "cumulus", shell), filling, body };
         }
-        let (name, puffs) = if sheet == 1 { ("mackerel", mackerel(seed)) } else { ("cirrus", cirrus(seed)) };
+        let (what, puffs) = if sheet == 1 { ("mackerel", mackerel(seed)) } else { ("cirrus", cirrus(seed)) };
         let body = Body::around(&puffs, 50.0);
-        Cloud { sheet, shell: SurfelAsset::build(name, puffs), filling: None, body }
+        Cloud { sheet, shell: keep("shell", what, puffs), filling: None, body }
     })
 }
 

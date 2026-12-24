@@ -10,13 +10,16 @@ import super::common::{
 };
 import super::sky::lut_uv;
 import super::heavens::{light_point, galaxy, SKY_METEOR};
-import super::tidepool::{pool_calm, pool_level};
+import super::tidepool::{pool_calm, pool_level, POOLS};
 
 @group(0) @binding(0) var<uniform> globals: Globals;
 @group(0) @binding(1) var<uniform> view: View;
 @group(0) @binding(2) var<uniform> cascades: array<View, 4>;
 @group(0) @binding(3) var<storage, read> gbuffer: array<vec4<u32>>;
-@group(0) @binding(4) var<storage, read> shadows: array<u32>;
+// Copies of the shadow maps, two by two, and of the depth: textures are cached,
+// and most of the time here goes into looking things up.
+@group(0) @binding(4) var shadows: texture_2d<f32>;
+@group(0) @binding(7) var depths: texture_2d<f32>;
 @group(0) @binding(5) var<storage, read> ambient: array<vec4<f32>, 8>;
 @group(0) @binding(6) var sky_lut: texture_2d<f32>;
 @group(0) @binding(8) var history: texture_2d<f32>;
@@ -28,10 +31,16 @@ import super::tidepool::{pool_calm, pool_level};
 // Where a reflected ray is taken to meet the clouds.
 const CLOUD_HEIGHT = 900.0;
 
+// Quality: whether the haze has shadows in it, and whether water and polished
+// things mirror more than the sky.
+override SHAFTS: bool = true;
+override REFLECTIONS: bool = true;
+
 fn shadow_texel(cascade: u32, at: vec2<i32>) -> f32 {
     let size = i32(cascades[cascade].size.x);
     let p = clamp(at, vec2<i32>(0), vec2<i32>(size - 1));
-    return bitcast<f32>(shadows[cascades[cascade].flags.y + u32(p.y * size + p.x)]);
+    let corner = vec2<i32>(i32(cascade & 1u), i32(cascade >> 1u)) * i32(cascades[0].size.x);
+    return textureLoad(shadows, corner + p, 0).r;
 }
 
 // Near cascades stop looking a short way towards the sun, so mountains and
@@ -317,7 +326,7 @@ fn read_surface(at: vec2<u32>) -> Surface {
 fn view_depth(at: vec2<i32>) -> f32 {
     let size = vec2<i32>(view.size.xy);
     let p = clamp(at, vec2<i32>(0), size - 1);
-    return NEAR / max(bitcast<f32>(gbuffer[p.y * size.x + p.x].w), 1.0e-9);
+    return NEAR / max(textureLoad(depths, p, 0).r, 1.0e-9);
 }
 
 fn view_point(at: vec2<f32>) -> vec3<f32> {
@@ -401,14 +410,32 @@ fn contact_shadow(s: Surface, noise: f32) -> f32 {
     return 1.0;
 }
 
+// The tide pool a point lies in, or none.
+fn pool_at(xz: vec2<f32>) -> vec4<f32> {
+    for (var i = 0u; i < POOLS; i++) {
+        let pool = globals.pools[i];
+        if (pool.z <= 0.0) {
+            break;
+        }
+        if (length(xz - pool.xy) < pool.z) {
+            return pool;
+        }
+    }
+    return vec4<f32>(0.0);
+}
+
 // Sunlight gathered into a net of bright lines by the waves above.
 fn caustics(p: vec3<f32>) -> f32 {
-    let depth = pool_level(globals.pools, p.xz, globals.ground.x) - p.y;
-    // In a pool the net is faint: the water hardly moves.
-    let strength = 1.0 - 0.65 * pool_calm(globals.pools, p.xz, globals.ground.x);
-    if (depth <= 0.0 || in_hull(globals.boat, globals.boat_turn, p)) {
+    let pool = pool_at(p.xz);
+    let depth = pool_level(pool, globals.ground.x) - p.y;
+    if (depth <= 0.0) {
         return 1.0;
     }
+    if (in_hull(globals.boat, globals.boat_turn, p)) {
+        return 1.0;
+    }
+    // In a pool the net is faint: the water hardly moves.
+    let strength = 1.0 - 0.65 * pool_calm(pool, globals.ground.x);
     let time = globals.wind.w;
     let l = globals.light_direction.xyz;
     let xz = p.xz + l.xz / max(l.y, 0.25) * depth;
@@ -710,7 +737,11 @@ fn haze(origin: vec3<f32>, direction: vec3<f32>, distance: f32, noise: f32) -> H
         previous = next;
         let local = density * exp(-max(p.y, 0.0) * falloff);
         let segment = exp(-local * step);
-        let sun = globals.light_color.rgb * phase * sun_visibility(p, vec3<f32>(0.0), 0.0, 0.0);
+        var open = 0.7;
+        if (SHAFTS) {
+            open = sun_visibility(p, vec3<f32>(0.0), 0.0, 0.0);
+        }
+        let sun = globals.light_color.rgb * phase * open;
         light += through * (1.0 - segment) * (sun + skylight);
         through *= segment;
     }
@@ -776,6 +807,9 @@ fn wave_normal(water: vec3<f32>, xz: vec2<f32>, distance: f32) -> vec3<f32> {
 // Screen-space reflection against the depth buffer, coloured by last frame.
 // Nothing below `lowest` counts: it lies under water.
 fn reflect_scene(origin: vec3<f32>, direction: vec3<f32>, lowest: f32, noise: f32) -> vec4<f32> {
+    if (!REFLECTIONS) {
+        return vec4<f32>(0.0);
+    }
     var travel = 0.6;
     var previous = 0.0;
     for (var i = 0; i < 26; i++) {
@@ -838,7 +872,7 @@ fn sea(origin: vec3<f32>, direction: vec3<f32>, distance: f32, beneath: vec3<f32
     let surface = oct_decode((vec2<f32>(f32(water & 0xfffu), f32((water >> 12u) & 0xfffu)) - 2048.0) / 2047.0);
     let surf = f32(water >> 24u) / 255.0;
     // A pool left behind by the tide has no waves, so no surf or foam.
-    let calm = pool_calm(globals.pools, p.xz, globals.ground.x);
+    let calm = pool_calm(pool_at(p.xz), globals.ground.x);
     let normal = normalize(mix(wave_normal(surface, p.xz, distance), vec3<f32>(0.0, 1.0, 0.0), 0.7 * calm));
     let v = -direction;
     let cosine = max(dot(normal, v), 0.02);
@@ -938,77 +972,117 @@ fn debug_color(id: vec2<u32>, s: Surface, water: f32) -> vec3<f32> {
     return vec3<f32>(s.ao * screen_occlusion(s, vec2<f32>(id) + 0.5, screen_noise(id, globals.counts.z)));
 }
 
-@compute @workgroup_size(8, 8)
-fn main(@builtin(global_invocation_id) id: vec3<u32>) {
-    let size = vec2<u32>(view.size.xy);
-    if (any(id.xy >= size)) {
-        return;
-    }
-    let pixel = vec2<f32>(id.xy) + 0.5;
-    let ray = pixel_ray(view, pixel);
-    let direction = normalize(ray);
-    let origin = view.position.xyz;
-    let noise = screen_noise(id.xy, globals.counts.z);
-    scatter = noise;
-    let covered = gbuffer[id.y * size.x + id.x].w != 0u;
-    let s = read_surface(id.xy);
+// Light on its way through the three kernels below. They could be one, but older
+// GPUs run out of registers in it, and then every pixel pays for every branch.
+@group(0) @binding(10) var<storage, read_write> light: array<vec4<f32>>;
+
+// What there is to light in a pixel.
+struct Pixel {
+    slot: u32,
+    centre: vec2<f32>,
+    origin: vec3<f32>,
+    direction: vec3<f32>,
+    noise: f32,
+    covered: bool,
+    // Not a light itself, nor under more water than light comes back from.
+    lit: bool,
     // Distance to the water's surface where it is the first thing seen.
-    var water = 0.0;
-    let wet = bitcast<f32>(waters[id.y * size.x + id.x].y);
+    water: f32,
+};
+
+fn look(id: vec2<u32>, s: Surface) -> Pixel {
+    var p: Pixel;
+    p.slot = id.y * u32(view.size.x) + id.x;
+    p.centre = vec2<f32>(id) + 0.5;
+    let ray = pixel_ray(view, p.centre);
+    p.direction = normalize(ray);
+    p.origin = view.position.xyz;
+    p.noise = screen_noise(id, globals.counts.z);
+    p.covered = gbuffer[p.slot].w != 0u;
+    // Nothing comes back from more than a few dozen metres of water.
+    p.lit = p.covered && s.material < MAT_MOON && !(p.origin.y > globals.ground.x && s.position.y < globals.ground.x - 25.0);
+    let wet = bitcast<f32>(waters[p.slot].y);
     if (wet > 0.0) {
         let reach = NEAR / wet * length(ray);
-        water = select(0.0, reach, !covered || reach < length(s.position - origin));
+        p.water = select(0.0, reach, !p.covered || reach < length(s.position - p.origin));
     }
+    return p;
+}
+
+@compute @workgroup_size(8, 8)
+fn surfaces(@builtin(global_invocation_id) id: vec3<u32>) {
+    if (any(id.xy >= vec2<u32>(view.size.xy)) || globals.counts.w != 0u) {
+        return;
+    }
+    let s = read_surface(id.xy);
+    let p = look(id.xy, s);
+    if (!p.lit) {
+        return;
+    }
+    scatter = p.noise;
+    light[p.slot] = vec4<f32>(light_surface(s, p.centre, p.noise), 0.0);
+}
+
+@compute @workgroup_size(8, 8)
+fn water(@builtin(global_invocation_id) id: vec3<u32>) {
+    if (any(id.xy >= vec2<u32>(view.size.xy)) || globals.counts.w != 0u) {
+        return;
+    }
+    let s = read_surface(id.xy);
+    let p = look(id.xy, s);
+    if (p.water <= 0.0) {
+        return;
+    }
+    scatter = p.noise;
+    let beneath = select(vec3<f32>(0.0), light[p.slot].rgb, p.lit);
+    let bottom = select(-60.0, s.position.y - (p.origin.y + p.direction.y * p.water), p.covered);
+    light[p.slot] = vec4<f32>(sea(p.origin, p.direction, p.water, beneath, bottom, p.noise, waters[p.slot].x), 0.0);
+}
+
+// The sky, and the air in front of everything.
+@compute @workgroup_size(8, 8)
+fn air(@builtin(global_invocation_id) id: vec3<u32>) {
+    if (any(id.xy >= vec2<u32>(view.size.xy))) {
+        return;
+    }
+    let s = read_surface(id.xy);
+    let p = look(id.xy, s);
     if (globals.counts.w != 0u) {
-        let flat = select(vec3<f32>(0.02), debug_color(id.xy, s, water), covered || water > 0.0);
+        let flat = select(vec3<f32>(0.02), debug_color(id.xy, s, p.water), p.covered || p.water > 0.0);
         textureStore(output, id.xy, vec4<f32>(flat, 1.0));
         return;
     }
-
-    var distance = 1.0e6;
-    var color = vec3<f32>(0.0);
-    if (covered) {
-        distance = length(s.position - origin);
-        // Nothing comes back from more than a few dozen metres of water.
-        let drowned = origin.y > globals.ground.x && s.position.y < globals.ground.x - 25.0;
-        if (!drowned && s.material < MAT_MOON) {
-            color = light_surface(s, pixel, noise);
-        }
+    scatter = p.noise;
+    let starry = p.covered && s.material >= MAT_MOON;
+    var distance = select(1.0e6, length(s.position - p.origin), p.covered && !starry);
+    let cloudy = p.covered && s.material == MAT_CLOUD && p.water <= 0.0;
+    if (p.water > 0.0) {
+        distance = p.water;
     }
-    let starry = covered && s.material >= MAT_MOON;
-    if (starry) {
-        distance = 1.0e6;
-    }
-    let reached = distance;
-    if (water > 0.0) {
-        let bottom = select(-60.0, s.position.y - (origin.y + direction.y * water), covered);
-        color = sea(origin, direction, water, color, bottom, noise, waters[id.y * size.x + id.x].x);
-        distance = water;
-    }
-    let cloudy = covered && s.material == MAT_CLOUD && distance == reached;
+    var color = select(vec3<f32>(0.0), light[p.slot].rgb, p.lit || p.water > 0.0);
     if (distance > 9.0e5 || cloudy) {
-        let sky = sky_radiance(direction);
+        let sky = sky_radiance(p.direction);
         if (cloudy) {
             // Distant clouds dissolve into the air in front of them.
             color = mix(sky, color, exp(-distance * 0.00011));
         } else {
-            color = sky + celestial(direction);
-            if (starry && distance == reached) {
-                color += heavenly_body(s, id.xy, direction);
+            color = sky + celestial(p.direction);
+            if (starry && p.water <= 0.0) {
+                color += heavenly_body(s, id.xy, p.direction);
             }
         }
         // Haze thickens towards the horizon and hides the end of the world.
-        let veil = haze(origin, direction, min(distance, 6000.0), noise);
+        let veil = haze(p.origin, p.direction, min(distance, 6000.0), p.noise);
         color = color * mix(1.0, veil.through, 0.85) + veil.light * 0.85;
     } else {
-        let veil = haze(origin, direction, distance, noise);
+        let veil = haze(p.origin, p.direction, distance, p.noise);
         color = color * veil.through + veil.light;
     }
     if (globals.vapour.x > 0.0) {
-        color = white_out(origin, direction, distance, color, noise);
+        color = white_out(p.origin, p.direction, distance, color, p.noise);
     }
     if (globals.sun_direction.y < 0.45) {
-        color += lamp_glow(origin, direction, distance);
+        color += lamp_glow(p.origin, p.direction, distance);
     }
     textureStore(output, id.xy, vec4<f32>(min(color, vec3<f32>(400.0)), 1.0));
 }

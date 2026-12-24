@@ -452,9 +452,11 @@ pub fn dress(world: &mut World, seed: u64) {
     });
     let mut rng = Rng::new(seed ^ 0xB0A7);
     let shapes: Vec<(SurfelAsset, Shape)> = parallel_map(&[0, 1, 2], |&variant| {
-        let surfels = boulder(variant);
-        let shape = Shape::star(&surfels, Vec3::ZERO);
-        (SurfelAsset::build("pool boulder", surfels), shape)
+        super::cache::keep(&format!("boulder-{variant}"), || {
+            let surfels = boulder(variant);
+            let shape = Shape::star(&surfels, Vec3::ZERO);
+            (SurfelAsset::build("pool boulder", surfels), shape)
+        })
     });
     let stones: Vec<u32> = shapes
         .into_iter()
@@ -473,7 +475,8 @@ pub fn dress(world: &mut World, seed: u64) {
         .flat_map(|&kind| (0..Kind::VARIANTS).map(move |variant| (kind, variant)))
         .collect();
     let assets = parallel_map(&jobs, |&(kind, variant)| {
-        SurfelAsset::build(&format!("pool {kind:?} {variant}").to_lowercase(), creature(kind, variant))
+        let name = format!("pool {kind:?} {variant}").to_lowercase();
+        super::cache::keep(&name, || SurfelAsset::build(&name, creature(kind, variant)))
     });
     let roots: Vec<u32> = assets.iter().map(|asset| world.add_asset(asset)).collect();
     for placement in settle(&world.terrain, seed) {

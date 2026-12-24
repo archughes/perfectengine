@@ -63,14 +63,14 @@ You are Argent, a silver android swordswoman. You start in a glade beside a form
 | `Tab` | status line, full list of keys, or nothing |
 | `R` | hold for a second to start over with everything mended |
 | `F2` | save a picture |
-| `F6` `F7` | less or more detail: low, medium, high, ultra |
+| `F6` `F7` | less or more detail: minimum, low, medium, high, ultra |
 | `F3` | debug views |
 | `O` `L` `K` | occlusion culling, shadows and grass on or off |
 | `N` | regrow the tree (`scene=grow`) |
 
 Keys are positions, so WASD lies under the same fingers on every keyboard layout. Pressing a key slightly too early still counts: a jump just before landing, a dash just before the next is possible. When the window loses the keyboard, every key counts as released and the menu opens. No action needs `Ctrl`, `Alt`, `F5`, `F11`, `F12` or `Backspace`, because a browser would act on those itself.
 
-`Esc` opens the menu and stops time: Resume, Controls (this list, mouse speed, inverted mouse), Graphics, Restart and Quit. Restart and Quit ask once more. **Graphics** has one setting for speed, **Detail**: low, medium, high or ultra. **Surfel size** below it is the fine adjustment: larger surfels are fewer and faster. The time each frame takes is shown beside them. *Save for next time* writes the choice to `.env`, which can hold any option as `WORLD_NAME` (see `.env.example`).
+`Esc` opens the menu and stops time: Resume, Controls (this list, mouse speed, inverted mouse), Graphics, Restart and Quit. Restart and Quit ask once more. **Graphics** has one setting for everything, **Detail**: minimum, low, medium, high or ultra. **Target frame rate** draws a smaller picture whenever there is no time for more. The rows below adjust one thing each (surfel size, drawn size, shadows, grass, lamps and so on): faster to the left, finer to the right. The time each frame takes is shown beneath them. *Save for next time* writes the choice to `.env`, which can hold any option as `WORLD_NAME` (see `.env.example`).
 
 ### Console
 

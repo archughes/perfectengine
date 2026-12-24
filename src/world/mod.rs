@@ -10,6 +10,7 @@ pub mod app;
 pub mod asset;
 pub mod boat;
 pub mod wreck;
+pub mod cache;
 pub mod camera;
 pub mod clouds;
 pub mod collide;

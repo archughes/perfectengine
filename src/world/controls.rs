@@ -209,7 +209,7 @@ pub const TOPICS: &[Topic] = &[
     topic(Group::Game, &[Action::Panel], "this list, or nothing", "status line, full list of keys, or nothing"),
     topic(Group::Game, &[Action::StartOver], "hold it: start over", "hold for a second to start over with everything mended"),
     topic(Group::Game, &[Action::Screenshot], "save a picture", "save a picture"),
-    topic(Group::Game, &[Action::LessDetail, Action::MoreDetail], "less, more detail", "less or more detail: low, medium, high, ultra"),
+    topic(Group::Game, &[Action::LessDetail, Action::MoreDetail], "less, more detail", "less or more detail: minimum, low, medium, high, ultra"),
     topic(Group::Game, &[Action::DebugView], "debug views", "debug views"),
     topic(Group::Game, &[Action::Occlusion, Action::Shadows, Action::Grass], "culling, shadows, grass", "occlusion culling, shadows and grass on or off"),
     topic(Group::Game, &[Action::Regrow], "regrow the tree", "regrow the tree (`scene=grow`)"),

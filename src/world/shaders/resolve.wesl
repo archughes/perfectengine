@@ -8,12 +8,12 @@ import super::common::{
 };
 import super::scene::{
     globals, view, fetch_surfel, accept_spare_lanes, entry_footprint, asset_look, grass_look, grass_color,
-    terrain_surface, terrain_surfel, terrain_map, shore_zones, BED_DIP, BED_PAIR, BED_THIN, PROCEDURAL, KIND_TERRAIN, KIND_LEAVES, KIND_SNOW, KIND_WISPS,
+    terrain_surface, terrain_surfel, terrain_map, shore_zones, pool_near, BED_DIP, BED_PAIR, BED_THIN, PROCEDURAL, KIND_TERRAIN, KIND_LEAVES, KIND_SNOW, KIND_WISPS,
     sea_rest, sea_point, leaf_look, SurfelLook, previous_position, instances,
 };
 
+import super::tidepool::{pooled_rock, pooled_wet, REACH};
 import super::heavens::SKY_METEOR;
-import super::tidepool::{pooled_rock, pooled_wet};
 import super::holes::wisp_look;
 import super::sand::{sand_at, worked_sand};
 
@@ -28,6 +28,8 @@ struct ReadQueue {
 @group(1) @binding(2) var<storage, read> second: ReadQueue;
 // albedo + material, octahedral normal, ao/wetness/snow, depth
 @group(1) @binding(3) var<storage, read_write> gbuffer: array<vec4<u32>>;
+// The depth once more, for lighting to look around in.
+@group(1) @binding(5) var depths: texture_storage_2d<r32float, write>;
 
 struct Ground {
     color: vec3<f32>,
@@ -59,14 +61,21 @@ fn ground_material(p: vec3<f32>, normal: vec3<f32>, spacing: f32) -> Ground {
     let stone = mix(vec3<f32>(0.13, 0.12, 0.11), vec3<f32>(0.27, 0.24, 0.205), strata) * (1.0 + 0.5 * fine);
     let alpine = smoothstep(95.0, 165.0, p.y + broad * 30.0);
     color = mix(color, stone, max(cliff, alpine * 0.9));
+    let pool = pool_near(p.xz, REACH);
+    var bedded = vec3<f32>(0.0);
+    if (zones.z > 0.0 || pool.z > 0.0) {
+        bedded = bedded_stone(p, broad, fine);
+    }
     if (zones.z > 0.0) {
-        color = mix(color, bedded_stone(p, broad, fine), smoothstep(0.15, 0.6, zones.z + 0.2 * fine));
+        color = mix(color, bedded, smoothstep(0.15, 0.6, zones.z + 0.2 * fine));
     }
     color *= 1.0 + 0.35 * grit * (1.0 - 0.6 * zones.x);
     if (zones.x > 0.3) {
         color = drift_line(p, color, zones.x * (1.0 - zones.y), broad, spacing);
     }
-    color = pooled_rock(globals.pools, p, color, bedded_stone(p, broad, fine), spacing);
+    if (pool.z > 0.0) {
+        color = pooled_rock(pool, p, color, bedded, spacing);
+    }
     let fallen = globals.season.x * smoothstep(0.15, 0.6, forest + 0.35 * broad) * (1.0 - cliff) * (1.0 - sand);
     if (fallen > 0.01) {
         color = leaf_carpet(p.xz, color, fallen, spacing);
@@ -172,101 +181,58 @@ fn leaf_carpet(xz: vec2<f32>, ground: vec3<f32>, amount: f32, spacing: f32) -> v
     return mix(average, color, sharp);
 }
 
-@compute @workgroup_size(8, 8)
-fn main(@builtin(global_invocation_id) id: vec3<u32>) {
-    let size = vec2<u32>(view.size.xy);
-    if (any(id.xy >= size)) {
-        return;
-    }
-    let slot = id.y * size.x + id.x;
-    let pixel = pixels[slot];
-    if (pixel.y == 0u) {
-        gbuffer[slot] = vec4<u32>(0u);
-        return;
-    }
+// The surfel a pixel shows and where it lies. Like lighting, this is split so that
+// older GPUs have registers enough: the ground first, then everything else.
+struct Seen {
+    slot: u32,
+    depth: u32,
+    entry: vec2<u32>,
+    lane: u32,
+    ray: vec3<f32>,
+    distance: f32,
+    position: vec3<f32>,
+};
+
+fn seen_at(id: vec2<u32>, slot: u32, pixel: vec2<u32>) -> Seen {
     let cluster = (pixel.x >> 6u) & 0x1ffffffu;
-    let lane = pixel.x & 63u;
     var entry = vec2<u32>(0u);
     if ((pixel.x >> 31u) == 0u) {
         entry = first.entries[cluster];
     } else {
         entry = second.entries[cluster];
     }
-    let ray = pixel_ray(view, vec2<f32>(id.xy) + 0.5);
+    let ray = pixel_ray(view, vec2<f32>(id) + 0.5);
     let distance = NEAR / bitcast<f32>(pixel.y);
-    let position = view.position.xyz + ray * distance;
+    return Seen(slot, pixel.y, entry, pixel.x & 63u, ray, distance, view.position.xyz + ray * distance);
+}
 
-    var color = vec3<f32>(0.5);
-    var normal = vec3<f32>(0.0, 1.0, 0.0);
-    var ao = 1.0;
-    var wetness = 0.0;
-    var material = MAT_TERRAIN;
-    var moving = false;
-    if ((entry.x & PROCEDURAL) != 0u && ((entry.x >> 8u) & 0xffu) == KIND_TERRAIN) {
-        // Terrain is analytic, so its attributes come from the pixel itself.
-        let spacing = distance / view.size.z;
-        let surface = terrain_surface(position.xz, spacing);
-        normal = normalize(vec3<f32>(-surface.y, 1.0, -surface.z));
-        if (shore_zones(position.xz, position.y).z > 0.3) {
-            // On a sheer face the height field cannot tell where the pixel is;
-            // the surfel that drew it can.
-            normal = normalize(terrain_surfel(entry, lane).normal + 0.25 * normal);
-        }
-        let ground = ground_material(position, normal, spacing);
-        color = ground.color;
-        wetness = ground.wetness;
-        let sand = worked_sand(sand_at(position.xz), position.xz, spacing, color, wetness);
-        color = sand.color;
-        wetness = sand.wetness;
-        ao = terrain_map(position.xz).y * sand.ao;
-    } else {
-        // Whatever reached this pixel was drawn.
-        accept_spare_lanes(64.0);
-        let surfel = fetch_surfel(entry, lane, entry_footprint(entry));
-        normal = surfel.normal;
-        material = surfel.kind_bits & 15u;
-        if (material == MAT_GRASS) {
-            let look = grass_look(entry, lane);
-            color = look.color;
-            ao = look.ao;
-            normal = normalize(normal * sign(-dot(normal, ray)) + vec3<f32>(0.0, 1.1, 0.0));
-        } else {
-            var look = SurfelLook(vec3<f32>(0.9), 1.0);
-            let kind = (entry.x >> 8u) & 0xffu;
-            if ((entry.x & PROCEDURAL) == 0u) {
-                look = asset_look(entry, lane);
-                moving = (instances[entry.x].flags & INSTANCE_MOVING) != 0u;
-            } else {
-                moving = true;
-                if (kind == KIND_LEAVES) {
-                    look = leaf_look(entry, lane, material);
-                } else if (kind == KIND_WISPS) {
-                    look = wisp_look(entry, lane);
-                }
-            }
-            color = look.color;
-            ao = look.ao;
-            if (material == MAT_ROCK && !moving && position.y < 2.6) {
-                // Boulders and stacks wear the same bands as the ground.
-                color = tidal_stone(position, color, fbm2(position.xz * 0.11, 3, 50u), fbm2(position.xz * 1.7, 3, 51u));
-                wetness = smoothstep(1.1, 0.25, position.y);
-                color *= 1.0 - 0.5 * wetness;
-            }
-            if (material == MAT_GLOW && (entry.x & PROCEDURAL) == 0u && (instances[entry.x].flags & INSTANCE_CUT) != 0u) {
-                // A lantern in two pieces has gone out.
-                material = MAT_SOLID;
-                color *= 0.25;
-            }
-            moving = moving && material != MAT_STAR;
-            if ((surfel.kind_bits & 0x80u) == 0u && material != MAT_CLOUD) {
-                // Leaves, cloth and cut faces: shade the side facing the camera.
-                normal *= select(1.0, -1.0, dot(normal, ray) > 0.0);
-            }
-        }
+fn is_ground(entry: vec2<u32>) -> bool {
+    return (entry.x & PROCEDURAL) != 0u && ((entry.x >> 8u) & 0xffu) == KIND_TERRAIN;
+}
+
+fn motion_of(seen: Seen, ao: f32) -> u32 {
+    let position = seen.position;
+    // Movers trade wetness for a motion vector: how far their last screen
+    // position is from where a static point would have been, in 1/16 pixel.
+    let was = to_previous_view(view, previous_position(seen.entry, seen.lane, position));
+    let still = to_previous_view(view, position);
+    var motion = vec2<f32>(0.0);
+    if (was.z > NEAR && still.z > NEAR) {
+        motion = (vec2<f32>(was.x, -was.y) / was.z - vec2<f32>(still.x, -still.y) / still.z) * view.size.w;
     }
+    let steps = vec2<u32>(clamp(motion * 16.0 + 2048.5, vec2<f32>(0.0), vec2<f32>(4095.0)));
+    return u32(clamp(ao, 0.0, 1.0) * 255.0 + 0.5) | (steps.x << 8u) | (steps.y << 20u);
+}
 
+fn finish(seen: Seen, look: SurfelLook, facing: vec3<f32>, damp: f32, kind: u32, moving: bool) {
+    let position = seen.position;
+    let normal = facing;
+    let ao = look.ao;
+    var color = look.color;
+    var wetness = damp;
+    var material = kind;
     if (material == MAT_ROCK || material == MAT_TERRAIN) {
-        wetness = max(wetness, pooled_wet(globals.pools, position));
+        wetness = max(wetness, pooled_wet(pool_near(position.xz, 2.0), position));
     }
 
     // Snow settles on whatever faces the sky, thinning on noise and steepness.
@@ -282,35 +248,131 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
     let packed = pack4x8unorm(vec4<f32>(sqrt(clamp(color, vec3<f32>(0.0), vec3<f32>(1.0))), 0.0));
     var extra = pack4x8unorm(vec4<f32>(ao, wetness, 0.0, 0.0));
     if (moving) {
-        // Movers trade wetness for a motion vector: how far their last screen
-        // position is from where a static point would have been, in 1/16 pixel.
         material |= MATERIAL_MOVING;
-        let was = to_previous_view(view, previous_position(entry, lane, position));
-        let still = to_previous_view(view, position);
-        var motion = vec2<f32>(0.0);
-        if (was.z > NEAR && still.z > NEAR) {
-            motion = (vec2<f32>(was.x, -was.y) / was.z - vec2<f32>(still.x, -still.y) / still.z) * view.size.w;
+        extra = motion_of(seen, ao);
+    }
+    gbuffer[seen.slot] = vec4<u32>(
+        packed | (material << 24u),
+        pack2x16snorm(oct_encode(normal)),
+        extra,
+        seen.depth
+    );
+}
+
+@compute @workgroup_size(8, 8)
+fn ground(@builtin(global_invocation_id) id: vec3<u32>) {
+    let size = vec2<u32>(view.size.xy);
+    if (any(id.xy >= size)) {
+        return;
+    }
+    let slot = id.y * size.x + id.x;
+    let pixel = pixels[slot];
+    textureStore(depths, id.xy, vec4<f32>(bitcast<f32>(pixel.y)));
+    if (pixel.y == 0u) {
+        gbuffer[slot] = vec4<u32>(0u);
+        return;
+    }
+    let seen = seen_at(id.xy, slot, pixel);
+    if (!is_ground(seen.entry)) {
+        return;
+    }
+    let position = seen.position;
+    // Terrain is analytic, so its attributes come from the pixel itself.
+    let spacing = seen.distance / view.size.z;
+    let surface = terrain_surface(position.xz, spacing);
+    var normal = normalize(vec3<f32>(-surface.y, 1.0, -surface.z));
+    if (shore_zones(position.xz, position.y).z > 0.3) {
+        // On a sheer face the height field cannot tell where the pixel is;
+        // the surfel that drew it can.
+        normal = normalize(terrain_surfel(seen.entry, seen.lane).normal + 0.25 * normal);
+    }
+    let soil = ground_material(position, normal, spacing);
+    let sand = worked_sand(sand_at(position.xz), position.xz, spacing, soil.color, soil.wetness);
+    finish(seen, SurfelLook(sand.color, terrain_map(position.xz).y * sand.ao), normal, sand.wetness, MAT_TERRAIN, false);
+}
+
+@compute @workgroup_size(8, 8)
+fn things(@builtin(global_invocation_id) id: vec3<u32>) {
+    let size = vec2<u32>(view.size.xy);
+    if (any(id.xy >= size)) {
+        return;
+    }
+    let slot = id.y * size.x + id.x;
+    let pixel = pixels[slot];
+    if (pixel.y == 0u) {
+        return;
+    }
+    let seen = seen_at(id.xy, slot, pixel);
+    if (is_ground(seen.entry)) {
+        return;
+    }
+    let entry = seen.entry;
+    let lane = seen.lane;
+    let ray = seen.ray;
+    let position = seen.position;
+    var color = vec3<f32>(0.5);
+    var ao = 1.0;
+    var wetness = 0.0;
+    var moving = false;
+    // Whatever reached this pixel was drawn.
+    accept_spare_lanes(64.0);
+    let surfel = fetch_surfel(entry, lane, entry_footprint(entry));
+    var normal = surfel.normal;
+    var material = surfel.kind_bits & 15u;
+    if (material == MAT_GRASS) {
+        let look = grass_look(entry, lane);
+        color = look.color;
+        ao = look.ao;
+        normal = normalize(normal * sign(-dot(normal, ray)) + vec3<f32>(0.0, 1.1, 0.0));
+    } else {
+        var look = SurfelLook(vec3<f32>(0.9), 1.0);
+        let kind = (entry.x >> 8u) & 0xffu;
+        if ((entry.x & PROCEDURAL) == 0u) {
+            look = asset_look(entry, lane);
+            moving = (instances[entry.x].flags & INSTANCE_MOVING) != 0u;
+        } else {
+            moving = true;
+            if (kind == KIND_LEAVES) {
+                look = leaf_look(entry, lane, material);
+            } else if (kind == KIND_WISPS) {
+                look = wisp_look(entry, lane);
+            }
         }
-        let steps = vec2<u32>(clamp(motion * 16.0 + 2048.5, vec2<f32>(0.0), vec2<f32>(4095.0)));
-        extra = u32(clamp(ao, 0.0, 1.0) * 255.0 + 0.5) | (steps.x << 8u) | (steps.y << 20u);
+        color = look.color;
+        ao = look.ao;
+        if (material == MAT_ROCK && !moving && position.y < 2.6) {
+            // Boulders and stacks wear the same bands as the ground.
+            color = tidal_stone(position, color, fbm2(position.xz * 0.11, 3, 50u), fbm2(position.xz * 1.7, 3, 51u));
+            wetness = smoothstep(1.1, 0.25, position.y);
+            color *= 1.0 - 0.5 * wetness;
+        }
+        if (material == MAT_GLOW && (entry.x & PROCEDURAL) == 0u && (instances[entry.x].flags & INSTANCE_CUT) != 0u) {
+            // A lantern in two pieces has gone out.
+            material = MAT_SOLID;
+            color *= 0.25;
+        }
+        if ((surfel.kind_bits & 0x80u) == 0u && material != MAT_CLOUD) {
+            // Leaves, cloth and cut faces: shade the side facing the camera.
+            normal *= select(1.0, -1.0, dot(normal, ray) > 0.0);
+        }
     }
     if (material == MAT_STAR) {
         // Lights keep their exact direction, or a meteor the plane it flies in,
         // and how bright and what they are.
         let instance = instances[entry.x];
-        let surfel = fetch_surfel(entry, lane, entry_footprint(entry));
         normal = -surfel.normal;
         if (instance.seed == SKY_METEOR) {
             normal = rotate(instance.rotation, vec3<f32>(0.0, 1.0, 0.0));
         }
-        extra = pack4x8unorm(vec4<f32>(ao, f32(instance.flags >> 24u) / 255.0, f32((lane * 37u + entry.y * 11u) & 255u) / 255.0, 0.0)) | (instance.seed << 24u);
+        gbuffer[slot] = vec4<u32>(
+            pack4x8unorm(vec4<f32>(sqrt(clamp(color, vec3<f32>(0.0), vec3<f32>(1.0))), 0.0)) | (material << 24u),
+            pack2x16snorm(oct_encode(normal)),
+            pack4x8unorm(vec4<f32>(ao, f32(instance.flags >> 24u) / 255.0, f32((lane * 37u + entry.y * 11u) & 255u) / 255.0, 0.0)) | (instance.seed << 24u),
+            seen.depth
+        );
+        return;
     }
-    gbuffer[slot] = vec4<u32>(
-        packed | (material << 24u),
-        pack2x16snorm(oct_encode(normal)),
-        extra,
-        pixel.y
-    );
+    finish(seen, SurfelLook(color, ao), normal, wetness, material, moving);
 }
 
 @group(1) @binding(4) var<storage, read_write> waters: array<vec2<u32>>;
@@ -325,7 +387,8 @@ fn resolve_sea(@builtin(global_invocation_id) id: vec3<u32>) {
     }
     let slot = id.y * size.x + id.x;
     let pixel = waters[slot];
-    if (pixel.y == 0u) {
+    // Most of the sea lies under the land in front of it.
+    if (pixel.y == 0u || bitcast<f32>(pixels[slot].y) > bitcast<f32>(pixel.y) * 1.001) {
         return;
     }
     let entry = first.entries[(pixel.x >> 6u) & 0x1ffffffu];

@@ -13,7 +13,7 @@ import super::scene::{
     root_need, entry_footprint, ROOT_MINIMUM, cut_away, cloth_bend, target_pixels,
 };
 
-import super::tidepool::pooled_cell;
+import super::tidepool::{touches, POOLS};
 import super::holes::{stir, wisp_bound, WISP_BATCHES};
 import super::sand::moved_range;
 
@@ -121,18 +121,22 @@ fn occluded(center: vec3<f32>, radius: f32, previous: bool) -> bool {
         return false;
     }
     let extent = max(high.x - low.x, high.y - low.y);
-    let level = u32(clamp(ceil(log2(max(extent, 1.0))) - 1.0, 0.0, 11.0));
+    // Up to 5 by 5 texels: every cluster rejected here saves setting up 64 surfels.
+    let level = u32(clamp(ceil(log2(max(extent, 1.0))) - 3.0, 0.0, 11.0));
     let info = globals.hzb_levels[level];
     if (info.y == 0u) {
         return false;
     }
     let a = min(vec2<u32>(low) >> vec2<u32>(level + 1u), info.yz - 1u);
     let b = min(vec2<u32>(high) >> vec2<u32>(level + 1u), info.yz - 1u);
-    let farthest = min(
-        min(hzb[info.x + a.y * info.y + a.x], hzb[info.x + a.y * info.y + b.x]),
-        min(hzb[info.x + b.y * info.y + a.x], hzb[info.x + b.y * info.y + b.x])
-    );
-    return NEAR / nearest < farthest;
+    for (var y = a.y; y <= b.y; y++) {
+        for (var x = a.x; x <= b.x; x++) {
+            if (NEAR / nearest >= hzb[info.x + y * info.y + x]) {
+                return false;
+            }
+        }
+    }
+    return true;
 }
 
 // Returns true when the entry must not be processed further in this pass.
@@ -276,6 +280,16 @@ fn process_terrain(entry: vec2<u32>) {
     }
 }
 
+// Does a square of sea touch a pool? Those need fine surfels at any distance.
+fn holds_pool(origin: vec2<f32>, size: f32) -> bool {
+    for (var i = 0u; i < POOLS && globals.pools[i].z > 0.0; i++) {
+        if (touches(globals.pools[i], origin, size)) {
+            return true;
+        }
+    }
+    return false;
+}
+
 fn process_sea(entry: vec2<u32>) {
     let level = entry.x & 0xffu;
     let size = sea_cell_size(level);
@@ -291,8 +305,11 @@ fn process_sea(entry: vec2<u32>) {
     // ripples are shaded per pixel, so the surfels only carry the swell.
     let pixels = projected_radius(center, bound, size * (0.62 / 8.0)) * sqrt(clamp(abs(to.y) / length(to) + 0.06, 0.1, 1.0));
     // Pools are a few metres across: coarse samples would miss them.
-    let pool = size > 1.0 && pooled_cell(globals.pools, origin, size);
-    if (level >= SEA_LEVELS || (pixels <= view.lod.x * 1.8 && !pool)) {
+    let pool = size > 1.0 && holds_pool(origin, size);
+    // Surfels that fill the screen take long to draw, however few there are, and
+    // only coarse views have them.
+    let vast = view.lod.x > view.size.z * 0.006 && size > 2.0 && length(to) < bound * 8.0;
+    if (level >= SEA_LEVELS || (pixels <= view.lod.x * 1.8 && !pool && !vast)) {
         push_visible(entry);
         return;
     }
@@ -330,7 +347,16 @@ fn shed(index: u32) {
     }
 }
 
+// Lower quality leaves out some cells of snow and spray, always the same ones.
+fn left_out(cell: vec3<i32>) -> bool {
+    let own = hash_u32(bitcast<u32>(cell.x) + hash_u32(bitcast<u32>(cell.y) + hash_u32(bitcast<u32>(cell.z))));
+    return f32(own & 0xffffu) >= globals.detail.x * 65536.0;
+}
+
 fn process_snow(entry: vec2<u32>) {
+    if (left_out(vec3<i32>(snow_corner(entry.y)))) {
+        return;
+    }
     let center = (vec3<f32>(snow_corner(entry.y)) + 0.5) * SNOW_CELL + snow_drift(globals.wind.w);
     if (!cull(entry, center, SNOW_CELL * 0.9 + 0.25)) {
         push_visible(entry);
@@ -339,6 +365,9 @@ fn process_snow(entry: vec2<u32>) {
 
 fn process_spray(index: u32) {
     let corner = vec2<i32>(floor(view.position.xz / SPRAY_CELL)) + vec2<i32>(vec2<u32>(index % SPRAY_SIDE, index / SPRAY_SIDE)) - i32(SPRAY_SIDE / 2u);
+    if (left_out(vec3<i32>(corner, 0))) {
+        return;
+    }
     let middle = (vec2<f32>(corner) + 0.5) * SPRAY_CELL;
     let depth = globals.ground.x - terrain_base(middle).x;
     let center = vec3<f32>(middle.x, globals.ground.x + 1.0, middle.y);

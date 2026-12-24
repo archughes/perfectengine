@@ -7,11 +7,11 @@
 //! [`COMMANDS`], [`Command`], [`parse_one`] and [`Stage::run`].
 
 use super::collide::Colliders;
-use super::menu::{Detail, COARSEST, FINEST};
 use super::overlay::{Sheet, ADVANCE, ALERT, BAR, KEY, LINE, PAPER, PLAIN, QUIET, TITLE};
 use super::places::{self, Place};
 use super::play::Play;
-use super::renderer::{Environment, Quality, OVERLAY_SIZE};
+use super::renderer::{Environment, OVERLAY_SIZE};
+use super::settings::{Choice, PRESETS};
 use super::scatter::Instance;
 use super::scenes::World;
 use super::terrain::Terrain;
@@ -39,7 +39,7 @@ pub const COMMANDS: &[Spec] = &[
     spec("go", "go beach", "go somewhere", "go NAME takes you to a place; go alone lists them. go X Y Z takes you to a point, and go X Z to the ground there."),
     spec("spawn", "spawn deer", "bring something here", "spawn NAME puts it in front of you; spawn alone lists what there is. spawn crab 5 brings five."),
     spec("look", "look", "what is near", "look lists the nearest things and says where you are."),
-    spec("detail", "detail low", "faster, or finer", "detail low, medium, high or ultra. detail 1.5 sets the size of surfels in pixels: larger is faster."),
+    spec("detail", "detail low", "faster, or finer", "detail minimum, low, medium, high or ultra. detail 1.5 sets the size of surfels in pixels: larger is faster."),
     spec("slowmo", "slowmo 0.25", "slow motion", "slowmo 0.25 is a quarter of the speed; slowmo off is normal; up to 4 is faster."),
     spec("fly", "fly", "fly, or stop flying", "The same as the F key. Space goes up, C goes down."),
     spec("mend", "mend", "make everything whole again", "Puts back all that was cut, and all animals. You stay where you are. heal does the same."),
@@ -86,7 +86,7 @@ pub enum Goal {
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Fineness {
-    Level(Detail),
+    Level(&'static str),
     Surfels(f32),
 }
 
@@ -245,10 +245,10 @@ fn parse_one(text: &str) -> Result<Command, String> {
             };
             Ok(Command::Spawn(names.join(" "), count))
         }
-        "detail" => match Detail::parse(first) {
+        "detail" => match PRESETS.into_iter().find(|name| *name == first) {
             Some(level) => Ok(Command::Detail(Fineness::Level(level))),
-            None if !numeric(first) => Err(unknown("detail", first, Detail::ALL.map(Detail::name), "There is low, medium, high and ultra.")),
-            None => number(first, FINEST, COARSEST).map(|size| Command::Detail(Fineness::Surfels(size))),
+            None if !numeric(first) => Err(unknown("detail", first, PRESETS, "There is minimum, low, medium, high and ultra.")),
+            None => number(first, 0.4, 8.0).map(|size| Command::Detail(Fineness::Surfels(size))),
         },
         "slowmo" if ["off", "stop", "no"].contains(&first) => Ok(Command::Slowmo(1.0)),
         "slowmo" if ["on", "yes"].contains(&first) => Ok(Command::Slowmo(0.25)),
@@ -284,7 +284,7 @@ pub struct Stage<'a> {
     pub environment: &'a mut Environment,
     /// What `reset` goes back to.
     pub original: &'a Environment,
-    pub quality: &'a mut Quality,
+    pub choice: &'a mut Choice,
     /// Speed of time: 1 is normal.
     pub pace: &'a mut f32,
     pub errands: Vec<Errand>,
@@ -366,8 +366,10 @@ impl Stage<'_> {
             }
             Command::Detail(fineness) => {
                 match fineness {
-                    Fineness::Level(level) => *self.quality = level.apply(*self.quality),
-                    Fineness::Surfels(size) => self.quality.lod_pixels = *size,
+                    Fineness::Level(level) => {
+                        self.choice.set("preset", level)?;
+                    }
+                    Fineness::Surfels(size) => self.choice.quality.lod_pixels = *size,
                 }
                 say(self.show("detail"))
             }
@@ -409,8 +411,8 @@ impl Stage<'_> {
             "wind" => format!("The wind is {:.1}. It goes from 0 to 2.", environment.wind),
             "tide" => format!("The sea is at {:+.2} m{}.", environment.sea_level(), if environment.tide.is_none() { " and follows the hour" } else { "" }),
             "detail" => {
-                let (level, exact) = Detail::of(self.quality);
-                format!("Detail is {}, surfels of {:.2} pixels{}.", level.name(), self.quality.lod_pixels, if exact { "" } else { ", adjusted" })
+                let adjusted = if self.choice.exact() { "" } else { ", adjusted" };
+                format!("Detail is {}, surfels of {:.2} pixels{adjusted}.", self.choice.preset, self.choice.quality.lod_pixels)
             }
             "slowmo" if *self.pace == 1.0 => "Time runs normally. Try slowmo 0.25.".to_owned(),
             "slowmo" => format!("Time runs at {} of its speed. slowmo off ends it.", self.pace),
@@ -737,7 +739,7 @@ fn values(command: &str, places: &[Place], kinds: &[String]) -> Vec<String> {
         "season" => owned(&SEASONS),
         "weather" => owned(&Weather::ALL.map(|weather| weather.0)),
         "tide" => owned(&TIDES.map(|tide| tide.0)),
-        "detail" => owned(&Detail::ALL.map(Detail::name)),
+        "detail" => owned(&PRESETS),
         "slowmo" => owned(&["off"]),
         "help" => COMMANDS.iter().map(|spec| spec.name.to_owned()).collect(),
         "go" => places.iter().map(|place| place.name.clone()).collect(),
@@ -797,7 +799,7 @@ mod tests {
             ("go round bed", Command::Go(Goal::Named("round bed".to_owned()))),
             ("spawn crab 3", Command::Spawn("crab".to_owned(), 3)),
             ("spawn log", Command::Spawn("log".to_owned(), 1)),
-            ("detail medium", Command::Detail(Fineness::Level(Detail::Medium))),
+            ("detail medium", Command::Detail(Fineness::Level("medium"))),
             ("detail 1.5", Command::Detail(Fineness::Surfels(1.5))),
             ("slowmo off", Command::Slowmo(1.0)),
             ("heal", Command::Mend),
@@ -834,10 +836,10 @@ mod tests {
         let world = island();
         let places = places::all(world);
         let original = Environment::default();
-        let (mut play, mut environment, mut quality, mut pace) = (Play::new(world), original, Quality::default(), 1.0);
+        let (mut play, mut environment, mut choice, mut pace) = (Play::new(world), original, Choice::default(), 1.0);
         test(&mut Stage {
             world, play: &mut play, places: &places, environment: &mut environment, original: &original,
-            quality: &mut quality, pace: &mut pace, errands: Vec::new(),
+            choice: &mut choice, pace: &mut pace, errands: Vec::new(),
         });
     }
 
@@ -848,7 +850,7 @@ mod tests {
             assert_eq!(answers.iter().filter(|(_, fine)| !fine).count(), 1, "{answers:?}");
             assert_eq!((stage.environment.hour, stage.environment.season, stage.environment.wind), (18.5, 2.0, 2.0));
             assert!(stage.environment.cloudiness > 0.9 && stage.environment.sea_level() < 0.0);
-            assert_eq!((*stage.pace, stage.quality.lod_pixels), (0.5, 1.7));
+            assert_eq!((*stage.pace, stage.choice.quality.lod_pixels), (0.5, 1.7));
             assert!((stage.play.player.position - stage.world.start.0).length() > 20.0);
             assert_eq!(stage.errands, vec![Errand::Moved]);
             stage.enter("reset");

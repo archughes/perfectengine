@@ -10,7 +10,7 @@ import super::common::{ NEAR,
     INSTANCE_CLOUD, INSTANCE_SKY, LIVE_CAPACITY, MAT_PLASMA, MAT_CLOUD, MAT_STAR, swell,
 };
 import super::heavens::light_reach;
-import super::tidepool::{pooled_ground, pooled_water, near_pool, ROCK};
+import super::tidepool::{pooled_ground, pooled_water, POOLS, REACH, ROCK};
 import super::holes::{stir, shove, puff_surfel, wisp, wisp_surfel};
 import super::sand::{moved_ground, sand_at};
 
@@ -121,6 +121,20 @@ fn terrain_base(xz: vec2<f32>) -> vec3<f32> {
     );
 }
 
+// The first tide pool that comes within `reach` metres of a point, or none.
+fn pool_near(xz: vec2<f32>, reach: f32) -> vec4<f32> {
+    for (var i = 0u; i < POOLS; i++) {
+        let pool = globals.pools[i];
+        if (pool.z <= 0.0) {
+            break;
+        }
+        if (length(xz - pool.xy) < pool.z + reach) {
+            return pool;
+        }
+    }
+    return vec4<f32>(0.0);
+}
+
 // Base surface plus every noise octave the given sample spacing can resolve.
 // On the coast the noise gives way to what belongs there; `surface` in
 // terrain.rs is the same function.
@@ -155,12 +169,12 @@ fn terrain_surface(xz: vec2<f32>, spacing: f32) -> vec3<f32> {
     } else if (zones.x > 0.0) {
         surface = mix(surface, beach_ripples(surface, spacing), zones.x);
     }
-    var shelf = vec3<f32>(0.0);
-    if (near_pool(globals.pools, xz)) {
-        let broken = crag_relief(xz * ROCK, vec3<f32>(0.0), 0.0, 0.0);
-        shelf = vec3<f32>(broken.x / ROCK, broken.yz);
+    let pool = pool_near(xz, REACH);
+    if (pool.z <= 0.0) {
+        return moved_ground(xz, surface);
     }
-    return moved_ground(xz, pooled_ground(globals.pools, xz, surface, shelf));
+    let broken = crag_relief(xz * ROCK, vec3<f32>(0.0), 0.0, 0.0);
+    return moved_ground(xz, pooled_ground(pool, xz, surface, vec3<f32>(broken.x / ROCK, broken.yz)));
 }
 
 // The lower half of the texture holds what the land is like, the upper half
@@ -657,7 +671,7 @@ struct Sheet {
 fn sea_sheet(xz: vec2<f32>, spacing: f32, time: f32) -> Sheet {
     let open = open_sheet(xz, spacing, time);
     // Tide pools hold their own level and lie still.
-    let water = pooled_water(globals.pools, xz, open.offset, open.foam, globals.ground.x, time);
+    let water = pooled_water(pool_near(xz, 1.6), xz, open.offset, open.foam, globals.ground.x, time);
     // Froth where pieces of a boat are going under.
     let a = xz - globals.blades.xy;
     let b = xz - globals.blades.zw;
@@ -892,10 +906,7 @@ fn grass_color(xz: vec2<f32>) -> vec3<f32> {
     return mix(lush, dry, dryness);
 }
 
-fn fetch_surfel(entry: vec2<u32>, index: u32, footprint: f32) -> Surfel {
-    if ((entry.x & PROCEDURAL) == 0u) {
-        return asset_surfel(entry, index, footprint);
-    }
+fn land_surfel(entry: vec2<u32>, index: u32) -> Surfel {
     let kind = (entry.x >> 8u) & 0xffu;
     if (kind == KIND_TERRAIN) {
         return terrain_surfel(entry, index);
@@ -903,19 +914,32 @@ fn fetch_surfel(entry: vec2<u32>, index: u32, footprint: f32) -> Surfel {
     if (kind == KIND_SEA) {
         return sea_surfel(entry, index);
     }
+    return grass_surfel(entry, index);
+}
+
+fn air_surfel(entry: vec2<u32>, index: u32) -> Surfel {
+    let kind = (entry.x >> 8u) & 0xffu;
     if (kind == KIND_LEAVES) {
         return leaf_surfel(entry, index, globals.wind.w);
     }
     if (kind == KIND_SNOW) {
         return snow_surfel(entry, index, globals.wind.w);
     }
-    if (kind == KIND_SPRAY) {
-        return spray_surfel(entry, index, globals.wind.w);
-    }
     if (kind == KIND_WISPS) {
         return wisp_surfel(entry, index);
     }
-    return grass_surfel(entry, index);
+    return spray_surfel(entry, index, globals.wind.w);
+}
+
+fn fetch_surfel(entry: vec2<u32>, index: u32, footprint: f32) -> Surfel {
+    if ((entry.x & PROCEDURAL) == 0u) {
+        return asset_surfel(entry, index, footprint);
+    }
+    let kind = (entry.x >> 8u) & 0xffu;
+    if (kind == KIND_LEAVES || kind == KIND_SNOW || kind == KIND_SPRAY || kind == KIND_WISPS) {
+        return air_surfel(entry, index);
+    }
+    return land_surfel(entry, index);
 }
 
 // Where a point of a moving surfel was one frame ago.
