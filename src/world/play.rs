@@ -5,6 +5,7 @@ use std::f32::consts::{PI, TAU};
 
 use crate::geometry::implicit::Vec3;
 use super::boat::Boat;
+use super::wreck::Wreck;
 use super::camera::Camera;
 use super::collide::Blow;
 use super::hero::{Act, Hero, STRIKE_LENGTH, STRIKE_MOMENT, TEA_LENGTH};
@@ -47,6 +48,8 @@ pub struct Play {
     pub sunder: Sunder,
     pub wildlife: Wildlife,
     pub boat: Option<Boat>,
+    /// What is left of it once cut.
+    pub wreck: Option<Wreck>,
     act: Act,
     /// Which cut of the sequence comes next, and time since the last.
     combo: usize,
@@ -77,6 +80,7 @@ impl Play {
             sunder: Sunder::new(world),
             wildlife: world.wildlife.clone(),
             boat: world.boat,
+            wreck: None,
             act: Act::None,
             combo: 0,
             rested: 0.0,
@@ -154,6 +158,18 @@ impl Play {
         self.boat.as_mut().is_some_and(|boat| free && boat.board(&self.player, &|x, z| world.terrain.surface(x, z), &self.sunder.colliders))
     }
 
+    /// Lets a blow fall on the boat or its pieces. True if it cut.
+    pub fn cleave_boat(&mut self, blow: &Blow) -> bool {
+        let level = self.player.sea;
+        self.boat.as_mut().is_some_and(|boat| Wreck::strike(&mut self.wreck, boat, blow, &mut self.sunder, level))
+    }
+
+    /// The overhead cut, for the studies.
+    pub fn cleave(&mut self) {
+        self.slash(false);
+        (self.combo, self.rested) = (2, 0.0);
+    }
+
     /// Sets the boat afloat where the sea is `depth` deep.
     pub fn float_boat(&mut self, world: &World, depth: f32) {
         if let Some(boat) = &mut self.boat {
@@ -194,6 +210,9 @@ impl Play {
         let boating = self.boat.as_mut().and_then(|boat| boat.tick(dt, &mut self.player, controls, &view, &world.terrain, &self.sunder.colliders, free));
         self.travel(dt, world);
         self.sunder.update(dt, &world.terrain, self.player.sea);
+        if let (Some(wreck), Some(boat)) = (&mut self.wreck, &self.boat) {
+            wreck.update(dt, self.player.sea, boat.weather, &|x, z| world.terrain.surface(x, z));
+        }
         self.wildlife.update(dt, &world.terrain, &self.sunder.colliders, Some(&self.player));
         let tea = world.tea.as_ref().filter(|_| !world.pavilion.is_some_and(|id| self.sunder.is_cut(id)));
         self.hero.animate(dt, &self.player, (self.follow.yaw, self.follow.pitch), boating.unwrap_or(self.act), tea, &world.terrain);
@@ -285,6 +304,10 @@ impl Play {
             let mut spared = Vec::new();
             let bites = self.sunder.strike_except(world, &blow, &mut spared);
             self.wildlife.strike(&blow, &bites);
+            // Marked so that the travelling cut does not part it again.
+            if self.cleave_boat(&blow) {
+                spared.push(u32::MAX);
+            }
             if self.casting {
                 self.waves.push(Wave { origin, forward, side, travelled: 1.4, spared });
             }
@@ -302,6 +325,9 @@ impl Play {
             };
             let bites = self.sunder.strike_except(world, &blow, &mut wave.spared);
             self.wildlife.strike(&blow, &bites);
+            if !wave.spared.contains(&u32::MAX) && self.cleave_boat(&blow) {
+                wave.spared.push(u32::MAX);
+            }
             wave.travelled = next;
         }
         waves.retain(|wave| wave.travelled < WAVE_RANGE);
@@ -333,6 +359,7 @@ impl Play {
         }
         parts.extend(self.wildlife.instances());
         parts.extend(self.boat.iter().flat_map(|boat| boat.instances(self.player.sea)));
+        parts.extend(self.wreck.iter().flat_map(Wreck::instances));
         parts.extend(self.sunder.instances());
         Live {
             shock: self.shock.map(|(at, strength, age)| {
@@ -343,7 +370,10 @@ impl Play {
             parts,
             // Aboard, her speed is the boat's: no spray at her feet.
             hero: Some([self.player.position.x, self.player.position.y, self.player.position.z, if self.aboard() { 0.0 } else { self.player.velocity.length() }]),
-            boat: self.boat.map_or([[0.0; 4]; 4], |boat| boat.uniform(self.player.sea)),
+            boat: self.wreck.as_ref().map_or_else(
+                || self.boat.map_or([[0.0; 4]; 4], |boat| boat.uniform(self.player.sea)),
+                Wreck::uniform,
+            ),
         }
     }
 

@@ -337,6 +337,22 @@ impl Boat {
         (self.crew, self.manned) = (Crew::Rowing, 1.0);
     }
 
+    /// The hull and oar assets, for the wreck to draw.
+    pub(super) fn roots(&self) -> [u32; 2] {
+        [self.roots[0], self.roots[1]]
+    }
+
+    /// Cut: from now on wreck.rs has the hull and oars, and she is out.
+    pub(super) fn wreck(&mut self) {
+        if matches!(self.crew, Crew::Rowing | Crew::Boarding { .. }) {
+            let beside = self.world(Vec3::new(1.4, 0.0, 0.2));
+            let from = self.world(SEAT) - UP * 0.4;
+            self.crew = Crew::Thrown { t: 0.0, from, to: Vec3::new(beside.x, self.position.y - 1.0, beside.z) };
+        }
+        (self.wrecked, self.cast_off, self.velocity) = (true, true, Vec3::ZERO);
+        (self.pull, self.splash, self.slop) = ([0.0; 2], 0.0, 0.0);
+    }
+
     /// Roll, positive with the port side up.
     pub fn heel(&self) -> f32 {
         self.roll
@@ -423,7 +439,10 @@ impl Boat {
         if player.flying {
             self.crew = Crew::Ashore;
         }
-        let shove = if self.crew == Crew::Ashore && !self.wrecked { self.meet(player, controls, view, idle) } else { None };
+        if self.wrecked {
+            return self.crew_act(dt, player);
+        }
+        let shove = if self.crew == Crew::Ashore { self.meet(player, controls, view, idle) } else { None };
         let input = if self.crew == Crew::Rowing { *controls } else { Controls::default() };
         self.stroke(dt, &input);
         self.drift(dt, player.sea, ground, colliders);
@@ -742,7 +761,7 @@ impl Boat {
     }
 
     /// Where an oar is now, somewhere between stowed and in use.
-    fn oar_pose(&self, side: usize, level: f32) -> (Vec3, [f32; 4]) {
+    pub(super) fn oar_pose(&self, side: usize, level: f32) -> (Vec3, [f32; 4]) {
         let (pivot, along) = self.stowed[side];
         let across = UP.cross(along).normalized_or(X);
         let lying = compose(self.turn(), from_frame(across, along.cross(across), along));
@@ -860,7 +879,13 @@ impl Boat {
         if self.cast_off {
             rope.flags |= Instance::HIDDEN;
         }
-        [part(hull, self.position, self.turn(), 2000), part(oar, a, p, 2001), part(oar, b, q, 2002), rope, part(stake, self.site.0, moored, 2004)]
+        let mut parts = [part(hull, self.position, self.turn(), 2000), part(oar, a, p, 2001), part(oar, b, q, 2002), rope, part(stake, self.site.0, moored, 2004)];
+        if self.wrecked {
+            for gone in &mut parts[..3] {
+                gone.flags |= Instance::HIDDEN;
+            }
+        }
+        parts
     }
 
     /// For the shaders: where the hull is, its turn, where the blades are, and

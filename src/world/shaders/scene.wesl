@@ -613,7 +613,11 @@ fn sea_sheet(xz: vec2<f32>, spacing: f32, time: f32) -> Sheet {
     let open = open_sheet(xz, spacing, time);
     // Tide pools hold their own level and lie still.
     let water = pooled_water(globals.pools, xz, open.offset, open.foam, globals.ground.x, time);
-    return Sheet(water.xyz, water.w);
+    // Froth where pieces of a boat are going under.
+    let a = xz - globals.blades.xy;
+    let b = xz - globals.blades.zw;
+    let froth = max(exp(-dot(a, a) * 2.5), exp(-dot(b, b) * 2.5)) * smoothstep(1.0, 2.0, globals.boat_motion.z);
+    return Sheet(water.xyz, max(water.w, 0.4 * froth));
 }
 
 fn open_sheet(xz: vec2<f32>, spacing: f32, time: f32) -> Sheet {

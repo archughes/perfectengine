@@ -39,7 +39,8 @@ Character
   hero=on|off       show the character in headless images (always there in the window)
   study=walk|run|sprint|jump|slash|face|rest|row  (at= and look= say where;
                     row: push the boat out, climb in and row; wait= skips ahead;
-                    capsize: four stills of a beam sea rolling her over)
+                    capsize: four stills of a beam sea rolling her over;
+                    sink: six stills of her cutting it in two, and after)
                       film her moving, up close: with frames=N movie=DIR;
                     view it from orbit=degrees
   tour=a..b         film the scripted tour between two moments (seconds):
@@ -248,7 +249,7 @@ impl Options {
             "hero" => self.hero = switch(value)?,
             "wait" => self.wait = positive(value, 0.0, 600.0)?,
             "study" => match value {
-                "walk" | "run" | "sprint" | "jump" | "slash" | "face" | "rest" | "row" | "capsize" => (self.study, self.hero) = (Some(value.to_owned()), true),
+                "walk" | "run" | "sprint" | "jump" | "slash" | "face" | "rest" | "row" | "capsize" | "sink" => (self.study, self.hero) = (Some(value.to_owned()), true),
                 _ => return Err(format!("unknown movement '{value}'")),
             },
             "tour" => {
@@ -536,6 +537,9 @@ fn film_study(options: &Options, world: &World, renderer: &mut WorldRenderer, mo
     if motion == "capsize" {
         return film_capsize(options, world, renderer, &mut play, directory);
     }
+    if motion == "sink" {
+        return film_sink(options, world, renderer, &mut play, directory);
+    }
     let moving = |walk: bool, sprint: bool| Controls { forward: 1.0, stroll: walk, sprint, ..Controls::default() };
     const LEAD: u32 = 90;
     let mut rehearsal = Rehearsal::default();
@@ -676,6 +680,63 @@ fn film_capsize(
         }
     }
     Err("it stayed the right way up".into())
+}
+
+/// `study=sink`: afloat in the shallows, the blow, and the halves going down.
+fn film_sink(
+    options: &Options, world: &World, renderer: &mut WorldRenderer, play: &mut Play, directory: &std::path::Path,
+) -> Result<(), String> {
+    const STEP: f32 = 1.0 / 60.0;
+    play.sea_state(&options.environment(0.0, 10.0 + options.wait));
+    play.float_boat(world, 2.3);
+    let run = |play: &mut Play, seconds: f32| {
+        for _ in 0..(seconds / STEP) as usize {
+            play.update(STEP, &Controls::default(), world);
+        }
+    };
+    run(play, 3.0);
+    let Some(boat) = play.boat else { return Err("no boat".into()) };
+    // She hangs in the air beside it, looking across and down.
+    let flat = super::hero::quaternion(Vec3::new(0.0, 1.0, 0.0), std::f32::consts::PI - boat.heading);
+    let side = super::scatter::rotate(flat, Vec3::new(1.0, 0.0, 0.0));
+    let feet = boat.position + side * 1.5 + Vec3::new(0.0, 0.5, 0.0);
+    let heading = (-side.x).atan2(side.z);
+    play.player.toggle_flight();
+    let hover = |play: &mut Play| {
+        (play.player.position, play.player.velocity, play.player.heading) = (feet, Vec3::ZERO, heading);
+        (play.follow.yaw, play.follow.pitch) = (heading, -0.55);
+    };
+    let middle = boat.position + Vec3::new(0.0, 0.3, 0.0);
+    let orbit = options.orbit.at(0.0);
+    let near = (middle, 5.6, 2.0, orbit);
+    // The blow is seen from her side of it, to show the blade and the parting.
+    let struck = (middle + side * 0.5 + Vec3::new(0.0, 0.3, 0.0), 6.0, 2.4, orbit - 105.0);
+    let frame = |index: usize| directory.join(format!("{index}.png"));
+    hover(play);
+    run(play, 0.1);
+    hover(play);
+    shoot(options, world, renderer, play, struck, &frame(0))?;
+    play.cleave();
+    for _ in 0..(super::hero::STRIKE_MOMENT / STEP) as usize + 12 {
+        hover(play);
+        play.update(STEP, &Controls::default(), world);
+    }
+    if play.wreck.is_none() {
+        return Err("the blade missed".into());
+    }
+    shoot(options, world, renderer, play, struck, &frame(1))?;
+    // Away she goes, so as not to hide what follows.
+    play.player.position = feet + side * 30.0;
+    for (index, seconds, view) in [
+        (2, 0.7, near),
+        (3, 2.6, (middle, 5.6, 1.6, orbit)),
+        (4, 2.4, (middle, 5.0, 2.2, orbit)),
+        (5, 12.0, (middle - Vec3::new(0.0, 1.8, 0.0), 2.2, 6.5, orbit)),
+    ] {
+        run(play, seconds);
+        shoot(options, world, renderer, play, view, &frame(index))?;
+    }
+    Ok(())
 }
 
 /// Plays the scripted tour, rendering every simulation step from shortly
