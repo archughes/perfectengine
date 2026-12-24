@@ -540,6 +540,10 @@ fn lamp_light(s: Surface, noise: f32) -> vec3<f32> {
         }
         let d = lamp.xyz - s.position;
         let d2 = dot(d, d);
+        // From 11 m on a firefly adds nothing that can be seen.
+        if (lamp.w < 0.0 && d2 > 120.0) {
+            continue;
+        }
         let window = max(1.0 - d2 * d2 / 130000.0, 0.0);
         if (window <= 0.0) {
             continue;
@@ -572,10 +576,20 @@ fn lamp_light(s: Surface, noise: f32) -> vec3<f32> {
     return (light + strongest) * mix(s.ao, 1.0, 0.3) * lamp_power();
 }
 
+// atan2 for y > 0, right to 0.00002: the built-in one is slow on older GPUs.
+fn half_turn(y: f32, x: f32) -> f32 {
+    let a = min(abs(x), y) / max(max(abs(x), y), 1.0e-20);
+    let s = a * a;
+    let r = ((((0.0208351 * s - 0.085133) * s + 0.180141) * s - 0.3302995) * s + 0.999866) * a;
+    let steep = select(r, PI * 0.5 - r, y > abs(x));
+    return select(steep, PI - steep, x < 0.0);
+}
+
 // Light scattered towards the eye by haze around each lamp, integrated
 // analytically along the ray, plus the bright cores of the fireflies.
 fn lamp_glow(origin: vec3<f32>, direction: vec3<f32>, distance: f32) -> vec3<f32> {
     var light = vec3<f32>(0.0);
+    var cores = vec3<f32>(0.0);
     for (var i = 0; i < 48; i++) {
         let lamp = globals.lights[i];
         if (lamp.w == 0.0) {
@@ -584,16 +598,21 @@ fn lamp_glow(origin: vec3<f32>, direction: vec3<f32>, distance: f32) -> vec3<f32
         let to = lamp.xyz - origin;
         let along = dot(to, direction);
         let h2 = max(dot(to, to) - along * along, 1.0e-6);
+        // Nor does the haze more than 2 m from one.
+        if (lamp.w < 0.0 && h2 > 4.0) {
+            continue;
+        }
         let h = sqrt(h2 + 0.0016);
-        let angle = atan((distance - along) / h) + atan(along / h);
-        light += lamp_color(lamp.w) * angle / h * (0.002 + globals.season.w) * 0.55;
+        // atan((distance - along) / h) + atan(along / h) in one.
+        let angle = half_turn(h * distance, h * h - (distance - along) * along);
+        light += lamp_color(lamp.w) * angle / h;
         // Fireflies sit the winter out.
         if (lamp.w < 0.0 && globals.ground.z < 0.5 && along > NEAR && along < distance) {
             let size = max(0.012, along * 1.1 / view.size.z);
-            light += vec3<f32>(0.75, 1.0, 0.18) * -lamp.w * exp(-h2 / (size * size)) * 0.35;
+            cores += vec3<f32>(0.75, 1.0, 0.18) * -lamp.w * exp(-h2 / (size * size)) * 0.35;
         }
     }
-    return light * lamp_power();
+    return (light * ((0.002 + globals.season.w) * 0.55) + cores) * lamp_power();
 }
 
 struct Haze {
