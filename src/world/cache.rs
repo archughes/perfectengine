@@ -345,7 +345,11 @@ mod tests {
     /// A new generator that nobody listed would leave old pieces in use.
     #[test]
     fn every_source_is_known_to_the_cache_or_to_make_nothing() {
-        let harmless = ["app", "camera", "gpu", "mod", "play", "player", "renderer", "settings", "sunder"];
+        // The last two make things anew at every start, or while playing.
+        let harmless = [
+            "app", "camera", "console", "controls", "gpu", "menu", "mod", "overlay", "places", "play", "player", "renderer",
+            "settings", "sunder", "sandbox", "tunnel",
+        ];
         for file in std::fs::read_dir("src/world").unwrap() {
             let name = file.unwrap().file_name().into_string().unwrap();
             if let Some(stem) = name.strip_suffix(".rs") {

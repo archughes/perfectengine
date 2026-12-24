@@ -38,7 +38,7 @@ Room for moving instances went up: `MAX_PARTS` 768, `MAX_LIVE` 1280.
 - **`splat.wesl`:** two fixes from the main branch had to go through your `Splat` record. Discs that reach the plane of the eye are tested ray by ray (`Disc`, worked out again from the record). Puffs that a hole may cut carry one bit in `kind_bits` (`CUT_BY_HOLE`), and `uncut` finds the hole again for each puff.
 - **`resolve.wesl`:** lights in the sky leave `things` early, before `finish`.
 - **`present`:** the size of the picture and the corner of the text are packed, 16 bits each.
-- **`cache.rs`** also knows `heavens.rs`, `holes.rs`, `sand.rs`, `wreck.rs` and `habits.rs`. **Whoever adds a file that makes scenery has to add it there.**
+- **`cache.rs`** also knows `heavens.rs`, `holes.rs`, `sand.rs`, `wreck.rs` and `habits.rs`. A test there names any new file that is missing.
 
 ### What to do next
 
