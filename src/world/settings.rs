@@ -236,8 +236,10 @@ impl Pace {
         self.frames.clear();
         let before = self.steps;
         if late > 0.1 || mean > self.budget * 1.1 {
-            // Far off takes several steps at once.
-            let far = ((mean / self.budget).ln() / 0.17).round().clamp(1.0, 4.0) as u32;
+            // Far off takes several steps at once, but a step up that failed is
+            // only taken back: a screen that is waited for doubles the time.
+            let most = if self.risen { 1.0 } else { 4.0 };
+            let far = ((mean / self.budget).ln() / 0.17).round().clamp(1.0, most) as u32;
             self.steps = (self.steps + far).min(Self::STEPS);
             self.struggling = before == Self::STEPS;
             if self.risen {
